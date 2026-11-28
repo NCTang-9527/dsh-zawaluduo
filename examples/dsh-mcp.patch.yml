@@ -1,5 +1,6 @@
 # DSH 里挂载 A 中间层（MCP）
 # 放到某个 agent 的 preset 或 profile patch 里；只给这个 agent，不要全局挂。
+# 注意：如果已经装了 agent/（原生 11 工具），不要再挂这一份，否则工具会重复。
 - insert:
     - id: mcp-zawaluduo
       name: '@deepseek-ai/dsh-mcp-client'
@@ -7,7 +8,8 @@
         serverName: zawaluduo
         transport: stdio
         command: node
-        args: ['F:/DeepSeekUtlis/dsh-zawaluduo/gateway/mcp.mjs']
+        # 换成你机器上仓库的绝对路径
+        args: ['<仓库绝对路径>/gateway/mcp.mjs']
         env:
           ZAWALUDUO_GATEWAY: http://127.0.0.1:8787
           # 每个 agent 自己的 token，从环境变量读，别写进文件

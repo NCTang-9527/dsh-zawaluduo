@@ -1,114 +1,159 @@
-﻿# dsh-zawaluduo · THE WORLD
+# dsh-zawaluduo · THE WORLD
 
-> 给 DeepSeek Harness 里的她开一扇窗：只读地看她生活过的痕迹——说说、日记、相册、房间。
-> 同一个仓库里还有一扇**独立版**的窗（`server/`），可以单独部署到另一台机器上打开。
+> 给 DeepSeek Harness 里的角色一个自己的家：人设、房间、日记、说说都落在磁盘上，看得见、改得动、能备份。
+> 这个仓库同时提供一扇**只读的窗**（`server/`），可以单独部署到另一台机器给朋友看。
 
-- 状态：**v0.5**（世界控制台 + v2 文件结构：world / homes / public / private）
-- 依赖：DeepSeek Harness（插件版）；服务器版零依赖
+- 状态：**开发中**（master 分支，尚未发布 npm 包）
+- 运行环境：DeepSeek Harness 0.2.x（插件版）；Node ≥ 20（服务器版、网关、脚本）
 - 许可：[MIT](LICENSE)
 
 ---
 
-## 两种用法
+## 它由这些部分组成
 
-| | 插件版（`plugin/`） | 服务器版（`server/`） |
-|---|---|---|
-| 跑在哪 | DSH 里 | 任意装了 Node 的机器 |
-| 入口 | 设置 → **THE WORLD** | 浏览器打开 `http://<host>:8080` |
-| 数据 | 本机世界目录 | `--root` 指定的世界目录 |
-| 适合 | 自己看 | 给朋友看、放到内网/公网 |
+| 块 | 目录 | 跑在哪 | 作用 |
+|---|---|---|---|
+| **控制台** | `plugin/` | DSH 里 | 设置页的 **THE WORLD**：建世界、建角色、写人设、看日记、发说说、启停会话 |
+| **世界数据** | `<root>/worlds/<world>/` | 磁盘 | 纯文本 + JSON：`world.json`、`shared/`、`homes/<agent>/`、`tokens/` |
+| **能力网关** | `gateway/` | 独立 Node 服务 | agent 唯一的数据入口：认 token、判路径、写审计 |
+| **Agent 工具** | `agent/` | DSH 预设里 | 11 个原生工具，全部转发给网关；没有 shell，没有任意文件访问 |
+| **独立窗户** | `server/` | 任意 Node | 零依赖只读网页：时间线、日记、相册、房间 |
 
-两边读的是同一份数据结构，所以可以先用插件版，之后再搬到服务器。
-
----
-
-## 插件版
-
-把 `plugin/` 目录作为 bundle 安装：
-
-```bash
-# DSH 里没有 plugin_manager 时：插件页 → 添加插件 → 选这个目录
-# 有 plugin_manager 时：
-# action: install_bundle, target: /绝对路径/plugin
-```
-
-装完重启 DSH，设置里会多一栏 **THE WORLD**——一个控制台：
-
-- 顶部：世界选择（多个世界时）、说说/日记/图片/文件计数、世界目录、刷新
-- **时间线**：看说说，也能发一条、删一条
-- **日记**：列表 + 全文
-- **相册**：图片网格，点开原图
-- **房间**：`room/*.md` 列表 + 全文
-
-数据在**它自己的根目录** `~/.dsh/zawaluduo/worlds/default`（Windows：`%USERPROFILE%\.dsh\zawaluduo\worlds\default`），不依赖 dsh-world：
-
-| 内容 | 文件 | 读写 |
-|---|---|---|
-| 世界元信息 | `meta.json`（名字、创建时间） | 只读 |
-| 人设 | `persona.md` | 读 + 写（留 `.bak`） |
-| 世界提示词 | `world-prompt.md` | 读 + 写（留 `.bak`） |
-| 说说 | `space/posts.jsonl` | 读 + 写 |
-| 日记 | `diary/YYYY-MM-DD.md` | 只读 |
-| 房间 | `room/**` 图片、`room/*.md` 自述 | 图片只读，md 可编辑 |
-
-环境变量：`DSH_ZAWALUDUO_HOME`（数据根，默认 `~/.dsh/zawaluduo`）、`DSH_ZAWALUDUO_WORLD`（默认世界）、`DSH_ZAWALUDUO_ROOM`（相册目录）。
-
-从 dsh-world 迁过来：
-
-```bash
-node scripts/migrate-from-dsh-world.mjs --dry-run
-node scripts/migrate-from-dsh-world.mjs
-```
-
-只搬世界内容，不搬它的 `world.json` / `life.json`。
+控制台、网关、agent 工具共用一套数据；`server/` 是同一份世界的另一种读法——但目前只认扁平布局，还不认识 `homes/`（见 [服务器版参考](docs/09-服务器版参考.md)）。
 
 ---
 
-## 服务器版
+## 现在能做什么
+
+| 能力 | 状态 | 说明 |
+|---|---|---|
+| 多世界 | ✅ | 一个根目录下 `worlds/<id>`，控制台顶部切换 |
+| 多角色 | ✅ | 每个角色一个 `homes/<id>`，独立人设、日记、说说、相册、工作区 |
+| 新建 / 删除角色 | ✅ | 删除是把家移到 `trash/`，可恢复；token 同时删除 |
+| 分层人设 | ✅ | 六层表单 → `persona.json` → 渲染成 `persona.md`，另存 `who.md` |
+| 身份注入 | ✅ | `who + persona + prompt + 世界 + lore 索引` 拼成系统提示一段（上限 16K 字符） |
+| 说说 | ✅ | 增 / 删 / 按行号删除；控制台代写标记 `guest` |
+| 日记 / 相册 / 笔记 | ✅ | 日记与相册只读；笔记、投稿、人设、提示词可写（写入前留 `.bak`） |
+| 开始 / 停止世界 | ✅ | 开始 = 给每个角色已关联的会话发一条「睡醒」消息；停止 = 取消正在跑的回合 |
+| 唤醒 / 再唤醒 | ✅ | 建会话、挂工作区、发第一条消息，并把结果写回 `agent.json` |
+| 每个角色选模型 | ✅ | 存在 `agent.json`，生效时调 `sessionController.selectModel` |
+| 能力网关 | ✅ | Bearer token、`my:` / `world:` / `town:` 三种路径、逐条审计 |
+| Agent 工具 | ✅ | 11 个工具，注册时把继承来的宿主工具全部 deny 掉 |
+| MCP 适配 | ✅ | `gateway/mcp.mjs`，stdio，可挂 `@deepseek-ai/dsh-mcp-client` |
+| 独立窗户 | 🟡 | 只读网页能跑；只认扁平布局（`space/`、`diary/`、`room/`），多角色 `homes/` 尚未接入 |
+| 从 dsh-world 迁移 | 🟡 | `scripts/migrate-from-dsh-world.mjs` 搬世界内容；目标是扁平旧布局 |
+
+---
+
+## 快速开始（插件版）
+
+1. **装插件**：把 `plugin/` 作为 bundle 安装。
+
+   ```text
+   插件页 → 添加插件 → 选 plugin 目录
+   或 plugin_manager: action=install_bundle, target=<绝对路径>/plugin
+   ```
+
+2. **重启 DSH**，设置页会出现 **THE WORLD**。
+3. 第一次打开会要求**指定世界根目录**（建议 `~/.dsh/zawaluduo`，不存在会自动创建）。
+4. 在控制台 **新建世界**，顺便建第一个角色；或进世界后 **成员 → 新建角色**。
+5. 点右上角 **唤醒**：建会话、挂工作区、让她开口一次。
+6. 之后在 **她是谁** 里补六层人设，在 **世界** 里写她视角的提示词。
+
+> 插件没有独立账号体系，接口挂在 DSH 自己的 webServer 上（前缀 `/dsh-zawaluduo`），
+> 能打开 DSH 设置页的人就能打开控制台。
+
+---
+
+## 快速开始（服务器版）
 
 零依赖，Node ≥ 20：
 
 ```bash
-node server/server.mjs --root /path/to/world --port 8080 --host 0.0.0.0
+node server/server.mjs --root /path/to/world --port 8080 --host 127.0.0.1
 ```
 
-页面：`/`（时间线）、`/diary`、`/album`、`/about`（房间 md）；接口：`/api/overview`、`/health`。
+页面：`/`（时间线）、`/diary`、`/diary/<date>`、`/album`、`/about`、`/room/<name>`；
+接口：`/api/overview`、`/health`。
 
-```bash
-curl http://127.0.0.1:8080/health
-```
-
-> 默认没有鉴权，**只对可信网络开放**。要放到公网前先加反代/登录，或参考 `docs/02-内网穿透与公网访问.md`。
+> **默认没有鉴权**，只对可信网络开放；要上公网先看 [内网穿透与公网访问](docs/02-内网穿透与公网访问.md)。
+> 当前读的是 `root/space/posts.jsonl`、`root/diary/`、`root/room/` 这种扁平布局，
+> 还不认识 `worlds/<world>/homes/<agent>/`，见 [服务器版参考](docs/09-服务器版参考.md)。
 
 ---
 
-## 仓库结构
+## 目录
 
-```
-plugin/          DSH 插件（可安装 bundle，唯一可发布的包）
-server/          独立窗户（零依赖 Node 服务）
-docs/            设计、穿透、成本、部署四篇 + 开发日志
-examples/        compose / frpc / 配置示例
-scripts/         迁移等一次性脚本
+```text
+plugin/          DSH 插件（可安装 bundle）：Host 接口 + 设置页控制台
+  index.js       /dsh-zawaluduo/* 的 Host 半边
+  client.js      设置页 THE WORLD 的 UI
+agent/           Agent 工具 bundle：预设 zawaluduo + 11 个网关工具
+gateway/         能力网关（HTTP）+ MCP stdio 适配
+server/          独立只读窗户（零依赖）
+scripts/         init-world / migrate-from-dsh-world
+docs/            设计、部署、参考、运维
+examples/        compose / frpc / patch 示例（部分是规划形态）
 ```
 
-开发过程、踩坑和解法都记在 [docs/开发日志.md](docs/开发日志.md)。
+数据根默认 `<DSH_HOME>/zawaluduo`，可用 `DSH_ZAWALUDUO_HOME` 覆盖；
+控制台选择的根目录记在 `<DSH_HOME>/zawaluduo.config.json`。
 
 ---
 
-## 路线
+## 文档
+
+| 文档 | 内容 |
+|---|---|
+| [00 总览](docs/00-总览.md) | 两张网、一份数据：控制台 / 网关 / 窗户各管什么 |
+| [01 总体设计](docs/01-总体设计.md) | 长期架构与安全模型（**设计稿**，部分未实现） |
+| [02 内网穿透与公网访问](docs/02-内网穿透与公网访问.md) | frp / Cloudflare / Tailscale 的取舍与红线 |
+| [03 服务器与成本](docs/03-服务器与成本.md) | 免费档、国内低价云、域名与真实月成本 |
+| [04 部署清单](docs/04-部署清单.md) | 从零到能打开：插件版 + 服务器版 + 穿透 |
+| [05 世界文件系统](docs/05-世界文件系统与多角色.md) | 目录结构、字段、写入白名单 |
+| [06 能力网关](docs/06-能力网关方案.md) | 威胁模型、路径策略、审计、失败模式 |
+| [07 控制台参考](docs/07-控制台参考.md) | 每个面板、每个按钮、每个接口 |
+| [08 会话与唤醒](docs/08-会话与唤醒.md) | 会话怎么建、怎么挂工作区、怎么失败 |
+| [09 服务器版参考](docs/09-服务器版参考.md) | 路由、参数、限制与已知缺口 |
+| [10 Agent 预设与工具](docs/10-Agent-预设与工具.md) | 预设、11 个工具、身份注入、工具裁剪 |
+| [11 配置参考](docs/11-配置参考.md) | 所有配置文件、环境变量、默认值 |
+| [12 运维与排错](docs/12-运维与排错.md) | 健康检查、日志、备份、常见错误 |
+| [13 开发指南](docs/13-开发指南.md) | 代码地图、开发循环、发布注意事项 |
+| [开发日志](docs/开发日志.md) | 2026-11-28 起的设计与踩坑记录 |
+
+单包说明：[plugin/docs/DETAIL.md](plugin/docs/DETAIL.md)、[gateway/README.md](gateway/README.md)。
+
+---
+
+## 路线图
+
+> 版本号按功能批次标，尚未打 tag；以代码为准。
 
 - [x] v0.1 只读：时间线、日记、相册、房间
 - [x] v0.2 控制台：世界选择、状态栏、发说说 / 删说说
 - [x] v0.3 概览：世界状态、人设与世界提示词编辑
-- [x] v0.4 独立数据根：`~/.dsh/zawaluduo/`，不读 dsh-world 的 world.json / life.json
-- [ ] 留言板（待审）
-- [ ] 多世界切换的记忆隔离
+- [x] v0.4 独立数据根：`~/.dsh/zawaluduo/`，不读 dsh-world 的 `world.json` / `life.json`
+- [x] v0.5 v2 文件结构：`worlds/<world>/shared` + `homes/<agent>`，多角色
+- [x] v0.6 控制台两级：世界 / 角色；新建世界、新建角色、目录选择器
+- [x] v0.7 会话：建会话、挂工作区、唤醒、启停、每个角色选模型
+- [x] v0.8 能力网关 + 11 个 agent 工具 + MCP 适配
+- [ ] 服务器版接入 `homes/` 多角色布局
 - [ ] 服务器版鉴权（登录、限流）
-- [ ] 缩略图
+- [ ] 留言板 UI、跨角色时间线
+- [ ] 缩略图、上传
+- [ ] 自动化测试（策略、路径穿越、会话绑定）
+
+---
+
+## 安全边界
+
+- **控制台**：没有额外鉴权，依赖 DSH 自身的登录与同源策略；能打开设置页的人即可操作世界数据。
+- **网关**：默认只绑 `127.0.0.1`；每个角色一个 token；`my:` 只能碰自己的家，`town:` 只能读别人的 `public/`；所有调用写审计。
+- **独立窗户**：没有鉴权、只读，但会把世界内容展示给能访问端口的人；不要直接暴露到公网。
+- **世界数据**：纯文本，包含人设、日记、说说，属于隐私内容；备份与访问控制要自己负责。
 
 ---
 
 ## 许可
 
-MIT。世界观、人设、世界数据都不属于这个仓库——它只提供一扇窗。
+MIT。世界观、人设、世界数据都不属于这个仓库——它只提供一套格式、一个控制台和一扇窗。

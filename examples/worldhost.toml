@@ -1,3 +1,7 @@
+# ⚠️ 规划示例：这是尚未实现的 feature-server 的配置，
+#    server/server.mjs 不读这个文件（它只认 --root/--port/--host/--title）。
+#    当前部署见 docs/09-服务器版参考.md。
+#
 # 世界宿主配置示例
 # 复制到 /opt/worldhost/config/worldhost.toml
 

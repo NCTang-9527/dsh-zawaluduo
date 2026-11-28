@@ -5,7 +5,7 @@
  * 一个零依赖的 Node 服务：把她世界里的说说、日记、相册做成网页，先只对局域网开放。
  *
  * 用法：
- *   node server.mjs --root /home/deepseek/worldhost/world --port 8080 --host 0.0.0.0
+ *   node server.mjs --root /srv/world --port 8080 --host 0.0.0.0
  *
  * 路由：
  *   /                时间线（说说 + 最近日记）

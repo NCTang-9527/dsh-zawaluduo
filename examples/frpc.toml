@@ -1,6 +1,7 @@
 # frpc 配置示例（frp >= 0.52，TOML 格式）
-# 服务商示例：ME Frp（https://www.mefrp.com）或 SakuraFrp（https://www.natfrp.com）
-# 具体地址/端口/token 以控制台显示为准
+# 可用于把 server/server.mjs 的 8080 映射出去。
+# ⚠️ 窗户没有鉴权：先套反代登录，或只给 Tailscale/内网；见 docs/02。
+#
 
 serverAddr = "free-nj-1.mefrp.com"
 serverPort = 7000
@@ -8,7 +9,7 @@ serverPort = 7000
 auth.method = "token"
 auth.token = "CHANGE_ME"
 
-# 只映射 feature-server，永远不要映射 DSH 的端口
+# 只映射窗户（server.mjs），永远不要映射 DSH 的端口
 [[proxies]]
 name = "worldhost-https"
 type = "https"
