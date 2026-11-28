@@ -508,18 +508,36 @@ function makeUserMessage(text) {
     return freeze(structuredClone(message));
 }
 
-/** 唤醒一次：给这个会话塞一条 user 消息 */
+/** 唤醒一次：优先走 sessionController.prompt（带取消信号），失败退回 followup */
 async function wakeAgent(ctx, sessionId, text) {
     if (!sessionId)
         return { ok: false, error: 'no-session' };
+    const sessions = ctx.get('sessionController');
+    if (!sessions)
+        return { ok: false, error: 'no-session-controller' };
+
+    let promptError;
+    if (typeof sessions.prompt === 'function') {
+        try {
+            await sessions.prompt(
+                { sessionId, content: [{ type: 'text', text }], requestId: randomBytes(16).toString('hex') },
+                { kind: 'user' },
+                new AbortController().signal,
+            );
+            return { ok: true, via: 'prompt' };
+        }
+        catch (error) {
+            promptError = String(error && error.message || error);
+        }
+    }
+
     try {
-        const sessions = ctx.get('sessionController');
         const found = await sessions.resolveAgent(sessionId);
         const agent = found && !found.error ? found.agent : undefined;
         if (!agent || typeof agent.followup !== 'function')
-            return { ok: false, error: 'agent-unavailable' };
+            return { ok: false, error: promptError || 'agent-unavailable' };
         agent.followup(makeUserMessage(text));
-        return { ok: true };
+        return { ok: true, via: 'followup', note: promptError };
     }
     catch (error) {
         ctx.logger?.warn?.(`dsh-zawaluduo: wake ${sessionId} failed: ${String(error && error.message || error)}`);
