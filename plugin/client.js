@@ -378,6 +378,59 @@ window.__ModuleLoader__.load({
                     : null);
         }
 
+        function CreateWorld({ onDone }) {
+            const [id, setId] = React.useState('default');
+            const [name, setName] = React.useState('我的世界');
+            const [agentId, setAgentId] = React.useState('');
+            const [agentName, setAgentName] = React.useState('');
+            const [busy, setBusy] = React.useState(false);
+            const [error, setError] = React.useState('');
+            const [result, setResult] = React.useState(null);
+
+            const submit = async () => {
+                if (!id.trim() || busy) return;
+                setBusy(true); setError('');
+                try {
+                    const json = await api('/worlds', {}, {
+                        method: 'POST',
+                        headers: { 'content-type': 'application/json' },
+                        body: JSON.stringify({
+                            id: id.trim(),
+                            name: name.trim() || id.trim(),
+                            agentId: agentId.trim(),
+                            agentName: agentName.trim(),
+                        }),
+                    });
+                    setResult(json);
+                    onDone && onDone();
+                } catch (e) {
+                    setError(String(e.message || e));
+                } finally {
+                    setBusy(false);
+                }
+            };
+
+            return h('div', { style: { ...styles.card, padding: '20px 22px', display: 'flex', flexDirection: 'column', gap: 12, maxWidth: 620 } },
+                h('div', null,
+                    h('div', { style: { fontSize: 16, fontWeight: 650, marginBottom: 6 } }, '新建世界'),
+                    h('div', { style: styles.meta }, '世界是共用的地方：设定、公共房间、公共相册。角色住在世界下面的各自家里。')),
+                h('div', { style: { display: 'flex', gap: 8 } },
+                    h('input', { style: { ...styles.input, flex: 1, padding: '8px 10px' }, placeholder: '世界 id（如 default）', value: id, onChange: (e) => setId(e.target.value) }),
+                    h('input', { style: { ...styles.input, flex: 1, padding: '8px 10px' }, placeholder: '显示名', value: name, onChange: (e) => setName(e.target.value) })),
+                h('div', { style: { ...styles.meta, marginTop: 4 } }, '顺便建第一个角色（可留空，之后在「成员」里建）'),
+                h('div', { style: { display: 'flex', gap: 8 } },
+                    h('input', { style: { ...styles.input, flex: 1, padding: '8px 10px' }, placeholder: '角色 id（如 jingjing）', value: agentId, onChange: (e) => setAgentId(e.target.value) }),
+                    h('input', { style: { ...styles.input, flex: 1, padding: '8px 10px' }, placeholder: '角色名（如 鲸鲸）', value: agentName, onChange: (e) => setAgentName(e.target.value) })),
+                h('div', { style: { display: 'flex', alignItems: 'center', gap: 10 } },
+                    h('button', { style: { ...styles.primary, padding: '7px 18px', fontSize: 13 }, onClick: submit, disabled: busy || !id.trim() }, busy ? '创建中…' : '创建世界'),
+                    error ? h('span', { style: styles.error }, error) : null),
+                result && result.agent
+                    ? h('div', { style: styles.item },
+                        h('div', null, `角色 ${result.agent.name} 已建好`),
+                        h('div', { style: styles.meta }, `token（只显示这一次）：${result.agent.token}`))
+                    : null);
+        }
+
         function NewAgent({ world, onCreated }) {
             const [id, setId] = React.useState('');
             const [name, setName] = React.useState('');
@@ -432,6 +485,7 @@ window.__ModuleLoader__.load({
             const [error, setError] = React.useState('');
             const [loading, setLoading] = React.useState(true);
             const [config, setConfig] = React.useState(null);
+            const [creatingWorld, setCreatingWorld] = React.useState(false);
 
             const loadWorlds = React.useCallback(async () => {
                 try {
@@ -484,7 +538,13 @@ window.__ModuleLoader__.load({
             if (loading) return h('p', { style: styles.empty }, '读取中…');
             if (!config || !config.configured) return h(Setup, { onDone: loadWorlds });
             if (error) return h('p', { style: styles.error }, '读不到世界：' + error);
-            if (!worldData) return h('p', { style: styles.empty }, '还没有世界。用 scripts/init-world.mjs 建一个。');
+            if (!worldData) return h(CreateWorld, { onDone: loadWorlds });
+            if (creatingWorld) {
+                return h('div', { style: styles.wrap },
+                    h('div', { style: styles.bar },
+                        h('button', { style: styles.button, onClick: () => setCreatingWorld(false) }, '← 返回')),
+                    h(CreateWorld, { onDone: () => { setCreatingWorld(false); loadWorlds(); } }));
+            }
 
             const worldTabs = [['overview', '概览'], ['lore', '设定'], ['room', '房间'], ['album', '相册'], ['members', '成员']];
             const agentTabs = [['overview', '概览'], ['persona', '人设'], ['prompt', '提示词'], ['diary', '记录'], ['album', '相册'], ['posts', '说说'], ['files', '笔记']];
@@ -507,6 +567,7 @@ window.__ModuleLoader__.load({
                         key: a.id, style: styles.chip(agent === a.id, a.color),
                         onClick: () => selectAgent(a.id),
                     }, h('span', { style: styles.dot(a.color) }), a.name)),
+                    h('button', { style: styles.button, onClick: () => setCreatingWorld(true) }, '＋ 世界'),
                     h('button', { style: { ...styles.button, marginLeft: 'auto' }, onClick: loadWorlds }, '刷新')),
                 h('div', { style: styles.bar }, tabs.map(([id, label]) => h('button', {
                     key: id, style: styles.tab(tab === id && !openFile),

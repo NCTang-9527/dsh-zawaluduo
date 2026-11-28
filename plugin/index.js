@@ -643,6 +643,56 @@ export function apply(ctx) {
                     sendJson(res, 409, { error: 'CONFIG_REQUIRED', message: '请先指定世界根目录' });
                     return;
                 }
+                if (path === '/worlds' && method === 'POST') {
+                    if (!baseRoot()) {
+                        sendJson(res, 409, { error: 'CONFIG_REQUIRED', message: '请先指定世界根目录' });
+                        return;
+                    }
+                    let body;
+                    try {
+                        body = await readBody(req);
+                    }
+                    catch {
+                        sendJson(res, 400, { error: 'BAD_JSON' });
+                        return;
+                    }
+                    const id = String(body.id ?? '').trim();
+                    const name = String(body.name ?? '').trim();
+                    const agentId = String(body.agentId ?? '').trim();
+                    const agentName = String(body.agentName ?? '').trim();
+                    if (!validId(id)) {
+                        sendJson(res, 400, { error: 'BAD_ID', message: '世界 id 只能用小写字母、数字、-、_' });
+                        return;
+                    }
+                    if (agentId && !validId(agentId)) {
+                        sendJson(res, 400, { error: 'BAD_ID', message: '角色 id 不合法' });
+                        return;
+                    }
+                    const dir = worldDir(id);
+                    if (existsSync(join(dir, 'world.json'))) {
+                        sendJson(res, 409, { error: 'ALREADY_EXISTS', message: '这个世界已经存在' });
+                        return;
+                    }
+                    for (const sub of ['shared/lore', 'shared/room', 'shared/album', 'homes'])
+                        mkdirSync(join(dir, sub), { recursive: true });
+                    writeFileSync(join(dir, 'world.json'), JSON.stringify({ schemaVersion: 2, id, name: name || id, createdAt: new Date().toISOString() }, null, 2) + '\n');
+                    let createdAgent;
+                    if (agentId) {
+                        try {
+                            createdAgent = createAgentLayout(id, agentId, agentName || agentId);
+                        }
+                        catch (error) {
+                            sendJson(res, 500, { error: 'AGENT_FAILED', message: String(error.message || error) });
+                            return;
+                        }
+                    }
+                    sendJson(res, 201, {
+                        ok: true,
+                        world: { id, name: name || id },
+                        agent: createdAgent ? { id: createdAgent.id, name: createdAgent.name, token: createdAgent.token, home: createdAgent.home, workspace: createdAgent.workspace } : undefined,
+                    });
+                    return;
+                }
                 if (path === '/worlds' && method === 'GET') {
                     sendJson(res, 200, {
                         root: baseRoot(),
