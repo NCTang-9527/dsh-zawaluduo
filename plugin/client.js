@@ -52,6 +52,10 @@ window.__ModuleLoader__.load({
             item: { border: BORDER, borderRadius: 10, padding: '10px 12px', marginBottom: 8 },
         };
 
+        function sectionTitle(accent) {
+            return { display: 'flex', alignItems: 'center', gap: 8, fontSize: 13.5, fontWeight: 650, marginBottom: 2 };
+        }
+
         function qs(params) {
             return Object.entries(params)
                 .filter(([, v]) => v !== undefined && v !== '')
@@ -653,7 +657,7 @@ window.__ModuleLoader__.load({
             }
 
             const worldTabs = [['overview', '概览'], ['lore', '设定'], ['room', '房间'], ['album', '相册'], ['members', '成员']];
-            const agentTabs = [['overview', '概览'], ['who', '她是谁'], ['persona', '人设'], ['prompt', '提示词'], ['diary', '记录'], ['album', '相册'], ['posts', '说说'], ['files', '笔记']];
+            const agentTabs = [['overview', '概览'], ['who', '她是谁'], ['prompt', '世界'], ['diary', '记录'], ['album', '相册'], ['posts', '说说'], ['files', '笔记']];
             const tabs = agent ? agentTabs : worldTabs;
             const agentMeta = agentNames.find((a) => a.id === agent);
             const accent = (agentMeta && agentMeta.color) || ACCENT;
@@ -740,11 +744,20 @@ window.__ModuleLoader__.load({
                                     h(Kv, { k: '相册', v: agentData.photos }),
                                     h(Kv, { k: '笔记 & 投稿', v: agentData.files.filter((f) => f.group !== 'identity').length })))
                             : tab === 'who'
-                                ? h(Editor, { world, scope: 'agent', agent, file: { path: 'who.md', name: 'who.md' } })
-                                : tab === 'persona'
-                                ? h(Editor, { world, scope: 'agent', agent, file: { path: 'persona.md', name: 'persona.md' } })
+                                ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 18 } },
+                                    h('div', null,
+                                        h('div', { style: sectionTitle(accent) }, h('span', { style: { ...styles.dot(accent), width: 3, height: 14, borderRadius: 2 } }), '她是谁'),
+                                        h('div', { style: { ...styles.meta, marginBottom: 8 } }, '名字、称呼、一句话——用来介绍她自己'),
+                                        h(Editor, { world, scope: 'agent', agent, file: { path: 'who.md', name: 'who.md' } })),
+                                    h('div', null,
+                                        h('div', { style: sectionTitle(accent) }, h('span', { style: { ...styles.dot(accent), width: 3, height: 14, borderRadius: 2 } }), '人设'),
+                                        h('div', { style: { ...styles.meta, marginBottom: 8 } }, '性格、经历、说话方式——她怎么做事、怎么说话'),
+                                        h(Editor, { world, scope: 'agent', agent, file: { path: 'persona.md', name: 'persona.md' } })))
                                 : tab === 'prompt'
-                                    ? h(Editor, { world, scope: 'agent', agent, file: { path: 'prompt.md', name: 'prompt.md' } })
+                                ? h('div', null,
+                                    h('div', { style: sectionTitle(accent) }, h('span', { style: { ...styles.dot(accent), width: 3, height: 14, borderRadius: 2 } }), '世界（她的视角）'),
+                                    h('div', { style: { ...styles.meta, marginBottom: 8 } }, '她看到的规则、地名、人物——会写进系统提示'),
+                                    h(Editor, { world, scope: 'agent', agent, file: { path: 'prompt.md', name: 'prompt.md' } }))
                                     : tab === 'diary'
                                         ? (agentData && agentData.diary.length
                                             ? h('div', null, agentData.diary.map((d) => h('div', {

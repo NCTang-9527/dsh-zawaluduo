@@ -540,6 +540,12 @@ async function wakeAgent(ctx, sessionId, text) {
             error = 'agent-unavailable';
         }
         else {
+            try {
+                const cwd = await ctx.get('workingDirectory')?.ensure(agent, undefined);
+                if (cwd)
+                    installIdentitySection(agent, dirname(cwd));
+            }
+            catch { /* 注入失败不挡唤醒 */ }
             agent.followup(makeUserMessage(text));
             via = 'followup';
             const timer = setTimeout(() => finish(), 8000);
@@ -568,6 +574,62 @@ async function wakeAgent(ctx, sessionId, text) {
 }
 
 const WAKE_TEXT = '你醒了。看看你自己的家：人设、房间、日记都在。先写一句今天想做的事，然后去做。';
+
+const injectedSections = new Map();
+
+function readTextSafe(file) {
+    try {
+        return readFileSync(file, 'utf8');
+    }
+    catch {
+        return '';
+    }
+}
+
+/** 把「她是谁 / 人设 / 世界」拼成系统提示的一段 */
+function renderIdentity(home) {
+    const parts = [];
+    const who = readTextSafe(join(home, 'who.md')).trim();
+    if (who)
+        parts.push(`# 你是谁\n\n${who}`);
+    const persona = readTextSafe(join(home, 'persona.md')).trim();
+    if (persona)
+        parts.push(`# 你的人设\n\n${persona}`);
+    const prompt = readTextSafe(join(home, 'prompt.md')).trim();
+    if (prompt)
+        parts.push(`# 你眼里的世界\n\n${prompt}`);
+    const worldRoot = dirname(dirname(home));
+    const world = readTextSafe(join(worldRoot, 'shared', 'world.md')).trim();
+    if (world)
+        parts.push(`# 世界\n\n${world}`);
+    const loreDir = join(worldRoot, 'shared', 'lore');
+    if (existsSync(loreDir)) {
+        try {
+            const names = readdirSync(loreDir).filter((n) => n.endsWith('.md')).slice(0, 20);
+            if (names.length)
+                parts.push(`# 世界设定（可读 lore/ 下的文件）\n\n${names.map((n) => '- ' + n).join('\n')}`);
+        }
+        catch { /* ignore */ }
+    }
+    const text = parts.join('\n\n');
+    return text.length > 16000 ? text.slice(0, 16000) + '\n\n（内容过长，已截断）' : text;
+}
+
+/** 给这个 agent 挂一次 section；身份、人设、世界每次请求都从文件重读 */
+function installIdentitySection(agent, home) {
+    if (!agent || !agent.ctx || !agent.ctx.systemPrompt || injectedSections.has(agent.id))
+        return;
+    try {
+        const dispose = agent.ctx.systemPrompt.section({
+            name: 'dsh-zawaluduo:identity',
+            order: 50,
+            interpolate: false,
+            text: () => renderIdentity(home),
+        });
+        injectedSections.set(agent.id, dispose);
+    }
+    catch { /* 挂不上就只靠工具读，不影响会话 */ }
+}
 
 /** 会话是否真的存在，而且工作区就是这个角色的家 */
 async function sessionStatus(ctx, home, meta) {
