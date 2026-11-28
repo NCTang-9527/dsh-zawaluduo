@@ -1,28 +1,30 @@
 /**
- * 她的空间 · Host 半边
+ * THE WORLD · Host 半边
  *
- * 只读地把她世界里的东西端出来给 DSH 的网页看：
- *   /dsh-zawaluduo/overview          时间线 + 日记列表 + 相册列表
- *   /dsh-zawaluduo/diary/<date>      某一天的日记正文
- *   /dsh-zawaluduo/photo/<name>      房间里的图片
- *   /dsh-zawaluduo/health            健康检查
+ * 控制台后端：世界列表、时间线（读写）、日记、相册、房间自述。
  *
- * 数据来源（全部只读）：
- *   <DSH_HOME>/worlds/<world>/space/posts.jsonl   说说（一行一条，她自己写）
- *   <DSH_HOME>/worlds/<world>/diary/*.md          日记
- *   <DSH_HOME>/worlds/<world>/room/**             房间里的图片
+ *   GET    /dsh-zawaluduo/worlds              可选世界
+ *   GET    /dsh-zawaluduo/overview?world=     数据总览
+ *   GET    /dsh-zawaluduo/diary/<date>?world= 日记正文
+ *   GET    /dsh-zawaluduo/room/<name>?world=  房间 md 正文
+ *   GET    /dsh-zawaluduo/photo/<path>?world= 图片
+ *   POST   /dsh-zawaluduo/posts?world=        {"text":"..."} 追加一条说说
+ *   DELETE /dsh-zawaluduo/posts/<index>?world= 删除第 index 条（0 起，与列表同序）
+ *   GET    /dsh-zawaluduo/health
  *
- * 环境变量（都可选）：
- *   DSH_ZAWALUDUO_WORLD   世界 id，默认 default
- *   DSH_ZAWALUDUO_ROOM    房间目录，默认 <world>/room
+ * 数据（除说说外只读）：
+ *   <DSH_HOME>/worlds/<world>/space/posts.jsonl
+ *   <DSH_HOME>/worlds/<world>/diary/*.md
+ *   <DSH_HOME>/worlds/<world>/room/**（图片 / 顶层 md）
  */
-import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { extname, join, resolve, sep } from 'node:path';
 
 const PREFIX = '/dsh-zawaluduo';
 const IMAGE_EXT = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif']);
-const MAX_PHOTOS = 200;
-const MAX_POSTS = 100;
+const MAX_PHOTOS = 300;
+const MAX_POSTS = 200;
+const MAX_BODY = 64 * 1024;
 
 function homeDir() {
     const home = process.env.DSH_HOME?.trim();
@@ -32,9 +34,25 @@ function homeDir() {
     return join(profile, '.dsh');
 }
 
-function worldInfo() {
-    const worldId = process.env.DSH_ZAWALUDUO_WORLD?.trim() || 'default';
-    return { worldId, dir: join(homeDir(), 'worlds', worldId) };
+function worldsRoot() {
+    return join(homeDir(), 'worlds');
+}
+
+function listWorlds() {
+    const root = worldsRoot();
+    if (!existsSync(root))
+        return [];
+    return readdirSync(root, { withFileTypes: true })
+        .filter((e) => e.isDirectory() || e.isSymbolicLink())
+        .map((e) => e.name)
+        .filter((name) => /^[\w.-]+$/.test(name))
+        .sort();
+}
+
+function resolveWorld(requested) {
+    const fallback = process.env.DSH_ZAWALUDUO_WORLD?.trim() || 'default';
+    const id = requested && /^[\w.-]+$/.test(requested) ? requested : fallback;
+    return { worldId: id, dir: join(worldsRoot(), id) };
 }
 
 function roomDirectory(world) {
@@ -45,33 +63,62 @@ function roomDirectory(world) {
     return existsSync(candidate) ? resolve(candidate) : undefined;
 }
 
+// ---------- 说说 ----------
+
+function postsFile(world) {
+    return join(world.dir, 'space', 'posts.jsonl');
+}
+
 function readPosts(world) {
-    const file = join(world.dir, 'space', 'posts.jsonl');
+    const file = postsFile(world);
     if (!existsSync(file))
         return [];
-    const out = [];
-    let text;
+    let text = '';
     try {
         text = readFileSync(file, 'utf8');
     }
     catch {
         return [];
     }
-    for (const line of text.split('\n')) {
+    const out = [];
+    const lines = text.split('\n');
+    lines.forEach((line, index) => {
         const raw = line.trim();
         if (!raw)
-            continue;
+            return;
         try {
             const item = JSON.parse(raw);
             const body = String(item.text ?? item.body ?? '').trim();
-            if (!body)
-                continue;
-            out.push({ text: body, at: typeof item.at === 'string' ? item.at : '', source: typeof item.source === 'string' ? item.source : 'agent' });
+            if (body)
+                out.push({ index, text: body, at: typeof item.at === 'string' ? item.at : '', source: typeof item.source === 'string' ? item.source : 'agent' });
         }
-        catch { /* 半行、坏行跳过 */ }
-    }
+        catch { /* 跳过坏行 */ }
+    });
     return out.slice(-MAX_POSTS).reverse();
 }
+
+function appendPost(world, text, source) {
+    const file = postsFile(world);
+    mkdirSync(join(world.dir, 'space'), { recursive: true });
+    const line = JSON.stringify({ text, at: new Date().toISOString(), source }) + '\n';
+    writeFileSync(file, existsSync(file) ? readFileSync(file, 'utf8') + line : line, 'utf8');
+}
+
+function deletePost(world, index) {
+    const file = postsFile(world);
+    if (!existsSync(file))
+        return false;
+    const lines = readFileSync(file, 'utf8').split('\n');
+    if (index < 0 || index >= lines.length || !lines[index].trim())
+        return false;
+    lines.splice(index, 1);
+    const tmp = file + '.tmp';
+    writeFileSync(tmp, lines.join('\n'), 'utf8');
+    renameSync(tmp, file);
+    return true;
+}
+
+// ---------- 日记 / 房间 ----------
 
 function firstHeading(markdown, fallback) {
     for (const line of markdown.split('\n')) {
@@ -83,12 +130,7 @@ function firstHeading(markdown, fallback) {
 }
 
 function excerpt(markdown) {
-    return markdown
-        .replace(/^#{1,6}\s+/gm, '')
-        .replace(/[*_`>#-]/g, '')
-        .replace(/\s+/g, ' ')
-        .trim()
-        .slice(0, 140);
+    return markdown.replace(/^#{1,6}\s+/gm, '').replace(/[*_`>#-]/g, '').replace(/\s+/g, ' ').trim().slice(0, 140);
 }
 
 function listDiary(world) {
@@ -109,9 +151,63 @@ function listDiary(world) {
         catch { /* 读不到就只给日期 */ }
         days.push({ date, title: firstHeading(markdown, date), excerpt: excerpt(markdown), bytes: Buffer.byteLength(markdown) });
     }
-    days.sort((a, b) => (a.date < b.date ? 1 : -1));
-    return days.slice(0, 120);
+    return days.sort((a, b) => (a.date < b.date ? 1 : -1)).slice(0, 120);
 }
+
+function readDiary(world, date) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date))
+        return undefined;
+    const file = join(world.dir, 'diary', `${date}.md`);
+    if (!existsSync(file))
+        return undefined;
+    try {
+        return readFileSync(file, 'utf8');
+    }
+    catch {
+        return undefined;
+    }
+}
+
+function listRoomDocs(world) {
+    const room = roomDirectory(world);
+    if (!room)
+        return [];
+    let entries = [];
+    try {
+        entries = readdirSync(room, { withFileTypes: true });
+    }
+    catch {
+        return [];
+    }
+    return entries
+        .filter((e) => e.isFile() && e.name.endsWith('.md') && !e.name.startsWith('.'))
+        .map((e) => {
+            let size = 0;
+            try {
+                size = statSync(join(room, e.name)).size;
+            }
+            catch { /* ignore */ }
+            return { name: e.name, size };
+        })
+        .sort((a, b) => (a.name < b.name ? -1 : 1));
+}
+
+function readRoomDoc(world, name) {
+    const room = roomDirectory(world);
+    if (!room || !/^[^/\\]+\.md$/.test(name) || name.startsWith('.'))
+        return undefined;
+    const file = resolve(join(room, name));
+    if (!file.startsWith(room + sep) || !existsSync(file))
+        return undefined;
+    try {
+        return readFileSync(file, 'utf8');
+    }
+    catch {
+        return undefined;
+    }
+}
+
+// ---------- 相册 ----------
 
 function walkPhotos(root, limit) {
     const found = [];
@@ -154,16 +250,16 @@ function walkPhotos(root, limit) {
 function listPhotos(world) {
     const room = roomDirectory(world);
     if (!room)
-        return { room: null, items: [] };
-    const photos = walkPhotos(room, MAX_PHOTOS).map((photo) => ({
-        name: photo.name,
-        size: photo.size,
-        url: `${PREFIX}/photo/${encodeURIComponent(photo.path.slice(room.length + 1).split(sep).join('/'))}`,
-        rel: photo.path.slice(room.length + 1).split(sep).join('/'),
-    }));
-    photos.sort((a, b) => (a.rel < b.rel ? 1 : -1));
-    return { room, items: photos };
+        return [];
+    return walkPhotos(room, MAX_PHOTOS).map((p) => ({
+        name: p.name,
+        size: p.size,
+        rel: p.path.slice(room.length + 1).split(sep).join('/'),
+        url: `${PREFIX}/photo/${encodeURIComponent(p.path.slice(room.length + 1).split(sep).join('/'))}`,
+    })).sort((a, b) => (a.rel < b.rel ? -1 : 1));
 }
+
+// ---------- HTTP ----------
 
 function sendJson(res, status, body) {
     const text = JSON.stringify(body);
@@ -175,21 +271,32 @@ function sendJson(res, status, body) {
     res.end(text);
 }
 
-function readDiaryDay(world, date) {
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(date))
-        return undefined;
-    const file = join(world.dir, 'diary', `${date}.md`);
-    if (!existsSync(file))
-        return undefined;
-    try {
-        return readFileSync(file, 'utf8');
-    }
-    catch {
-        return undefined;
-    }
+function readJsonBody(req) {
+    return new Promise((resolve, reject) => {
+        let size = 0;
+        const chunks = [];
+        req.on('data', (chunk) => {
+            size += chunk.length;
+            if (size > MAX_BODY) {
+                reject(new Error('body too large'));
+                req.destroy();
+                return;
+            }
+            chunks.push(chunk);
+        });
+        req.on('end', () => {
+            try {
+                resolve(JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}'));
+            }
+            catch (error) {
+                reject(error);
+            }
+        });
+        req.on('error', reject);
+    });
 }
 
-function servePhoto(world, res, rawName) {
+function servePhoto(res, world, rawRel) {
     const room = roomDirectory(world);
     if (!room) {
         sendJson(res, 404, { error: 'no room directory' });
@@ -197,10 +304,10 @@ function servePhoto(world, res, rawName) {
     }
     let rel;
     try {
-        rel = decodeURIComponent(rawName);
+        rel = decodeURIComponent(rawRel);
     }
     catch {
-        rel = rawName;
+        rel = rawRel;
     }
     const target = resolve(join(room, rel));
     if (!target.startsWith(room + sep) || !IMAGE_EXT.has(extname(target).toLowerCase()) || !existsSync(target)) {
@@ -215,10 +322,8 @@ function servePhoto(world, res, rawName) {
         sendJson(res, 500, { error: 'read failed' });
         return;
     }
-    const type = extname(target).toLowerCase() === '.png' ? 'image/png'
-        : extname(target).toLowerCase() === '.gif' ? 'image/gif'
-            : extname(target).toLowerCase() === '.webp' ? 'image/webp'
-                : 'image/jpeg';
+    const lower = extname(target).toLowerCase();
+    const type = lower === '.png' ? 'image/png' : lower === '.gif' ? 'image/gif' : lower === '.webp' ? 'image/webp' : 'image/jpeg';
     res.writeHead(200, { 'content-type': type, 'content-length': data.byteLength, 'cache-control': 'private, max-age=300' });
     res.end(data);
 }
@@ -229,28 +334,33 @@ export function apply(ctx) {
         const handler = async (req, res) => {
             const url = new URL(req.url ?? '/', 'http://localhost');
             const path = url.pathname.slice(PREFIX.length) || '/';
-            const world = worldInfo();
-            if (req.method !== 'GET') {
-                sendJson(res, 405, { error: 'method not allowed' });
-                return;
-            }
+            const world = resolveWorld(url.searchParams.get('world'));
+            const method = req.method ?? 'GET';
+
             if (path === '/health') {
                 sendJson(res, 200, { ok: true, worldId: world.worldId, worldDir: world.dir, room: roomDirectory(world) ?? null });
                 return;
             }
-            if (path === '/overview') {
+            if (path === '/worlds' && method === 'GET') {
+                const worlds = listWorlds();
+                sendJson(res, 200, { worlds: worlds.map((id) => ({ id, dir: join(worldsRoot(), id) })), current: world.worldId });
+                return;
+            }
+            if (path === '/overview' && method === 'GET') {
                 sendJson(res, 200, {
                     worldId: world.worldId,
                     worldDir: world.dir,
+                    worlds: listWorlds(),
                     posts: readPosts(world),
                     diary: listDiary(world),
-                    photos: listPhotos(world).items,
+                    photos: listPhotos(world),
+                    roomDocs: listRoomDocs(world),
                 });
                 return;
             }
-            if (path.startsWith('/diary/')) {
-                const date = path.slice('/diary/'.length);
-                const markdown = readDiaryDay(world, date);
+            if (path.startsWith('/diary/') && method === 'GET') {
+                const date = decodeURIComponent(path.slice('/diary/'.length));
+                const markdown = readDiary(world, date);
                 if (markdown === undefined) {
                     sendJson(res, 404, { error: 'no diary for ' + date });
                     return;
@@ -258,13 +368,50 @@ export function apply(ctx) {
                 sendJson(res, 200, { date, markdown });
                 return;
             }
-            if (path.startsWith('/photo/')) {
-                servePhoto(world, res, path.slice('/photo/'.length));
+            if (path.startsWith('/room/') && method === 'GET') {
+                const name = decodeURIComponent(path.slice('/room/'.length));
+                const markdown = readRoomDoc(world, name);
+                if (markdown === undefined) {
+                    sendJson(res, 404, { error: 'no room doc ' + name });
+                    return;
+                }
+                sendJson(res, 200, { name, markdown });
+                return;
+            }
+            if (path.startsWith('/photo/') && method === 'GET') {
+                servePhoto(res, world, path.slice('/photo/'.length));
+                return;
+            }
+            if (path === '/posts' && method === 'POST') {
+                let body;
+                try {
+                    body = await readJsonBody(req);
+                }
+                catch {
+                    sendJson(res, 400, { error: 'bad json' });
+                    return;
+                }
+                const text = String(body.text ?? '').trim();
+                if (!text || text.length > 4000) {
+                    sendJson(res, 400, { error: 'text must be 1..4000 chars' });
+                    return;
+                }
+                appendPost(world, text, typeof body.source === 'string' ? body.source : 'guest');
+                sendJson(res, 201, { ok: true, posts: readPosts(world) });
+                return;
+            }
+            if (path.startsWith('/posts/') && method === 'DELETE') {
+                const index = Number(path.slice('/posts/'.length));
+                if (!Number.isInteger(index) || index < 0 || !deletePost(world, index)) {
+                    sendJson(res, 404, { error: 'no such post' });
+                    return;
+                }
+                sendJson(res, 200, { ok: true, posts: readPosts(world) });
                 return;
             }
             sendJson(res, 404, { error: 'not found' });
         };
         webServer.register({ kind: 'prefix', path: PREFIX, handler });
-        ctx.logger?.info?.(`dsh-zawaluduo: serving ${PREFIX} for world ${worldInfo().worldId}`);
+        ctx.logger?.info?.(`dsh-zawaluduo: serving ${PREFIX} for world ${resolveWorld().worldId}`);
     });
 }

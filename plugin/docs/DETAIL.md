@@ -1,52 +1,50 @@
 # THE WORLD
 
-在 **设置 → THE WORLD** 里看她的空间：时间线、日记、相册、房间。
+在 **设置 → THE WORLD** 里打开她的控制台：世界选择、状态栏，以及四个面板。
 
-这是插件版（跑在 DSH 里，读本机世界目录，只读）。独立服务器版见仓库的 `server/`。
+## 四个面板
 
-## 四个标签
-
-| 标签 | 内容 |
+| 面板 | 能做什么 |
 |---|---|
-| 时间线 | `space/posts.jsonl` 里的说说 |
-| 日记 | `diary/YYYY-MM-DD.md`，点开看全文 |
-| 相册 | `room/` 下的图片（递归，最多 200 张） |
-| 房间 | `room/*.md` 自述文件（我是谁、我的房间……） |
+| 时间线 | 看说说；**发一条**；删除 |
+| 日记 | `diary/YYYY-MM-DD.md` 列表，点开看全文 |
+| 相册 | `room/` 下的图片（递归，最多 300 张），点开原图 |
+| 房间 | `room/*.md` 自述文件（我是谁、我的房间……），点开读全文 |
 
-## 数据从哪来
+顶部状态栏：当前世界、说说/日记/图片/文件数量、世界目录、刷新。
+有多个世界时，左上角出现世界选择器（`<DSH_HOME>/worlds/*`）。
 
-默认读 `%USERPROFILE%\.dsh\worlds\default`（Linux：`~/.dsh/worlds/default`）：
+## 数据在哪
 
-| 内容 | 文件 |
-|---|---|
-| 说说 | `worlds/<world>/space/posts.jsonl`，一行一条 `{"text":"…","at":"2026-11-28T15:00:00+08:00"}` |
-| 日记 | `worlds/<world>/diary/YYYY-MM-DD.md` |
-| 相册 | `worlds/<world>/room/` 下的图片 |
-| 房间自述 | `worlds/<world>/room/*.md`（只读顶层） |
+默认读 `<DSH_HOME>/worlds/default`（Windows：`%USERPROFILE%\.dsh\worlds\default`）：
 
-她用自己的文件工具写 `posts.jsonl` 就能发说说——插件不提供写入。
-
-## 环境变量
-
-| 变量 | 默认 | 说明 |
+| 内容 | 文件 | 读写 |
 |---|---|---|
-| `DSH_ZAWALUDUO_WORLD` | `default` | 看哪个世界 |
-| `DSH_ZAWALUDUO_ROOM` | `<world>/room` | 相册目录 |
+| 说说 | `space/posts.jsonl`，一行一条 `{"text":"…","at":"…","source":"…"}` | 读 + 写 |
+| 日记 | `diary/YYYY-MM-DD.md` | 只读 |
+| 相册 | `room/**` 图片 | 只读 |
+| 房间 | `room/*.md`（顶层） | 只读 |
+
+环境变量：`DSH_ZAWALUDUO_WORLD`（默认 `default`）、`DSH_ZAWALUDUO_ROOM`（默认 `<world>/room`）。
 
 ## 接口
 
-Host 半边在 DSH 的 web server 上注册：
+```
+GET    /dsh-zawaluduo/health
+GET    /dsh-zawaluduo/worlds
+GET    /dsh-zawaluduo/overview?world=
+GET    /dsh-zawaluduo/diary/<date>?world=
+GET    /dsh-zawaluduo/room/<name>?world=
+GET    /dsh-zawaluduo/photo/<path>?world=
+POST   /dsh-zawaluduo/posts?world=          {"text":"…"}
+DELETE /dsh-zawaluduo/posts/<index>?world=
+```
 
-```
-GET /dsh-zawaluduo/overview        数据总览
-GET /dsh-zawaluduo/diary/<date>    日记正文
-GET /dsh-zawaluduo/photo/<path>    图片
-GET /dsh-zawaluduo/health          健康检查
-```
+`index` 是 `posts.jsonl` 中的行号（0 起），与 `overview` 返回的顺序一致。
 
 ## 限制
 
-- 只读，没有发说说/留言
-- 单世界（`DSH_ZAWALUDUO_WORLD`）
+- 日记、相册、房间只读
+- 说说上限 4000 字，一次列表最多 200 条
 - 相册没有缩略图，直接加载原图
-- 日记按纯文本展示，不渲染 Markdown
+- 日记与房间按纯文本展示，不渲染 Markdown

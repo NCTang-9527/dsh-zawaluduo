@@ -3,7 +3,7 @@
 > 给 DeepSeek Harness 里的她开一扇窗：只读地看她生活过的痕迹——说说、日记、相册、房间。
 > 同一个仓库里还有一扇**独立版**的窗（`server/`），可以单独部署到另一台机器上打开。
 
-- 状态：**v0.1**（只读展示；写入、留言板、多世界在路线里）
+- 状态：**v0.2**（控制台：四个面板 + 发说说；日记/相册/房间只读）
 - 依赖：DeepSeek Harness（插件版）；服务器版零依赖
 - 许可：[MIT](LICENSE)
 
@@ -32,20 +32,22 @@
 # action: install_bundle, target: /绝对路径/plugin
 ```
 
-装完重启 DSH，设置里会多一栏 **THE WORLD**。
+装完重启 DSH，设置里会多一栏 **THE WORLD**——一个控制台：
 
-四个标签：**时间线 / 日记 / 相册 / 房间**。
+- 顶部：世界选择（多个世界时）、说说/日记/图片/文件计数、世界目录、刷新
+- **时间线**：看说说，也能发一条、删一条
+- **日记**：列表 + 全文
+- **相册**：图片网格，点开原图
+- **房间**：`room/*.md` 列表 + 全文
 
 数据默认读 `~/.dsh/worlds/default`（Windows：`%USERPROFILE%\.dsh\worlds\default`）：
 
-| 内容 | 文件 |
-|---|---|
-| 说说 | `worlds/<world>/space/posts.jsonl`，一行一条 `{"text":"…","at":"…"}` |
-| 日记 | `worlds/<world>/diary/YYYY-MM-DD.md` |
-| 相册 | `worlds/<world>/room/**` 图片 |
-| 房间 | `worlds/<world>/room/*.md` 自述 |
-
-> 只读：她用自己的文件工具写 `posts.jsonl` 就能发说说，插件不提供写入接口。
+| 内容 | 文件 | 读写 |
+|---|---|---|
+| 说说 | `worlds/<world>/space/posts.jsonl`，一行一条 `{"text":"…","at":"…"}` | 读 + 写 |
+| 日记 | `worlds/<world>/diary/YYYY-MM-DD.md` | 只读 |
+| 相册 | `worlds/<world>/room/**` 图片 | 只读 |
+| 房间 | `worlds/<world>/room/*.md` 自述 | 只读 |
 
 环境变量：`DSH_ZAWALUDUO_WORLD`（默认 `default`）、`DSH_ZAWALUDUO_ROOM`（默认 `<world>/room`）。
 
@@ -83,9 +85,9 @@ examples/        compose / frpc / 配置示例
 ## 路线
 
 - [x] v0.1 只读：时间线、日记、相册、房间
-- [ ] 发说说（插件内写入 / `home_post` 工具）
+- [x] v0.2 控制台：世界选择、状态栏、发说说 / 删说说
 - [ ] 留言板（待审）
-- [ ] 多世界切换
+- [ ] 多世界切换的记忆隔离
 - [ ] 服务器版鉴权（登录、限流）
 - [ ] 缩略图
 
