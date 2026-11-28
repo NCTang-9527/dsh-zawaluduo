@@ -447,6 +447,45 @@ function servePhoto(req, res, world, scope, agent, relPath) {
     res.end(data);
 }
 
+/** 建工作区 + 会话；DSH 服务不在时返回空 */
+async function createAgentSession(ctx, home, name, presetId = 'zawaluduo') {
+    const workspace = join(home, 'workspace');
+    mkdirSync(workspace, { recursive: true });
+    const registry = ctx.get('workspaceRegistry');
+    const sessions = ctx.get('sessionController');
+    let workspaceId;
+    if (registry?.create) {
+        const created = await registry.create(workspace, name || 'agent');
+        workspaceId = created?.id ?? created;
+    }
+    if (!sessions?.create)
+        return { workspaceId };
+    const session = await sessions.create({ cwd: workspace, agentPreset: presetId });
+    return { workspaceId, sessionId: session?.sessionId };
+}
+
+/** 唤醒一次：给这个会话塞一句开场白，让她先动一下 */
+async function wakeAgent(ctx, sessionId, text) {
+    if (!sessionId)
+        return false;
+    try {
+        const sessions = ctx.get('sessionController');
+        const found = await sessions.resolveAgent(sessionId);
+        const agent = found && !found.error ? found.agent : undefined;
+        if (!agent || typeof agent.followup !== 'function')
+            return false;
+        const { createUserMessage } = await import('@deepseek-ai/dsh-llm');
+        const words = createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text }] });
+        agent.followup(words);
+        return true;
+    }
+    catch {
+        return false;
+    }
+}
+
+const WAKE_TEXT = '你醒了。看看你自己的家：人设、房间、日记都在。先写一句今天想做的事，然后去做。';
+
 export function apply(ctx) {
     ctx.inject(['webServer'], (injected) => {
         injected.webServer.register({
@@ -612,23 +651,22 @@ export function apply(ctx) {
                     }
                     const metaFile = join(home, 'agent.json');
                     const meta = readJson(metaFile) ?? { id: targetAgent, name: targetAgent };
-                    const workspace = join(home, 'workspace');
-                    mkdirSync(workspace, { recursive: true });
                     let workspaceId = meta.workspaceId;
                     let sessionId;
+                    let woke = false;
                     let failure;
                     try {
-                        const registry = ctx.get('workspaceRegistry');
-                        if (!workspaceId && registry?.create) {
-                            const created = await registry.create(workspace, meta.name || targetAgent);
-                            workspaceId = created?.id ?? created;
-                        }
-                        const sessions = ctx.get('sessionController');
-                        if (sessions?.create) {
-                            const session = await sessions.create({ cwd: workspace, agentPreset: 'zawaluduo' });
-                            sessionId = session?.sessionId;
-                        }
-                        writeFileSync(metaFile, JSON.stringify({ ...meta, workspaceId, sessionId: sessionId || meta.sessionId }, null, 2) + '\n');
+                        const createdSession = await createAgentSession(ctx, home, meta.name || targetAgent);
+                        workspaceId = workspaceId || createdSession.workspaceId;
+                        sessionId = createdSession.sessionId;
+                        if (sessionId)
+                            woke = await wakeAgent(ctx, sessionId, WAKE_TEXT);
+                        writeFileSync(metaFile, JSON.stringify({
+                            ...meta, workspaceId,
+                            sessionId: sessionId || meta.sessionId,
+                            woke: woke || meta.woke,
+                            wokeAt: woke ? new Date().toISOString() : meta.wokeAt,
+                        }, null, 2) + '\n');
                     }
                     catch (error) {
                         failure = String(error.message || error);
@@ -636,9 +674,10 @@ export function apply(ctx) {
                     sendJson(res, sessionId ? 201 : 500, {
                         ok: Boolean(sessionId),
                         agent: targetAgent,
-                        workspace,
+                        workspace: join(home, 'workspace'),
                         workspaceId,
                         sessionId,
+                        woke,
                         error: failure,
                     });
                     return;
@@ -674,22 +713,17 @@ export function apply(ctx) {
                     let workspaceId;
                     let sessionId;
                     try {
-                        const registry = ctx.get('workspaceRegistry');
-                        if (registry?.create) {
-                            const workspace = await registry.create(created.workspace, created.name);
-                            workspaceId = workspace?.id ?? workspace;
-                        }
-                        const sessions = ctx.get('sessionController');
-                        if (sessions?.create) {
-                            const session = await sessions.create({ cwd: created.workspace, agentPreset: 'zawaluduo' });
-                            sessionId = session?.sessionId;
-                        }
+                        const createdSession = await createAgentSession(ctx, created.home, created.name);
+                        workspaceId = createdSession.workspaceId;
+                        sessionId = createdSession.sessionId;
                     }
                     catch { /* DSH 侧失败不影响数据创建 */ }
-                    if (workspaceId || sessionId) {
+                    let woke = false;
+                    if (sessionId) {
+                        woke = await wakeAgent(ctx, sessionId, WAKE_TEXT);
                         const metaFile = join(created.home, 'agent.json');
                         const meta = readJson(metaFile) ?? {};
-                        writeFileSync(metaFile, JSON.stringify({ ...meta, workspaceId, sessionId }, null, 2) + '\n');
+                        writeFileSync(metaFile, JSON.stringify({ ...meta, workspaceId, sessionId, woke, wokeAt: woke ? new Date().toISOString() : undefined }, null, 2) + '\n');
                     }
                     sendJson(res, 201, {
                         ok: true,
@@ -748,11 +782,30 @@ export function apply(ctx) {
                             sendJson(res, 500, { error: 'AGENT_FAILED', message: String(error.message || error) });
                             return;
                         }
+                        try {
+                            const first = await createAgentSession(ctx, createdAgent.home, createdAgent.name);
+                            const woke = first.sessionId ? await wakeAgent(ctx, first.sessionId, WAKE_TEXT) : false;
+                            const metaFile = join(createdAgent.home, 'agent.json');
+                            const meta = readJson(metaFile) ?? {};
+                            writeFileSync(metaFile, JSON.stringify({
+                                ...meta,
+                                workspaceId: first.workspaceId,
+                                sessionId: first.sessionId,
+                                woke,
+                                wokeAt: woke ? new Date().toISOString() : undefined,
+                            }, null, 2) + '\n');
+                            createdAgent = { ...createdAgent, workspaceId: first.workspaceId, sessionId: first.sessionId, woke };
+                        }
+                        catch { /* DSH 侧失败不影响数据创建 */ }
                     }
                     sendJson(res, 201, {
                         ok: true,
                         world: { id, name: name || id },
-                        agent: createdAgent ? { id: createdAgent.id, name: createdAgent.name, token: createdAgent.token, home: createdAgent.home, workspace: createdAgent.workspace } : undefined,
+                        agent: createdAgent ? {
+                            id: createdAgent.id, name: createdAgent.name, token: createdAgent.token,
+                            home: createdAgent.home, workspace: createdAgent.workspace,
+                            workspaceId: createdAgent.workspaceId, sessionId: createdAgent.sessionId, woke: createdAgent.woke,
+                        } : undefined,
                     });
                     return;
                 }

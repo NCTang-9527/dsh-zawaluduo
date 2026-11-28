@@ -623,6 +623,7 @@ window.__ModuleLoader__.load({
                                     h(Kv, { k: '颜色', v: agentData.meta.color }),
                                     h(Kv, { k: '创建于', v: fmt(agentData.meta.createdAt) }),
                                     h(Kv, { k: '会话', v: agentData.meta.sessionId ? agentData.meta.sessionId.slice(0, 18) + '…' : '未创建' }),
+                                    h(Kv, { k: '唤醒', v: agentData.meta.woke ? '已唤醒一次' : '未唤醒' }),
                                     h('div', { style: { ...styles.bar, marginTop: 6 } },
                                         h('button', {
                                             style: styles.button,
