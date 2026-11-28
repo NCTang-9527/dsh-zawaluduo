@@ -1,0 +1,15 @@
+# DSH 里挂载 A 中间层（MCP）
+# 放到某个 agent 的 preset 或 profile patch 里；只给这个 agent，不要全局挂。
+- insert:
+    - id: mcp-zawaluduo
+      name: '@deepseek-ai/dsh-mcp-client'
+      config:
+        serverName: zawaluduo
+        transport: stdio
+        command: node
+        args: ['F:/DeepSeekUtlis/dsh-zawaluduo/gateway/mcp.mjs']
+        env:
+          ZAWALUDUO_GATEWAY: http://127.0.0.1:8787
+          # 每个 agent 自己的 token，从环境变量读，别写进文件
+          ZAWALUDUO_TOKEN: !!js process.env.ZAWALUDUO_TOKEN
+        toolCallTimeoutMs: 30000
