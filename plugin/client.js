@@ -461,9 +461,42 @@ window.__ModuleLoader__.load({
                     : null);
         }
 
-        function NewAgent({ world, onCreated }) {
+        function AgentModel({ world, agent, models, meta, onSaved }) {
+            const initial = meta && meta.model ? meta.model.provider + '::' + meta.model.model : '';
+            const [choice, setChoice] = React.useState(initial);
+            const [busy, setBusy] = React.useState(false);
+            React.useEffect(() => { setChoice(initial); }, [initial]);
+            const save = async () => {
+                const [provider, model] = choice.split('::');
+                if (!provider || !model) return;
+                setBusy(true);
+                try {
+                    await api('/agent-model', {}, {
+                        method: 'POST',
+                        headers: { 'content-type': 'application/json' },
+                        body: JSON.stringify({ world, agent, provider, model }),
+                    });
+                    onSaved && onSaved();
+                } catch (e) {
+                    window.alert(String(e.message || e));
+                } finally {
+                    setBusy(false);
+                }
+            };
+            return h('div', { style: { marginTop: 6 } },
+                h('div', { style: styles.meta }, '模型：' + (meta && meta.model ? `${meta.model.provider} / ${meta.model.model}` : '未指定（用全局默认）')),
+                h('div', { style: { ...styles.bar, marginTop: 4 } },
+                    h('select', { style: { ...styles.input, flex: 1 }, value: choice, onChange: (e) => setChoice(e.target.value) },
+                        h('option', { value: '' }, '用全局默认'),
+                        models.map((m) => h('option', { key: m.provider + '::' + m.model, value: m.provider + '::' + m.model },
+                            `${m.provider} / ${m.name || m.model}`))),
+                    h('button', { style: styles.button, onClick: save, disabled: busy || !choice }, busy ? '保存中…' : '保存')));
+        }
+
+        function NewAgent({ world, models, onCreated }) {
             const [id, setId] = React.useState('');
             const [name, setName] = React.useState('');
+            const [modelChoice, setModelChoice] = React.useState('');
             const [busy, setBusy] = React.useState(false);
             const [error, setError] = React.useState('');
             const [result, setResult] = React.useState(null);
@@ -472,10 +505,14 @@ window.__ModuleLoader__.load({
                 if (!id.trim() || busy) return;
                 setBusy(true); setError('');
                 try {
+                    const [provider, model] = modelChoice.split('::');
                     const json = await api('/agents', {}, {
                         method: 'POST',
                         headers: { 'content-type': 'application/json' },
-                        body: JSON.stringify({ world, id: id.trim(), name: name.trim() || id.trim() }),
+                        body: JSON.stringify({
+                            world, id: id.trim(), name: name.trim() || id.trim(),
+                            ...(provider && model ? { model: { provider, model } } : {}),
+                        }),
                     });
                     setResult(json);
                     setId(''); setName('');
@@ -493,6 +530,14 @@ window.__ModuleLoader__.load({
                     h('input', { style: { ...styles.input, flex: 1 }, placeholder: 'id（小写字母/数字/-）', value: id, onChange: (e) => setId(e.target.value) }),
                     h('input', { style: { ...styles.input, flex: 1 }, placeholder: '显示名', value: name, onChange: (e) => setName(e.target.value) }),
                     h('button', { style: styles.primary, onClick: submit, disabled: busy || !id.trim() }, busy ? '创建中…' : '创建')),
+                h('select', {
+                    style: { ...styles.input, padding: '6px 8px' },
+                    value: modelChoice,
+                    onChange: (e) => setModelChoice(e.target.value),
+                },
+                    h('option', { value: '' }, '模型：用全局默认'),
+                    models.map((m) => h('option', { key: m.provider + '::' + m.model, value: m.provider + '::' + m.model },
+                        `${m.provider} / ${m.name || m.model}`))),
                 error ? h('p', { style: styles.error }, error) : null,
                 result
                     ? h('div', { style: { ...styles.item, borderColor: ACCENT } },
@@ -651,6 +696,10 @@ window.__ModuleLoader__.load({
                                     h(Kv, { k: '会话', v: (agentData.session && agentData.session.valid) ? agentData.session.id.slice(0, 18) + '…（已关联）' : (agentData.session && agentData.session.id ? '失效：' + (agentData.session.reason || '—') : '未创建') }),
                                     h(Kv, { k: '唤醒', v: (agentData.session && agentData.session.valid) ? '已唤醒' : (agentData.meta.woke ? '曾唤醒过' : '未唤醒') }),
                                     agentData.meta.wakeError ? h('div', { style: styles.error }, '上次唤醒失败：' + agentData.meta.wakeError) : null,
+                                    h(AgentModel, {
+                                        world, agent, models, meta: agentData.meta,
+                                        onSaved: async () => { setAgentData(await api('/agent', { world, agent })); },
+                                    }),
                                     h('div', { style: { ...styles.bar, marginTop: 6 } },
                                         (agentData.session && agentData.session.valid)
                                             ? h('button', {
@@ -765,7 +814,7 @@ window.__ModuleLoader__.load({
                                     : tab === 'album'
                                         ? h(Album, { photos: [], world, scope: 'world' })
                                         : h('div', null,
-                                            h(NewAgent, { world, onCreated: () => selectWorld(world) }),
+                                            h(NewAgent, { world, models, onCreated: () => selectWorld(world) }),
                                             h(FileList, { files: (worldData.agents || []).map((a) => ({ path: `homes/${a.id}`, name: a.name, bytes: '' })), onOpen: (f) => selectAgent(f.path.replace('homes/', '')), emptyText: '没有角色。' }))));
         }
 

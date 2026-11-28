@@ -103,7 +103,7 @@ function readJson(file) {
 }
 
 /** 新建一个角色：家目录、token、工作区；DSH 工作区与会话由调用方补 */
-function createAgentLayout(world, id, name) {
+function createAgentLayout(world, id, name, model) {
     const root = baseRoot();
     if (!root)
         throw new Error('世界根目录未配置');
@@ -112,7 +112,10 @@ function createAgentLayout(world, id, name) {
         mkdirSync(join(home, dir), { recursive: true });
     const now = new Date().toISOString();
     if (!existsSync(join(home, 'agent.json')))
-        writeFileSync(join(home, 'agent.json'), JSON.stringify({ schemaVersion: 2, id, name: name || id, color: '#c9a227', role: 'resident', createdAt: now }, null, 2) + '\n');
+        writeFileSync(join(home, 'agent.json'), JSON.stringify({
+            schemaVersion: 2, id, name: name || id, color: '#c9a227', role: 'resident', createdAt: now,
+            ...(model ? { model } : {}),
+        }, null, 2) + '\n');
     if (!existsSync(join(home, 'persona.md')))
         writeFileSync(join(home, 'persona.md'), `# ${name || id}\n\n（在这里写她是谁。）\n`);
     const token = randomBytes(24).toString('hex');
@@ -452,7 +455,7 @@ function servePhoto(req, res, world, scope, agent, relPath) {
 }
 
 /** 建工作区 + 会话，并把会话挂进工作区；DSH 服务不在时返回空 */
-async function createAgentSession(ctx, home, name, presetId = 'zawaluduo') {
+async function createAgentSession(ctx, home, name, presetId = 'zawaluduo', model) {
     const workspacePath = join(home, 'workspace');
     mkdirSync(workspacePath, { recursive: true });
     const registry = ctx.get('workspaceRegistry');
@@ -468,11 +471,11 @@ async function createAgentSession(ctx, home, name, presetId = 'zawaluduo') {
         agentPreset: presetId,
     });
     const sessionId = session?.sessionId;
-    // 显式记录模型：否则会落到部署默认，而那可能是不可用的路由
-    const rootConfig = loadRootConfig();
-    if (sessionId && rootConfig?.model && typeof sessions.selectModel === 'function') {
+    // 模型：优先用这个角色自己的，其次用配置里的
+    const wanted = model || loadRootConfig()?.model;
+    if (sessionId && wanted && typeof sessions.selectModel === 'function') {
         try {
-            await sessions.selectModel({ sessionId, ...rootConfig.model });
+            await sessions.selectModel({ sessionId, ...wanted });
         }
         catch { /* 选不上就用默认 */ }
     }
@@ -775,6 +778,49 @@ export function apply(ctx) {
                     sendJson(res, wake.ok ? 200 : 500, { ok: wake.ok, sessionId: status.id, woke: wake.ok, error: wake.error });
                     return;
                 }
+                if (path === '/agent-model' && method === 'POST') {
+                    if (!baseRoot()) {
+                        sendJson(res, 409, { error: 'CONFIG_REQUIRED' });
+                        return;
+                    }
+                    let body;
+                    try {
+                        body = await readBody(req);
+                    }
+                    catch {
+                        sendJson(res, 400, { error: 'BAD_JSON' });
+                        return;
+                    }
+                    const targetWorld = String(body.world ?? 'default').trim();
+                    const targetAgent = String(body.agent ?? '').trim();
+                    const provider = String(body.provider ?? '').trim();
+                    const model = String(body.model ?? '').trim();
+                    if (!validId(targetWorld) || !validId(targetAgent) || !provider || !model) {
+                        sendJson(res, 400, { error: 'BAD_MODEL' });
+                        return;
+                    }
+                    const home = agentDir(targetWorld, targetAgent);
+                    const metaFile = join(home, 'agent.json');
+                    if (!existsSync(metaFile)) {
+                        sendJson(res, 404, { error: 'NOT_FOUND' });
+                        return;
+                    }
+                    const meta = readJson(metaFile) ?? { id: targetAgent };
+                    const selection = { provider, model, ...(body.reasoningEffort ? { reasoningEffort: String(body.reasoningEffort) } : {}) };
+                    writeFileSync(metaFile, JSON.stringify({ ...meta, model: selection }, null, 2) + '\n');
+                    let applied = false;
+                    try {
+                        const status = await sessionStatus(ctx, home, meta);
+                        const sessions = ctx.get('sessionController');
+                        if (status.valid && typeof sessions?.selectModel === 'function') {
+                            await sessions.selectModel({ sessionId: status.id, ...selection });
+                            applied = true;
+                        }
+                    }
+                    catch { /* 会话不在就只存配置 */ }
+                    sendJson(res, 200, { ok: true, model: selection, applied });
+                    return;
+                }
                 if (path === '/agent-session' && method === 'POST') {
                     if (!baseRoot()) {
                         sendJson(res, 409, { error: 'CONFIG_REQUIRED' });
@@ -807,7 +853,7 @@ export function apply(ctx) {
                     let wakeError;
                     let failure;
                     try {
-                        const createdSession = await createAgentSession(ctx, home, meta.name || targetAgent);
+                        const createdSession = await createAgentSession(ctx, home, meta.name || targetAgent, 'zawaluduo', meta.model);
                         workspaceId = workspaceId || createdSession.workspaceId;
                         sessionId = createdSession.sessionId;
                         if (sessionId) {
@@ -853,13 +899,16 @@ export function apply(ctx) {
                     const id = String(body.id ?? '').trim();
                     const name = String(body.name ?? '').trim();
                     const targetWorld = String(body.world ?? 'default').trim();
+                    const wantedModel = body.model && typeof body.model.provider === 'string' && typeof body.model.model === 'string'
+                        ? { provider: body.model.provider, model: body.model.model, ...(body.model.reasoningEffort ? { reasoningEffort: String(body.model.reasoningEffort) } : {}) }
+                        : undefined;
                     if (!validId(id) || !validId(targetWorld)) {
                         sendJson(res, 400, { error: 'BAD_ID', message: 'id 只能用小写字母、数字、-、_' });
                         return;
                     }
                     let created;
                     try {
-                        created = createAgentLayout(targetWorld, id, name);
+                        created = createAgentLayout(targetWorld, id, name, wantedModel);
                     }
                     catch (error) {
                         sendJson(res, 500, { error: 'CREATE_FAILED', message: String(error.message || error) });
@@ -868,7 +917,8 @@ export function apply(ctx) {
                     let workspaceId;
                     let sessionId;
                     try {
-                        const createdSession = await createAgentSession(ctx, created.home, created.name);
+                        const agentMeta = readJson(join(created.home, 'agent.json')) ?? {};
+                        const createdSession = await createAgentSession(ctx, created.home, created.name, 'zawaluduo', agentMeta.model);
                         workspaceId = createdSession.workspaceId;
                         sessionId = createdSession.sessionId;
                     }
