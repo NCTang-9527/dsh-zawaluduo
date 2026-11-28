@@ -206,6 +206,86 @@ window.__ModuleLoader__.load({
                             h('button', { style: styles.danger, onClick: () => remove(post.index) }, '删除')))));
         }
 
+        function Setup({ onDone }) {
+            const [root, setRoot] = React.useState('');
+            const [busy, setBusy] = React.useState(false);
+            const [error, setError] = React.useState('');
+            React.useEffect(() => {
+                api('/config').then((c) => setRoot(c.suggestion || ''), () => {});
+            }, []);
+            const submit = async () => {
+                if (!root.trim() || busy) return;
+                setBusy(true); setError('');
+                try {
+                    await api('/config', {}, {
+                        method: 'POST',
+                        headers: { 'content-type': 'application/json' },
+                        body: JSON.stringify({ root: root.trim() }),
+                    });
+                    onDone();
+                } catch (e) {
+                    setError(String(e.message || e));
+                } finally {
+                    setBusy(false);
+                }
+            };
+            return h('div', { style: { display: 'flex', flexDirection: 'column', gap: 10, maxWidth: 560 } },
+                h('h3', { style: { margin: 0, fontSize: 15 } }, '先指定世界根目录'),
+                h('p', { style: styles.meta }, '所有世界数据、人设、说说都会放在这个目录下。即使只在一台电脑上用，也需要你明确指定一次；目录之外的路径一律不碰。'),
+                h('input', {
+                    style: { ...styles.input, padding: '8px 10px' },
+                    value: root,
+                    placeholder: '例如 D:\\zawaluduo 或 /home/me/zawaluduo',
+                    onChange: (e) => setRoot(e.target.value),
+                }),
+                h('div', { style: styles.bar },
+                    h('button', { style: styles.primary, onClick: submit, disabled: busy || !root.trim() }, busy ? '创建中…' : '用这个目录'),
+                    h('span', { style: styles.meta }, '目录不存在会自动创建')),
+                error ? h('p', { style: styles.error }, error) : null);
+        }
+
+        function NewAgent({ world, onCreated }) {
+            const [id, setId] = React.useState('');
+            const [name, setName] = React.useState('');
+            const [busy, setBusy] = React.useState(false);
+            const [error, setError] = React.useState('');
+            const [result, setResult] = React.useState(null);
+
+            const submit = async () => {
+                if (!id.trim() || busy) return;
+                setBusy(true); setError('');
+                try {
+                    const json = await api('/agents', {}, {
+                        method: 'POST',
+                        headers: { 'content-type': 'application/json' },
+                        body: JSON.stringify({ world, id: id.trim(), name: name.trim() || id.trim() }),
+                    });
+                    setResult(json);
+                    setId(''); setName('');
+                    onCreated && onCreated();
+                } catch (e) {
+                    setError(String(e.message || e));
+                } finally {
+                    setBusy(false);
+                }
+            };
+
+            return h('div', { style: { ...styles.card, display: 'flex', flexDirection: 'column', gap: 8 } },
+                h('div', { style: { ...styles.meta, fontWeight: 600 } }, '新建角色'),
+                h('div', { style: styles.bar },
+                    h('input', { style: { ...styles.input, flex: 1 }, placeholder: 'id（小写字母/数字/-）', value: id, onChange: (e) => setId(e.target.value) }),
+                    h('input', { style: { ...styles.input, flex: 1 }, placeholder: '显示名', value: name, onChange: (e) => setName(e.target.value) }),
+                    h('button', { style: styles.primary, onClick: submit, disabled: busy || !id.trim() }, busy ? '创建中…' : '创建')),
+                error ? h('p', { style: styles.error }, error) : null,
+                result
+                    ? h('div', { style: { ...styles.item, borderColor: ACCENT } },
+                        h('div', null, `已创建 ${result.agent.name}（${result.agent.id}）`),
+                        h('div', { style: styles.meta }, `家：${result.home}`),
+                        h('div', { style: styles.meta }, `token（只显示这一次）：${result.token}`),
+                        h('div', { style: styles.meta }, result.sessionId ? `会话：${result.sessionId}` : '会话未自动创建（DSH 接口不可用），可手动新建并选 THE WORLD 预设'))
+                    : null);
+        }
+
         function Page() {
             const [worlds, setWorlds] = React.useState([]);
             const [world, setWorld] = React.useState('');
@@ -217,9 +297,16 @@ window.__ModuleLoader__.load({
             const [openFile, setOpenFile] = React.useState(null);
             const [error, setError] = React.useState('');
             const [loading, setLoading] = React.useState(true);
+            const [config, setConfig] = React.useState(null);
 
             const loadWorlds = React.useCallback(async () => {
                 try {
+                    const cfg = await api('/config');
+                    setConfig(cfg);
+                    if (!cfg.configured) {
+                        setLoading(false);
+                        return;
+                    }
                     const json = await api('/worlds');
                     setWorlds(json.worlds || []);
                     const first = (json.worlds || [])[0];
@@ -261,6 +348,7 @@ window.__ModuleLoader__.load({
             };
 
             if (loading) return h('p', { style: styles.empty }, '读取中…');
+            if (!config || !config.configured) return h(Setup, { onDone: loadWorlds });
             if (error) return h('p', { style: styles.error }, '读不到世界：' + error);
             if (!worldData) return h('p', { style: styles.empty }, '还没有世界。用 scripts/init-world.mjs 建一个。');
 
@@ -350,7 +438,9 @@ window.__ModuleLoader__.load({
                                     ? h(FileList, { files: worldFile('room'), onOpen: (f) => setOpenFile({ ...f, scope: 'world' }), emptyText: '房间里还没有 md。' })
                                     : tab === 'album'
                                         ? h(Album, { photos: [], world, scope: 'world' })
-                                        : h(FileList, { files: (worldData.agents || []).map((a) => ({ path: `homes/${a.id}`, name: a.name, bytes: '' })), onOpen: (f) => selectAgent(f.path.replace('homes/', '')), emptyText: '没有角色。' })));
+                                        : h('div', null,
+                                            h(NewAgent, { world, onCreated: () => selectWorld(world) }),
+                                            h(FileList, { files: (worldData.agents || []).map((a) => ({ path: `homes/${a.id}`, name: a.name, bytes: '' })), onOpen: (f) => selectAgent(f.path.replace('homes/', '')), emptyText: '没有角色。' }))));
         }
 
         const exports = { inject: ['slots'] };

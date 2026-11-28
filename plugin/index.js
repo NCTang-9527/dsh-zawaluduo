@@ -19,6 +19,7 @@
  *   DELETE /posts/<index>?world=&agent=
  */
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, writeFileSync } from 'node:fs';
+import { randomBytes } from 'node:crypto';
 import { extname, join, resolve, sep } from 'node:path';
 
 const PREFIX = '/dsh-zawaluduo';
@@ -35,12 +36,44 @@ function homeDir() {
     return join(profile, '.dsh');
 }
 
+function configFile() {
+    return join(homeDir(), 'zawaluduo.config.json');
+}
+
+function loadRootConfig() {
+    const raw = readJson(configFile());
+    if (!raw || typeof raw.root !== 'string' || !raw.root.trim())
+        return undefined;
+    return {
+        root: resolve(raw.root.trim()),
+        allowedRoots: Array.isArray(raw.allowedRoots) ? raw.allowedRoots.filter((p) => typeof p === 'string').map((p) => resolve(p)) : [],
+    };
+}
+
+function saveRootConfig(config) {
+    mkdirSync(join(configFile(), '..'), { recursive: true });
+    writeFileSync(configFile(), JSON.stringify({ root: config.root, allowedRoots: config.allowedRoots }, null, 2) + '\n', 'utf8');
+}
+
+/** 世界根目录：必须由用户显式指定；环境变量可覆盖 */
 function baseRoot() {
-    return process.env.DSH_ZAWALUDUO_HOME?.trim() || join(homeDir(), 'zawaluduo');
+    const env = process.env.DSH_ZAWALUDUO_HOME?.trim();
+    if (env)
+        return resolve(env);
+    const config = loadRootConfig();
+    return config ? config.root : undefined;
+}
+
+/** 目标是否在世界根目录（或用户显式允许的根）之内 */
+function isAllowedPath(target) {
+    const config = loadRootConfig();
+    const roots = [config?.root, ...(config?.allowedRoots ?? [])].filter(Boolean);
+    return roots.some((root) => target === root || target.startsWith(root + sep));
 }
 
 function worldsRoot() {
-    return join(baseRoot(), 'worlds');
+    const root = baseRoot();
+    return root ? join(root, 'worlds') : undefined;
 }
 
 function worldDir(id) {
@@ -64,9 +97,29 @@ function readJson(file) {
     }
 }
 
+/** 新建一个角色：家目录、token、工作区；DSH 工作区与会话由调用方补 */
+function createAgentLayout(world, id, name) {
+    const root = baseRoot();
+    if (!root)
+        throw new Error('世界根目录未配置');
+    const home = agentDir(world, id);
+    for (const dir of ['private', 'public/album', 'public/notes', 'public/guestbook', 'outbox', 'diary', 'space', '.dsh', 'workspace'])
+        mkdirSync(join(home, dir), { recursive: true });
+    const now = new Date().toISOString();
+    if (!existsSync(join(home, 'agent.json')))
+        writeFileSync(join(home, 'agent.json'), JSON.stringify({ schemaVersion: 2, id, name: name || id, color: '#c9a227', role: 'resident', createdAt: now }, null, 2) + '\n');
+    if (!existsSync(join(home, 'persona.md')))
+        writeFileSync(join(home, 'persona.md'), `# ${name || id}\n\n（在这里写她是谁。）\n`);
+    const token = randomBytes(24).toString('hex');
+    mkdirSync(join(root, 'tokens'), { recursive: true });
+    writeFileSync(join(root, 'tokens', `${id}.token`), token + '\n', { mode: 0o600 });
+    writeFileSync(join(home, '.gateway-token'), token + '\n', { mode: 0o600 });
+    return { id, name: name || id, token, home, workspace: join(home, 'workspace') };
+}
+
 function listWorlds() {
     const root = worldsRoot();
-    if (!existsSync(root))
+    if (!root || !existsSync(root))
         return [];
     return readdirSync(root, { withFileTypes: true })
         .filter((e) => e.isDirectory() || e.isSymbolicLink())
@@ -407,7 +460,126 @@ export function apply(ctx) {
                 const scope = url.searchParams.get('scope') ?? 'world';
 
                 if (path === '/health') {
-                    sendJson(res, 200, { ok: true, root: baseRoot(), worlds: listWorlds() });
+                    sendJson(res, 200, { ok: true, root: baseRoot() ?? null, worlds: listWorlds() });
+                    return;
+                }
+                if (path === '/config' && method === 'GET') {
+                    const config = loadRootConfig();
+                    sendJson(res, 200, {
+                        configured: Boolean(config),
+                        root: config?.root ?? null,
+                        allowedRoots: config?.allowedRoots ?? [],
+                        suggestion: join(homeDir(), 'zawaluduo'),
+                    });
+                    return;
+                }
+                if (path === '/config' && method === 'POST') {
+                    let body;
+                    try {
+                        body = await readBody(req);
+                    }
+                    catch {
+                        sendJson(res, 400, { error: 'BAD_JSON' });
+                        return;
+                    }
+                    const raw = String(body.root ?? '').trim();
+                    if (!raw || !(raw.startsWith('/') || /^[A-Za-z]:[\\/]/.test(raw))) {
+                        sendJson(res, 400, { error: 'BAD_ROOT', message: '请填一个绝对路径' });
+                        return;
+                    }
+                    const root = resolve(raw);
+                    try {
+                        mkdirSync(root, { recursive: true });
+                    }
+                    catch {
+                        sendJson(res, 400, { error: 'ROOT_UNWRITABLE', message: '这个路径建不了目录' });
+                        return;
+                    }
+                    saveRootConfig({ root, allowedRoots: [] });
+                    sendJson(res, 200, { ok: true, root });
+                    return;
+                }
+                if (path === '/config/allow' && method === 'POST') {
+                    const config = loadRootConfig();
+                    if (!config) {
+                        sendJson(res, 409, { error: 'CONFIG_REQUIRED' });
+                        return;
+                    }
+                    let body;
+                    try {
+                        body = await readBody(req);
+                    }
+                    catch {
+                        sendJson(res, 400, { error: 'BAD_JSON' });
+                        return;
+                    }
+                    const raw = String(body.path ?? '').trim();
+                    if (!raw || !(raw.startsWith('/') || /^[A-Za-z]:[\\/]/.test(raw))) {
+                        sendJson(res, 400, { error: 'BAD_PATH', message: '需要绝对路径' });
+                        return;
+                    }
+                    const extra = resolve(raw);
+                    config.allowedRoots = [...new Set([...config.allowedRoots, extra])];
+                    saveRootConfig(config);
+                    sendJson(res, 200, { ok: true, allowedRoots: config.allowedRoots });
+                    return;
+                }
+                if (path === '/agents' && method === 'POST') {
+                    if (!baseRoot()) {
+                        sendJson(res, 409, { error: 'CONFIG_REQUIRED', message: '请先指定世界根目录' });
+                        return;
+                    }
+                    let body;
+                    try {
+                        body = await readBody(req);
+                    }
+                    catch {
+                        sendJson(res, 400, { error: 'BAD_JSON' });
+                        return;
+                    }
+                    const id = String(body.id ?? '').trim();
+                    const name = String(body.name ?? '').trim();
+                    const targetWorld = String(body.world ?? 'default').trim();
+                    if (!validId(id) || !validId(targetWorld)) {
+                        sendJson(res, 400, { error: 'BAD_ID', message: 'id 只能用小写字母、数字、-、_' });
+                        return;
+                    }
+                    let created;
+                    try {
+                        created = createAgentLayout(targetWorld, id, name);
+                    }
+                    catch (error) {
+                        sendJson(res, 500, { error: 'CREATE_FAILED', message: String(error.message || error) });
+                        return;
+                    }
+                    let workspaceId;
+                    let sessionId;
+                    try {
+                        const registry = ctx.get('workspaceRegistry');
+                        if (registry?.create) {
+                            const workspace = await registry.create(created.workspace, created.name);
+                            workspaceId = workspace?.id ?? workspace;
+                        }
+                        const sessions = ctx.get('sessionController');
+                        if (sessions?.create) {
+                            const session = await sessions.create({ cwd: created.workspace, agentPreset: 'zawaluduo' });
+                            sessionId = session?.sessionId;
+                        }
+                    }
+                    catch { /* DSH 侧失败不影响数据创建 */ }
+                    sendJson(res, 201, {
+                        ok: true,
+                        agent: { id: created.id, name: created.name },
+                        token: created.token,
+                        home: created.home,
+                        workspace: created.workspace,
+                        workspaceId,
+                        sessionId,
+                    });
+                    return;
+                }
+                if (!baseRoot()) {
+                    sendJson(res, 409, { error: 'CONFIG_REQUIRED', message: '请先指定世界根目录' });
                     return;
                 }
                 if (path === '/worlds' && method === 'GET') {

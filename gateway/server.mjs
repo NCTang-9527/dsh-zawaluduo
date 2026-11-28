@@ -60,6 +60,7 @@ function loadConfig() {
         port: Number(raw.port ?? 8787),
         ownerToken: raw.ownerToken ?? '',
         agents: raw.agents ?? {},
+        tokenDir: raw.tokenDir ? resolve(raw.tokenDir) : join(root, 'tokens'),
     };
 }
 
@@ -91,6 +92,18 @@ function principalOf(req) {
         if (agent && agent.token === token)
             return { kind: 'agent', id };
     }
+    // 控制台创建角色时写下的 token 文件：<root>/tokens/<id>.token
+    try {
+        for (const name of readdirSync(config.tokenDir)) {
+            if (!name.endsWith('.token'))
+                continue;
+            const id = name.slice(0, -6);
+            const stored = readFileSync(join(config.tokenDir, name), 'utf8').trim();
+            if (stored && stored === token)
+                return { kind: 'agent', id };
+        }
+    }
+    catch { /* 没有 token 目录 */ }
     return undefined;
 }
 
