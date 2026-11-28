@@ -508,7 +508,7 @@ function makeUserMessage(text) {
     return freeze(structuredClone(message));
 }
 
-/** 唤醒一次：优先走 sessionController.prompt（带取消信号），失败退回 followup */
+/** 唤醒一次：发消息并观察这个会话接下来 8 秒内的事件，把真相记下来 */
 async function wakeAgent(ctx, sessionId, text) {
     if (!sessionId)
         return { ok: false, error: 'no-session' };
@@ -516,33 +516,53 @@ async function wakeAgent(ctx, sessionId, text) {
     if (!sessions)
         return { ok: false, error: 'no-session-controller' };
 
-    let promptError;
-    if (typeof sessions.prompt === 'function') {
-        try {
-            await sessions.prompt(
-                { sessionId, content: [{ type: 'text', text }], requestId: randomBytes(16).toString('hex') },
-                { kind: 'user' },
-                new AbortController().signal,
-            );
-            return { ok: true, via: 'prompt' };
-        }
-        catch (error) {
-            promptError = String(error && error.message || error);
-        }
-    }
+    const events = [];
+    let finish;
+    const done = new Promise((resolve) => { finish = resolve; });
+    const off = typeof ctx.on === 'function'
+        ? ctx.on('session/event', (session, event) => {
+            if (!session || session.id !== sessionId)
+                return;
+            events.push(event && event.type);
+            if (event && (event.type === 'turn/end' || event.type === 'error'))
+                finish();
+        })
+        : undefined;
 
+    let via;
+    let error;
     try {
         const found = await sessions.resolveAgent(sessionId);
         const agent = found && !found.error ? found.agent : undefined;
-        if (!agent || typeof agent.followup !== 'function')
-            return { ok: false, error: promptError || 'agent-unavailable' };
-        agent.followup(makeUserMessage(text));
-        return { ok: true, via: 'followup', note: promptError };
+        if (!agent || typeof agent.followup !== 'function') {
+            error = 'agent-unavailable';
+        }
+        else {
+            agent.followup(makeUserMessage(text));
+            via = 'followup';
+            const timer = setTimeout(() => finish(), 8000);
+            await done;
+            clearTimeout(timer);
+        }
     }
-    catch (error) {
-        ctx.logger?.warn?.(`dsh-zawaluduo: wake ${sessionId} failed: ${String(error && error.message || error)}`);
-        return { ok: false, error: String(error && error.message || error) };
+    catch (thrown) {
+        error = String(thrown && thrown.message || thrown);
     }
+    finally {
+        try {
+            off?.();
+        }
+        catch { /* ignore */ }
+    }
+
+    const woke = events.some((type) => type === 'user/message' || type === 'turn/start');
+    ctx.logger?.info?.(`dsh-zawaluduo: wake ${sessionId} via=${via || 'none'} events=${events.join(',') || 'none'}`);
+    return {
+        ok: woke,
+        via,
+        events: events.slice(0, 24),
+        error: error || (woke ? undefined : 'no-events'),
+    };
 }
 
 const WAKE_TEXT = '你醒了。看看你自己的家：人设、房间、日记都在。先写一句今天想做的事，然后去做。';
@@ -888,6 +908,7 @@ export function apply(ctx) {
                     let sessionId;
                     let woke = false;
                     let wakeError;
+                    let wakeEvents;
                     let failure;
                     try {
                         const createdSession = await createAgentSession(ctx, home, meta.name || targetAgent, 'zawaluduo', meta.model);
@@ -897,6 +918,7 @@ export function apply(ctx) {
                             const wake = await wakeAgent(ctx, sessionId, WAKE_TEXT);
                             woke = wake.ok;
                             wakeError = wake.ok ? undefined : wake.error;
+                            wakeEvents = wake.events;
                         }
                         writeFileSync(metaFile, JSON.stringify({
                             ...meta, workspaceId,
@@ -904,6 +926,7 @@ export function apply(ctx) {
                             woke: woke || meta.woke,
                             wokeAt: woke ? new Date().toISOString() : meta.wokeAt,
                             wakeError,
+                            wakeEvents,
                         }, null, 2) + '\n');
                     }
                     catch (error) {
@@ -916,6 +939,7 @@ export function apply(ctx) {
                         workspaceId,
                         sessionId,
                         woke,
+                        wakeEvents,
                         error: failure,
                     });
                     return;
@@ -962,13 +986,15 @@ export function apply(ctx) {
                     catch { /* DSH 侧失败不影响数据创建 */ }
                     let woke = false;
                     let wakeError;
+                    let wakeEvents;
                     if (sessionId) {
                         const wake = await wakeAgent(ctx, sessionId, WAKE_TEXT);
                         woke = wake.ok;
                         wakeError = wake.ok ? undefined : wake.error;
+                        wakeEvents = wake.events;
                         const metaFile = join(created.home, 'agent.json');
                         const meta = readJson(metaFile) ?? {};
-                        writeFileSync(metaFile, JSON.stringify({ ...meta, workspaceId, sessionId, woke, wokeAt: woke ? new Date().toISOString() : undefined, wakeError }, null, 2) + '\n');
+                        writeFileSync(metaFile, JSON.stringify({ ...meta, workspaceId, sessionId, woke, wokeAt: woke ? new Date().toISOString() : undefined, wakeError, wakeEvents }, null, 2) + '\n');
                     }
                     sendJson(res, 201, {
                         ok: true,
@@ -979,6 +1005,7 @@ export function apply(ctx) {
                         workspaceId,
                         sessionId,
                         woke,
+                        wakeEvents,
                         wakeError,
                     });
                     return;
