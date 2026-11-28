@@ -801,8 +801,11 @@ display:flex;flex-direction:column;overflow:hidden;box-shadow:0 24px 64px rgba(0
             const startWorld = async () => {
                 setWorldBusy(true);
                 try {
-                    await post('/world-start', { world });
+                    const json = await post('/world-start', { world });
+                    const total = (json.results || []).reduce((sum, item) => sum + (item.woke || 0), 0);
                     setWorldData(await api('/world', { world }));
+                    if (total === 0)
+                        setError('这次没有唤醒任何会话（看服务端日志）');
                 } catch (e) {
                     setError(String(e.message || e));
                 } finally {

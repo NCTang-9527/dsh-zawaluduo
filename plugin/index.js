@@ -1,4 +1,4 @@
-/**
+﻿/**
  * THE WORLD · Host 半边（v2 结构）
  *
  * 数据根：<DSH_HOME>/zawaluduo/worlds/<world>/
@@ -676,6 +676,8 @@ function savePersonaFields(world, agent, meta, fields) {
 }
 
 const WAKE_TEXT = '你醒了。看看你自己的家：人设、房间、日记都在。先写一句今天想做的事，然后去做。';
+/** 世界「开始」时用的唤醒词：睡醒那种，不是任务 */
+const WAKE_START_TEXT = '你睡醒了。慢慢睁眼，屋里还是你睡着前的样子；今天想做什么，就去做点什么。';
 
 const injectedSections = new Map();
 /** sessionId → 'running' | 'idle'，用于控制台的启停按钮 */
@@ -1106,28 +1108,53 @@ export function apply(ctx) {
                         return;
                     }
                     const results = [];
+                    const registry = ctx.get('workspaceRegistry');
                     for (const item of listAgents(targetWorld)) {
                         const home = agentDir(targetWorld, item.id);
                         const meta = readJson(join(home, 'agent.json')) ?? { id: item.id, name: item.name };
-                        let status = await sessionStatus(ctx, home, meta);
-                        if (!status.valid) {
+                        // 已关联的会话：优先取工作区记录里的；没有就建一个
+                        let ids = [];
+                        try {
+                            const record = registry && typeof registry.create === 'function'
+                                ? await registry.create(join(home, 'workspace'), meta.name || item.id)
+                                : undefined;
+                            if (record && Array.isArray(record.sessionIds))
+                                ids = record.sessionIds.filter((id) => typeof id === 'string' && id);
+                        }
+                        catch { /* 拿不到就退回 meta */ }
+                        if (!ids.length) {
+                            const status = await sessionStatus(ctx, home, meta);
+                            if (status.valid && status.id)
+                                ids = [status.id];
+                        }
+                        if (!ids.length) {
                             try {
                                 const created = await createAgentSession(ctx, home, meta.name || item.id, 'zawaluduo', meta.model);
-                                const next = {
-                                    ...meta,
-                                    workspaceId: created.workspaceId || meta.workspaceId,
-                                    sessionId: created.sessionId || meta.sessionId,
-                                };
-                                writeFileSync(join(home, 'agent.json'), JSON.stringify(next, null, 2) + '\n');
-                                status = { valid: Boolean(created.sessionId), id: created.sessionId, reason: created.sessionId ? undefined : 'no-session' };
+                                if (created.sessionId) {
+                                    ids = [created.sessionId];
+                                    writeFileSync(join(home, 'agent.json'), JSON.stringify({
+                                        ...meta,
+                                        workspaceId: created.workspaceId || meta.workspaceId,
+                                        sessionId: created.sessionId,
+                                    }, null, 2) + '\n');
+                                }
                             }
                             catch (error) {
-                                results.push({ agent: item.id, woke: false, error: String(error && error.message || error) });
+                                results.push({ agent: item.id, sessions: 0, wakes: [], error: String(error && error.message || error) });
                                 continue;
                             }
                         }
-                        const wake = status.id ? await wakeAgent(ctx, status.id, WAKE_TEXT, 0) : { ok: false, error: 'no-session' };
-                        results.push({ agent: item.id, sessionId: status.id, woke: wake.ok, error: wake.error });
+                        const wakes = [];
+                        for (const id of ids) {
+                            const wake = await wakeAgent(ctx, id, WAKE_START_TEXT, 0);
+                            wakes.push({ sessionId: id, woke: wake.ok, error: wake.error });
+                        }
+                        results.push({
+                            agent: item.id,
+                            sessions: ids.length,
+                            woke: wakes.filter((w) => w.woke).length,
+                            wakes,
+                        });
                     }
                     setWorldState(targetWorld, 'running');
                     sendJson(res, 200, { ok: true, state: 'running', results });
