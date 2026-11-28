@@ -586,6 +586,63 @@ export function apply(ctx) {
                     sendJson(res, 200, { ok: true, allowedRoots: config.allowedRoots });
                     return;
                 }
+                if (path === '/agent-session' && method === 'POST') {
+                    if (!baseRoot()) {
+                        sendJson(res, 409, { error: 'CONFIG_REQUIRED' });
+                        return;
+                    }
+                    let body;
+                    try {
+                        body = await readBody(req);
+                    }
+                    catch {
+                        sendJson(res, 400, { error: 'BAD_JSON' });
+                        return;
+                    }
+                    const targetWorld = String(body.world ?? 'default').trim();
+                    const targetAgent = String(body.agent ?? '').trim();
+                    if (!validId(targetWorld) || !validId(targetAgent)) {
+                        sendJson(res, 400, { error: 'BAD_ID' });
+                        return;
+                    }
+                    const home = agentDir(targetWorld, targetAgent);
+                    if (!existsSync(join(home, 'agent.json'))) {
+                        sendJson(res, 404, { error: 'NOT_FOUND', message: '没有这个角色' });
+                        return;
+                    }
+                    const metaFile = join(home, 'agent.json');
+                    const meta = readJson(metaFile) ?? { id: targetAgent, name: targetAgent };
+                    const workspace = join(home, 'workspace');
+                    mkdirSync(workspace, { recursive: true });
+                    let workspaceId = meta.workspaceId;
+                    let sessionId;
+                    let failure;
+                    try {
+                        const registry = ctx.get('workspaceRegistry');
+                        if (!workspaceId && registry?.create) {
+                            const created = await registry.create(workspace, meta.name || targetAgent);
+                            workspaceId = created?.id ?? created;
+                        }
+                        const sessions = ctx.get('sessionController');
+                        if (sessions?.create) {
+                            const session = await sessions.create({ cwd: workspace, agentPreset: 'zawaluduo' });
+                            sessionId = session?.sessionId;
+                        }
+                        writeFileSync(metaFile, JSON.stringify({ ...meta, workspaceId, sessionId: sessionId || meta.sessionId }, null, 2) + '\n');
+                    }
+                    catch (error) {
+                        failure = String(error.message || error);
+                    }
+                    sendJson(res, sessionId ? 201 : 500, {
+                        ok: Boolean(sessionId),
+                        agent: targetAgent,
+                        workspace,
+                        workspaceId,
+                        sessionId,
+                        error: failure,
+                    });
+                    return;
+                }
                 if (path === '/agents' && method === 'POST') {
                     if (!baseRoot()) {
                         sendJson(res, 409, { error: 'CONFIG_REQUIRED', message: '请先指定世界根目录' });
@@ -629,6 +686,11 @@ export function apply(ctx) {
                         }
                     }
                     catch { /* DSH 侧失败不影响数据创建 */ }
+                    if (workspaceId || sessionId) {
+                        const metaFile = join(created.home, 'agent.json');
+                        const meta = readJson(metaFile) ?? {};
+                        writeFileSync(metaFile, JSON.stringify({ ...meta, workspaceId, sessionId }, null, 2) + '\n');
+                    }
                     sendJson(res, 201, {
                         ok: true,
                         agent: { id: created.id, name: created.name },
