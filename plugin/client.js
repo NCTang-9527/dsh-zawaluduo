@@ -79,39 +79,28 @@ window.__ModuleLoader__.load({
         }
 
         function Overview({ data }) {
-            const state = data.state || {};
-            const life = data.life || {};
-            const alarm = life.alarm || {};
-            const spend = life.spend || {};
-            const archive = data.archive || {};
+            const meta = data.meta || {};
+            const stats = data.stats || {};
             const files = data.files || [];
+            const diaryBytes = stats.diaryBytes || 0;
             return h('div', { style: { display: 'flex', flexDirection: 'column', gap: 12 } },
                 h('div', { style: styles.cards },
                     h('div', { style: styles.card },
                         h('div', { style: { ...styles.meta, marginBottom: 8 } }, '世界'),
-                        h(Kv, { k: '世界 id', v: data.worldId }),
-                        h(Kv, { k: '运行中', v: state.running === true, badge: true }),
-                        h(Kv, { k: '记忆轮数', v: state.memoryTurns ?? '—' }),
-                        h(Kv, { k: '工作区权限', v: state.workspacePermission ?? '—' })),
+                        h(Kv, { k: '名字', v: meta.name ?? data.worldId }),
+                        h(Kv, { k: 'id', v: data.worldId }),
+                        h(Kv, { k: '创建于', v: meta.createdAt ? fmt(meta.createdAt) : '—' })),
                     h('div', { style: styles.card },
-                        h('div', { style: { ...styles.meta, marginBottom: 8 } }, '通道'),
-                        h(Kv, { k: 'QQ', v: state.qqEnabled === true, badge: true }),
-                        h(Kv, { k: '微信', v: state.wechatEnabled === true, badge: true }),
-                        h(Kv, { k: '压缩已接管', v: state.compactionSwapped === true, badge: true })),
-                    h('div', { style: styles.card },
-                        h('div', { style: { ...styles.meta, marginBottom: 8 } }, '生活线'),
-                        h(Kv, { k: '闹钟', v: fmt(alarm.at) }),
-                        h(Kv, { k: '闹钟来源', v: alarm.source ?? '—' }),
-                        h(Kv, { k: '花费', v: spend.yuan != null ? `¥${spend.yuan}` : '—' }),
-                        h(Kv, { k: '记账日', v: spend.day ?? '—' })),
-                    h('div', { style: styles.card },
-                        h('div', { style: { ...styles.meta, marginBottom: 8 } }, '档案'),
+                        h('div', { style: { ...styles.meta, marginBottom: 8 } }, '内容'),
                         h(Kv, { k: '说说', v: data.posts.length }),
-                        h(Kv, { k: '日记', v: data.diary.length }),
+                        h(Kv, { k: '日记', v: `${data.diary.length} 篇 · ${(diaryBytes / 1024).toFixed(1)} KB` }),
                         h(Kv, { k: '图片', v: data.photos.length }),
-                        h(Kv, { k: '房间文件', v: data.roomDocs.length }),
-                        h(Kv, { k: '对话文件', v: archive.conversations ?? 0 }),
-                        h(Kv, { k: '归档库', v: archive.archiveBytes ? `${(archive.archiveBytes / 1024).toFixed(0)} KB` : '—' }))),
+                        h(Kv, { k: '房间文件', v: data.roomDocs.length })),
+                    h('div', { style: styles.card },
+                        h('div', { style: { ...styles.meta, marginBottom: 8 } }, '可编辑'),
+                        h(Kv, { k: '人设', v: files.some((f) => f.path === 'persona.md') ? '有' : '无' }),
+                        h(Kv, { k: '世界提示词', v: files.some((f) => f.path === 'world-prompt.md') ? '有' : '无' }),
+                        h(Kv, { k: '房间自述', v: files.filter((f) => f.room).length }))),
                 h('div', { style: styles.card },
                     h('div', { style: { ...styles.meta, marginBottom: 8 } }, `世界文件（${files.length}）`),
                     files.length
@@ -306,7 +295,7 @@ window.__ModuleLoader__.load({
                                 onChange: (e) => { setWorld(e.target.value); setOpenDate(''); setEditing(null); load(e.target.value); },
                             }, data.worlds.map((id) => h('option', { key: id, value: id }, id))))
                         : h('span', { style: styles.meta }, `世界 ${world}`),
-                    h('span', { style: styles.meta }, (data.state && data.state.running ? '运行中' : '已停止') + ` · 说说 ${data.posts.length} · 日记 ${data.diary.length} · 图片 ${data.photos.length}`),
+                    h('span', { style: styles.meta }, `${(data.meta && data.meta.name) || world} · 说说 ${data.posts.length} · 日记 ${data.diary.length} · 图片 ${data.photos.length}`),
                     h('button', { style: { ...styles.button, marginLeft: 'auto' }, onClick: () => load(world) }, '刷新')),
                 h('div', { style: styles.bar }, tabs.map(([id, label]) => h('button', { key: id, style: styles.tab(tab === id && !editing && !openDate), onClick: () => go(id) }, label))),
                 editing

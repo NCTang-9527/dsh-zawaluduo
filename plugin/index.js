@@ -34,8 +34,12 @@ function homeDir() {
     return join(profile, '.dsh');
 }
 
+function baseRoot() {
+    return process.env.DSH_ZAWALUDUO_HOME?.trim() || join(homeDir(), 'zawaluduo');
+}
+
 function worldsRoot() {
-    return join(homeDir(), 'worlds');
+    return join(baseRoot(), 'worlds');
 }
 
 function listWorlds() {
@@ -136,19 +140,15 @@ function readJsonFile(file) {
     }
 }
 
-function archiveStats(world) {
-    const file = join(world.dir, 'archive.sqlite');
-    let bytes = 0;
+function worldStats(world) {
+    let diaryBytes = 0;
     try {
-        bytes = statSync(file).size;
+        for (const name of readdirSync(join(world.dir, 'diary')))
+            if (name.endsWith('.md'))
+                diaryBytes += statSync(join(world.dir, 'diary', name)).size;
     }
-    catch { /* 没有归档库 */ }
-    let conversations = 0;
-    try {
-        conversations = readdirSync(join(world.dir, 'conversations')).filter((n) => n.endsWith('.jsonl')).length;
-    }
-    catch { /* 没有对话目录 */ }
-    return { archiveBytes: bytes, conversations };
+    catch { /* 没有日记 */ }
+    return { diaryBytes };
 }
 
 function readPosts(world) {
@@ -438,9 +438,8 @@ export function apply(ctx) {
                     photos: listPhotos(world),
                     roomDocs: listRoomDocs(world),
                     files: worldFiles(world),
-                    state: readJsonFile(join(world.dir, 'world.json')),
-                    life: readJsonFile(join(world.dir, 'life.json')),
-                    archive: archiveStats(world),
+                    meta: readJsonFile(join(world.dir, 'meta.json')) ?? { name: world.worldId },
+                    stats: worldStats(world),
                 });
                 return;
             }

@@ -1,9 +1,9 @@
-# dsh-zawaluduo · THE WORLD
+﻿# dsh-zawaluduo · THE WORLD
 
 > 给 DeepSeek Harness 里的她开一扇窗：只读地看她生活过的痕迹——说说、日记、相册、房间。
 > 同一个仓库里还有一扇**独立版**的窗（`server/`），可以单独部署到另一台机器上打开。
 
-- 状态：**v0.2**（控制台：四个面板 + 发说说；日记/相册/房间只读）
+- 状态：**v0.4**（世界控制台 + 独立数据根目录，不再依赖 dsh-world）
 - 依赖：DeepSeek Harness（插件版）；服务器版零依赖
 - 许可：[MIT](LICENSE)
 
@@ -40,16 +40,27 @@
 - **相册**：图片网格，点开原图
 - **房间**：`room/*.md` 列表 + 全文
 
-数据默认读 `~/.dsh/worlds/default`（Windows：`%USERPROFILE%\.dsh\worlds\default`）：
+数据在**它自己的根目录** `~/.dsh/zawaluduo/worlds/default`（Windows：`%USERPROFILE%\.dsh\zawaluduo\worlds\default`），不依赖 dsh-world：
 
 | 内容 | 文件 | 读写 |
 |---|---|---|
-| 说说 | `worlds/<world>/space/posts.jsonl`，一行一条 `{"text":"…","at":"…"}` | 读 + 写 |
-| 日记 | `worlds/<world>/diary/YYYY-MM-DD.md` | 只读 |
-| 相册 | `worlds/<world>/room/**` 图片 | 只读 |
-| 房间 | `worlds/<world>/room/*.md` 自述 | 只读 |
+| 世界元信息 | `meta.json`（名字、创建时间） | 只读 |
+| 人设 | `persona.md` | 读 + 写（留 `.bak`） |
+| 世界提示词 | `world-prompt.md` | 读 + 写（留 `.bak`） |
+| 说说 | `space/posts.jsonl` | 读 + 写 |
+| 日记 | `diary/YYYY-MM-DD.md` | 只读 |
+| 房间 | `room/**` 图片、`room/*.md` 自述 | 图片只读，md 可编辑 |
 
-环境变量：`DSH_ZAWALUDUO_WORLD`（默认 `default`）、`DSH_ZAWALUDUO_ROOM`（默认 `<world>/room`）。
+环境变量：`DSH_ZAWALUDUO_HOME`（数据根，默认 `~/.dsh/zawaluduo`）、`DSH_ZAWALUDUO_WORLD`（默认世界）、`DSH_ZAWALUDUO_ROOM`（相册目录）。
+
+从 dsh-world 迁过来：
+
+```bash
+node scripts/migrate-from-dsh-world.mjs --dry-run
+node scripts/migrate-from-dsh-world.mjs
+```
+
+只搬世界内容，不搬它的 `world.json` / `life.json`。
 
 ---
 
@@ -78,6 +89,7 @@ plugin/          DSH 插件（可安装 bundle，唯一可发布的包）
 server/          独立窗户（零依赖 Node 服务）
 docs/            设计、穿透、成本、部署四篇 + 开发日志
 examples/        compose / frpc / 配置示例
+scripts/         迁移等一次性脚本
 ```
 
 开发过程、踩坑和解法都记在 [docs/开发日志.md](docs/开发日志.md)。
@@ -88,6 +100,8 @@ examples/        compose / frpc / 配置示例
 
 - [x] v0.1 只读：时间线、日记、相册、房间
 - [x] v0.2 控制台：世界选择、状态栏、发说说 / 删说说
+- [x] v0.3 概览：世界状态、人设与世界提示词编辑
+- [x] v0.4 独立数据根：`~/.dsh/zawaluduo/`，不读 dsh-world 的 world.json / life.json
 - [ ] 留言板（待审）
 - [ ] 多世界切换的记忆隔离
 - [ ] 服务器版鉴权（登录、限流）
