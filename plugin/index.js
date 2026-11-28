@@ -447,21 +447,31 @@ function servePhoto(req, res, world, scope, agent, relPath) {
     res.end(data);
 }
 
-/** 建工作区 + 会话；DSH 服务不在时返回空 */
+/** 建工作区 + 会话，并把会话挂进工作区；DSH 服务不在时返回空 */
 async function createAgentSession(ctx, home, name, presetId = 'zawaluduo') {
-    const workspace = join(home, 'workspace');
-    mkdirSync(workspace, { recursive: true });
+    const workspacePath = join(home, 'workspace');
+    mkdirSync(workspacePath, { recursive: true });
     const registry = ctx.get('workspaceRegistry');
     const sessions = ctx.get('sessionController');
-    let workspaceId;
-    if (registry?.create) {
-        const created = await registry.create(workspace, name || 'agent');
-        workspaceId = created?.id ?? created;
-    }
+    let record;
+    if (registry?.create)
+        record = await registry.create(workspacePath, name || 'agent');
+    const workspaceId = record?.id ?? record;
     if (!sessions?.create)
         return { workspaceId };
-    const session = await sessions.create({ cwd: workspace, agentPreset: presetId });
-    return { workspaceId, sessionId: session?.sessionId };
+    const session = await sessions.create({
+        ...(workspaceId ? { workspaceId } : { cwd: workspacePath }),
+        agentPreset: presetId,
+    });
+    const sessionId = session?.sessionId;
+    if (record && sessionId && typeof record.attachSession === 'function') {
+        try {
+            if (!Array.isArray(record.sessionIds) || !record.sessionIds.includes(sessionId))
+                await record.attachSession(sessionId);
+        }
+        catch { /* 挂不上不影响会话本身 */ }
+    }
+    return { workspaceId, sessionId };
 }
 
 /** 唤醒一次：给这个会话塞一句开场白，让她先动一下 */
@@ -505,9 +515,23 @@ async function sessionStatus(ctx, home, meta) {
             cwd = undefined;
         }
         const valid = Boolean(cwd) && resolve(cwd) === expected;
+        let attached = undefined;
+        try {
+            const registry = ctx.get('workspaceRegistry');
+            const record = registry?.create ? await registry.create(join(home, 'workspace'), (meta && meta.name) || 'agent') : undefined;
+            if (record && Array.isArray(record.sessionIds)) {
+                attached = record.sessionIds.includes(meta.sessionId);
+                if (!attached && typeof record.attachSession === 'function') {
+                    await record.attachSession(meta.sessionId);
+                    attached = true;
+                }
+            }
+        }
+        catch { /* 修不好就报原状 */ }
         return {
             id: meta.sessionId,
             valid,
+            attached,
             workspace: cwd ?? null,
             expected,
             reason: valid ? undefined : (cwd ? 'workspace-mismatch' : 'no-cwd'),
