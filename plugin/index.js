@@ -18,7 +18,7 @@
  *   POST   /posts?world=&agent=                     {"text":"…"}
  *   DELETE /posts/<index>?world=&agent=
  */
-import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { homedir } from 'node:os';
 import { extname, join, resolve, sep, dirname } from 'node:path';
@@ -155,7 +155,34 @@ function listAgents(world) {
 
 function worldMeta(world) {
     const meta = readJson(join(worldDir(world), 'world.json')) ?? {};
-    return { id: world, name: typeof meta.name === 'string' ? meta.name : world, createdAt: meta.createdAt };
+    return {
+        id: world,
+        name: typeof meta.name === 'string' ? meta.name : world,
+        createdAt: meta.createdAt,
+        state: meta.state === 'running' ? 'running' : 'stopped',
+        stateAt: meta.stateAt,
+    };
+}
+
+function setWorldState(world, state) {
+    const file = join(worldDir(world), 'world.json');
+    const meta = readJson(file) ?? {};
+    writeFileSync(file, JSON.stringify({ ...meta, state, stateAt: new Date().toISOString() }, null, 2) + '\n', 'utf8');
+}
+
+/** 删角色：家目录移到 trash，token 删掉，可恢复 */
+function removeAgentData(world, agent) {
+    const root = baseRoot();
+    const home = agentDir(world, agent);
+    if (!root || !existsSync(home))
+        return false;
+    mkdirSync(join(root, 'trash'), { recursive: true });
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+    renameSync(home, join(root, 'trash', `${world}-${agent}-${stamp}`));
+    const token = join(root, 'tokens', `${agent}.token`);
+    if (existsSync(token))
+        rmSync(token, { force: true });
+    return true;
 }
 
 // ---------- 文件 ----------
@@ -511,7 +538,7 @@ function makeUserMessage(text) {
 }
 
 /** 唤醒一次：发消息并观察这个会话接下来 8 秒内的事件，把真相记下来 */
-async function wakeAgent(ctx, sessionId, text) {
+async function wakeAgent(ctx, sessionId, text, waitMs = 8000) {
     if (!sessionId)
         return { ok: false, error: 'no-session' };
     const sessions = ctx.get('sessionController');
@@ -521,7 +548,8 @@ async function wakeAgent(ctx, sessionId, text) {
     const events = [];
     let finish;
     const done = new Promise((resolve) => { finish = resolve; });
-    const off = typeof ctx.on === 'function'
+    const watch = waitMs > 0;
+    const off = watch && typeof ctx.on === 'function'
         ? ctx.on('session/event', (session, event) => {
             if (!session || session.id !== sessionId)
                 return;
@@ -548,9 +576,11 @@ async function wakeAgent(ctx, sessionId, text) {
             catch { /* 注入失败不挡唤醒 */ }
             agent.followup(makeUserMessage(text));
             via = 'followup';
-            const timer = setTimeout(() => finish(), 8000);
-            await done;
-            clearTimeout(timer);
+            if (watch) {
+                const timer = setTimeout(() => finish(), Math.max(1000, waitMs));
+                await done;
+                clearTimeout(timer);
+            }
         }
     }
     catch (thrown) {
@@ -563,7 +593,7 @@ async function wakeAgent(ctx, sessionId, text) {
         catch { /* ignore */ }
     }
 
-    const woke = events.some((type) => type === 'user/message' || type === 'turn/start');
+    const woke = watch ? events.some((type) => type === 'user/message' || type === 'turn/start') : (!error && via === 'followup');
     ctx.logger?.info?.(`dsh-zawaluduo: wake ${sessionId} via=${via || 'none'} events=${events.join(',') || 'none'}`);
     return {
         ok: woke,
@@ -1058,6 +1088,97 @@ export function apply(ctx) {
                     }
                     catch { /* 会话不在就只存配置 */ }
                     sendJson(res, 200, { ok: true, model: selection, applied });
+                    return;
+                }
+                if (path === '/world-start' && method === 'POST') {
+                    if (!validId(world)) {
+                        sendJson(res, 400, { error: 'world required' });
+                        return;
+                    }
+                    const results = [];
+                    for (const item of listAgents(world)) {
+                        const home = agentDir(world, item.id);
+                        const meta = readJson(join(home, 'agent.json')) ?? { id: item.id, name: item.name };
+                        let status = await sessionStatus(ctx, home, meta);
+                        if (!status.valid) {
+                            try {
+                                const created = await createAgentSession(ctx, home, meta.name || item.id, 'zawaluduo', meta.model);
+                                const next = {
+                                    ...meta,
+                                    workspaceId: created.workspaceId || meta.workspaceId,
+                                    sessionId: created.sessionId || meta.sessionId,
+                                };
+                                writeFileSync(join(home, 'agent.json'), JSON.stringify(next, null, 2) + '\n');
+                                status = { valid: Boolean(created.sessionId), id: created.sessionId, reason: created.sessionId ? undefined : 'no-session' };
+                            }
+                            catch (error) {
+                                results.push({ agent: item.id, woke: false, error: String(error && error.message || error) });
+                                continue;
+                            }
+                        }
+                        const wake = status.id ? await wakeAgent(ctx, status.id, WAKE_TEXT, 0) : { ok: false, error: 'no-session' };
+                        results.push({ agent: item.id, sessionId: status.id, woke: wake.ok, error: wake.error });
+                    }
+                    setWorldState(world, 'running');
+                    sendJson(res, 200, { ok: true, state: 'running', results });
+                    return;
+                }
+                if (path === '/world-stop' && method === 'POST') {
+                    if (!validId(world)) {
+                        sendJson(res, 400, { error: 'world required' });
+                        return;
+                    }
+                    const results = [];
+                    const sessions = ctx.get('sessionController');
+                    for (const item of listAgents(world)) {
+                        const home = agentDir(world, item.id);
+                        const meta = readJson(join(home, 'agent.json')) ?? { id: item.id };
+                        let status;
+                        try {
+                            status = await sessionStatus(ctx, home, meta);
+                        }
+                        catch {
+                            status = { valid: false, id: null };
+                        }
+                        if (!status.valid || !status.id) {
+                            results.push({ agent: item.id, stopped: false, reason: 'no-session' });
+                            continue;
+                        }
+                        try {
+                            const found = await sessions.resolveAgent(status.id);
+                            const target = found && !found.error ? found.agent : undefined;
+                            if (target && typeof target.cancel === 'function') {
+                                target.cancel({ kind: 'user' });
+                                sessionStates.set(status.id, 'idle');
+                                results.push({ agent: item.id, stopped: true });
+                            }
+                            else {
+                                results.push({ agent: item.id, stopped: false, reason: 'no-agent' });
+                            }
+                        }
+                        catch (error) {
+                            results.push({ agent: item.id, stopped: false, reason: String(error && error.message || error) });
+                        }
+                    }
+                    setWorldState(world, 'stopped');
+                    sendJson(res, 200, { ok: true, state: 'stopped', results });
+                    return;
+                }
+                if (path === '/agent' && method === 'DELETE') {
+                    if (!validId(world) || !validId(agent)) {
+                        sendJson(res, 400, { error: 'world and agent required' });
+                        return;
+                    }
+                    if (String(url.searchParams.get('confirm') ?? '') !== agent) {
+                        sendJson(res, 400, { error: 'CONFIRM_REQUIRED', message: '删除需要在 confirm 里再写一次角色 id' });
+                        return;
+                    }
+                    const removed = removeAgentData(world, agent);
+                    if (!removed) {
+                        sendJson(res, 404, { error: 'NOT_FOUND' });
+                        return;
+                    }
+                    sendJson(res, 200, { ok: true, agent });
                     return;
                 }
                 if (path === '/agent-stop' && method === 'POST') {

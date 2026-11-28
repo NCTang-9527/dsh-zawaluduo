@@ -573,7 +573,7 @@ display:flex;flex-direction:column;overflow:hidden;box-shadow:0 24px 64px rgba(0
                         }))));
         }
 
-        function AgentView({ world, agent, agentData, models, tab, onRefresh, setError, onOpenFile }) {
+        function AgentView({ world, agent, agentData, models, tab, onRefresh, setError, onOpenFile, onDelete }) {
             const [diaryText, setDiaryText] = React.useState(null);
             React.useEffect(() => { setDiaryText(null); }, [tab, diaryText === null ? 0 : 1]);
 
@@ -608,7 +608,12 @@ display:flex;flex-direction:column;overflow:hidden;box-shadow:0 24px 64px rgba(0
                             h('ol', { className: 'zw-steps' },
                                 h('li', null, h('span', { className: 'zw-step-no' }, '1'), '建会话，并挂进她的工作区'),
                                 h('li', null, h('span', { className: 'zw-step-no' }, '2'), '她会在会话里第一次开口'),
-                                h('li', null, h('span', { className: 'zw-step-no' }, '3'), '之后在「她是谁」里补全人设'))));
+                                h('li', null, h('span', { className: 'zw-step-no' }, '3'), '之后在「她是谁」里补全人设'))),
+                    h('div', { className: 'zw-card' },
+                        h('div', { className: 'zw-label' }, '删除'),
+                        h('div', { className: 'zw-meta' }, '家目录会移到 trash（可恢复），token 会被删掉；DSH 里的会话记录不动。'),
+                        h('div', { className: 'zw-bar' },
+                            h('button', { className: 'zw-btn', onClick: () => onDelete(agent) }, '删除角色'))));
             }
 
             if (tab === 'who') {
@@ -726,6 +731,7 @@ display:flex;flex-direction:column;overflow:hidden;box-shadow:0 24px 64px rgba(0
             const [screen, setScreen] = React.useState('');
             const [pendingAgent, setPendingAgent] = React.useState('');
             const [waking, setWaking] = React.useState(false);
+            const [worldBusy, setWorldBusy] = React.useState(false);
             const [openFile, setOpenFile] = React.useState(null);
 
             const loadAll = React.useCallback(async () => {
@@ -792,6 +798,41 @@ display:flex;flex-direction:column;overflow:hidden;box-shadow:0 24px 64px rgba(0
                 }
             };
 
+            const startWorld = async () => {
+                setWorldBusy(true);
+                try {
+                    await post('/world-start', { world });
+                    setWorldData(await api('/world', { world }));
+                } catch (e) {
+                    setError(String(e.message || e));
+                } finally {
+                    setWorldBusy(false);
+                }
+            };
+
+            const stopWorld = async () => {
+                setWorldBusy(true);
+                try {
+                    await post('/world-stop', { world });
+                    setWorldData(await api('/world', { world }));
+                } catch (e) {
+                    setError(String(e.message || e));
+                } finally {
+                    setWorldBusy(false);
+                }
+            };
+
+            const deleteAgent = async (id) => {
+                if (!window.confirm(`删除角色「${id}」？家目录会移到 trash，token 会删掉。`)) return;
+                try {
+                    await api('/agent', { world, agent: id, confirm: id }, { method: 'DELETE' });
+                    setAgent(''); setAgentData(null); setTab('overview');
+                    setWorldData(await api('/world', { world }));
+                } catch (e) {
+                    setError(String(e.message || e));
+                }
+            };
+
             React.useEffect(() => {
                 if (!agent) return undefined;
                 const timer = setInterval(() => { refreshAgent(); }, 4000);
@@ -834,7 +875,8 @@ display:flex;flex-direction:column;overflow:hidden;box-shadow:0 24px 64px rgba(0
             const title = agent ? (agentMeta ? agentMeta.name : agent) : worldData.name;
             const state = agent
                 ? ((session && session.valid) ? '已关联会话' : '还没有会话') + (agentData && agentData.meta && agentData.meta.woke ? ' · 已唤醒过' : '')
-                : `${(worldData.agents || []).length} 个角色 · ${(worldData.roomDocs || []).length} 个房间文件`;
+                : ((worldData.state === 'running' ? '运行中 · ' : '已停止 · ') + `${(worldData.agents || []).length} 个角色 · ${(worldData.roomDocs || []).length} 个房间文件`);
+            const live = agent ? Boolean(session && session.valid) : worldData.state === 'running';
 
             return h('div', { className: 'zw', style: { '--accent': accent } },
                 h('style', null, CSS),
@@ -843,14 +885,16 @@ display:flex;flex-direction:column;overflow:hidden;box-shadow:0 24px 64px rgba(0
                         h('div', { className: 'zw-eyebrow' }, eyebrow),
                         h('h2', { className: 'zw-title' }, title),
                         h('div', { className: 'zw-state' },
-                            h('span', { className: 'zw-dot' + ((session && session.valid) ? ' on' : '') }),
+                            h('span', { className: 'zw-dot' + (live ? ' on' : '') }),
                             state)),
                     agent
                         ? ((session && session.running)
                             ? h('button', { className: 'zw-power ghost', onClick: stop }, '停止')
                             : h('button', { className: 'zw-power', onClick: wake, disabled: waking },
                                 waking ? '唤醒中…' : ((session && session.valid) ? '再唤醒' : '唤醒')))
-                        : null),
+                        : ((worldData.state === 'running')
+                            ? h('button', { className: 'zw-power ghost', onClick: stopWorld, disabled: worldBusy }, worldBusy ? '停止中…' : '停止')
+                            : h('button', { className: 'zw-power', onClick: startWorld, disabled: worldBusy }, worldBusy ? '启动中…' : '开始'))),
                 h('div', { className: 'zw-bar' },
                     (worldData.agents || []).map((a) => h('button', {
                         key: a.id,
@@ -873,6 +917,7 @@ display:flex;flex-direction:column;overflow:hidden;box-shadow:0 24px 64px rgba(0
                         world, agent, agentData, models, tab, setError,
                         onRefresh: refreshAgent,
                         onOpenFile: setOpenFile,
+                        onDelete: deleteAgent,
                     })
                     : h(WorldView, {
                         world, worldData, models, modelChoice, setModelChoice, tab, setError,
