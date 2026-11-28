@@ -169,8 +169,8 @@ function scopeRoot(world, scope, agent) {
     return undefined;
 }
 
-function listMarkdown(dir, prefix, depth, out, group) {
-    if (!existsSync(dir) || depth > 2)
+function listMarkdown(dir, prefix, depth, out, group, maxDepth = 2) {
+    if (!existsSync(dir) || depth > maxDepth)
         return;
     let entries = [];
     try {
@@ -185,7 +185,7 @@ function listMarkdown(dir, prefix, depth, out, group) {
         const full = join(dir, entry.name);
         const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
         if (entry.isDirectory()) {
-            listMarkdown(full, rel, depth + 1, out, group);
+            listMarkdown(full, rel, depth + 1, out, group, maxDepth);
             continue;
         }
         if (!entry.isFile() || !entry.name.endsWith('.md'))
@@ -243,7 +243,7 @@ function fileList(world, scope, agent) {
     if (scope === 'world') {
         const out = [];
         listMarkdown(join(worldDir(world), 'shared', 'lore'), 'lore', 0, out, 'lore');
-        listMarkdown(join(worldDir(world), 'shared', 'room'), 'room', 0, out, 'room');
+        listMarkdown(join(worldDir(world), 'shared', 'room'), 'room', 0, out, 'room', 0);
         return out;
     }
     return listAgentFiles(world, agent);
