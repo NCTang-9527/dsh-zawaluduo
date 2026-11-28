@@ -486,6 +486,38 @@ async function wakeAgent(ctx, sessionId, text) {
 
 const WAKE_TEXT = '你醒了。看看你自己的家：人设、房间、日记都在。先写一句今天想做的事，然后去做。';
 
+/** 会话是否真的存在，而且工作区就是这个角色的家 */
+async function sessionStatus(ctx, home, meta) {
+    const expected = resolve(join(home, 'workspace'));
+    if (!meta || !meta.sessionId)
+        return { id: null, valid: false, reason: 'missing' };
+    try {
+        const sessions = ctx.get('sessionController');
+        const found = await sessions.resolveAgent(meta.sessionId);
+        const agent = found && !found.error ? found.agent : undefined;
+        if (!agent)
+            return { id: meta.sessionId, valid: false, reason: (found && found.error && found.error.code) || 'unresolved' };
+        let cwd;
+        try {
+            cwd = await ctx.get('workingDirectory').ensure(agent, undefined);
+        }
+        catch {
+            cwd = undefined;
+        }
+        const valid = Boolean(cwd) && resolve(cwd) === expected;
+        return {
+            id: meta.sessionId,
+            valid,
+            workspace: cwd ?? null,
+            expected,
+            reason: valid ? undefined : (cwd ? 'workspace-mismatch' : 'no-cwd'),
+        };
+    }
+    catch (error) {
+        return { id: meta.sessionId, valid: false, reason: String(error.message || error) };
+    }
+}
+
 export function apply(ctx) {
     ctx.inject(['webServer'], (injected) => {
         injected.webServer.register({
@@ -836,10 +868,13 @@ export function apply(ctx) {
                         sendJson(res, 400, { error: 'agent required' });
                         return;
                     }
-                    const meta = readJson(join(agentDir(world, agent), 'agent.json')) ?? { id: agent, name: agent };
+                    const home = agentDir(world, agent);
+                    const meta = readJson(join(home, 'agent.json')) ?? { id: agent, name: agent };
+                    const session = await sessionStatus(ctx, home, meta);
                     sendJson(res, 200, {
                         id: agent,
                         meta,
+                        session,
                         files: listAgentFiles(world, agent),
                         posts: readPosts(world, agent),
                         diary: listDiary(world, agent),

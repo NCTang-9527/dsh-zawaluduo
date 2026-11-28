@@ -622,9 +622,9 @@ window.__ModuleLoader__.load({
                                     h(Kv, { k: 'id', v: agent }),
                                     h(Kv, { k: '颜色', v: agentData.meta.color }),
                                     h(Kv, { k: '创建于', v: fmt(agentData.meta.createdAt) }),
-                                    h(Kv, { k: '会话', v: agentData.meta.sessionId ? agentData.meta.sessionId.slice(0, 18) + '…' : '未创建' }),
-                                    h(Kv, { k: '唤醒', v: agentData.meta.woke ? '已唤醒一次' : '未唤醒' }),
-                                    h('div', { style: { ...styles.bar, marginTop: 6 } },
+                                    h(Kv, { k: '会话', v: (agentData.session && agentData.session.valid) ? agentData.session.id.slice(0, 18) + '…（已关联）' : (agentData.session && agentData.session.id ? '失效：' + (agentData.session.reason || '—') : '未创建') }),
+                                    h(Kv, { k: '唤醒', v: (agentData.session && agentData.session.valid) ? '已唤醒' : (agentData.meta.woke ? '曾唤醒过' : '未唤醒') }),
+                                    (agentData.session && agentData.session.valid) ? null : h('div', { style: { ...styles.bar, marginTop: 6 } },
                                         h('button', {
                                             style: styles.button,
                                             onClick: async () => {
@@ -635,12 +635,12 @@ window.__ModuleLoader__.load({
                                                         body: JSON.stringify({ world, agent }),
                                                     });
                                                     setAgentData(await api('/agent', { world, agent }));
-                                                    window.alert(json.sessionId ? '会话已创建：' + json.sessionId : '创建失败：' + (json.error || '未知错误'));
+                                                    window.alert(json.sessionId ? '会话已创建并唤醒：' + json.sessionId : '创建失败：' + (json.error || '未知错误'));
                                                 } catch (e) {
                                                     setError(String(e.message || e));
                                                 }
                                             },
-                                        }, agentData.meta.sessionId ? '再建一个会话' : '给这个角色建会话'))),
+                                        }, '创建会话并唤醒'))),
                                 h('div', { style: styles.card },
                                     h('div', { style: { ...styles.meta, marginBottom: 6 } }, '内容'),
                                     h(Kv, { k: '说说', v: agentData.posts.length }),
