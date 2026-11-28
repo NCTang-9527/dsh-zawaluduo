@@ -135,8 +135,9 @@ function tool(name, description, parameters, run) {
 let ctxRef;
 
 export function apply(ctx) {
-    ctxRef = ctx;
     ctx.inject(['tools', 'workingDirectory'], (scoped) => {
+        // 工具执行时要用这个 scoped 上下文取工作目录，外层 ctx 上没有注入的服务
+        ctxRef = scoped;
         const tools = scoped.tools;
 
         tools.register(tool('whoami', '我是谁（角色 id 与世界）', {}, async (b) => callGateway(b, 'GET', '/v1/me')));
