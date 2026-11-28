@@ -206,50 +206,14 @@ window.__ModuleLoader__.load({
                             h('button', { style: styles.danger, onClick: () => remove(post.index) }, '删除')))));
         }
 
-        function DirBrowser({ onPick, onClose }) {
-            const [data, setData] = React.useState(null);
-            const [error, setError] = React.useState('');
-            const load = React.useCallback(async (target) => {
-                setError('');
-                try {
-                    setData(await api('/browse', target ? { path: target } : {}));
-                } catch (e) {
-                    setError(String(e.message || e));
-                }
-            }, []);
-            React.useEffect(() => { load(''); }, [load]);
-
-            const overlay = {
-                position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.35)', zIndex: 1000,
-                display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 20,
-            };
-            const panel = {
-                background: 'var(--dsw-alias-bg, #fff)', color: 'inherit', borderRadius: 12,
-                border: BORDER, width: 560, maxWidth: '100%', maxHeight: '80vh', display: 'flex',
-                flexDirection: 'column', overflow: 'hidden', boxShadow: '0 12px 40px rgba(0,0,0,0.25)',
-            };
-
-            return h('div', { style: overlay, onClick: onClose },
-                h('div', { style: panel, onClick: (e) => e.stopPropagation() },
-                    h('div', { style: { padding: '12px 14px', borderBottom: BORDER, display: 'flex', gap: 8, alignItems: 'center' } },
-                        h('button', { style: styles.button, onClick: () => data && data.parent && load(data.parent), disabled: !data || !data.parent }, '↑ 上一级'),
-                        h('span', { style: { ...styles.meta, fontFamily: 'monospace', wordBreak: 'break-all' } }, data ? data.path : '…'),
-                        h('button', { style: { ...styles.button, marginLeft: 'auto' }, onClick: onClose }, '取消')),
-                    h('div', { style: { padding: '8px 14px', display: 'flex', gap: 6, flexWrap: 'wrap', borderBottom: BORDER } },
-                        (data && data.drives || []).map((d) => h('button', { key: d, style: styles.button, onClick: () => load(d) }, d)),
-                        data && data.home ? h('button', { style: styles.button, onClick: () => load(data.home) }, '主目录') : null),
-                    h('div', { style: { overflowY: 'auto', flex: 1, padding: '6px 8px' } },
-                        error ? h('p', { style: { ...styles.error, padding: '8px 6px' } }, error) : null,
-                        !error && data && data.entries.length === 0 ? h('p', { style: { ...styles.empty, padding: '8px 6px' } }, '这里没有子目录') : null,
-                        (data && data.entries || []).map((name) => h('div', {
-                            key: name, style: { padding: '7px 8px', borderRadius: 8, cursor: 'pointer' },
-                            onMouseEnter: (e) => { e.currentTarget.style.background = 'var(--dsw-alias-bg-secondary, rgba(127,127,127,0.08))'; },
-                            onMouseLeave: (e) => { e.currentTarget.style.background = 'transparent'; },
-                            onClick: () => load(joinPath(data.path, name)),
-                        }, name))),
-                    h('div', { style: { padding: '10px 14px', borderTop: BORDER, display: 'flex', gap: 8, alignItems: 'center' } },
-                        h('span', { style: styles.meta }, '选中当前目录作为世界根目录'),
-                        h('button', { style: { ...styles.primary, marginLeft: 'auto' }, onClick: () => data && onPick(data.path), disabled: !data }, '用这个目录'))));
+        function FolderIcon() {
+            return h('svg', {
+                viewBox: '0 0 20 20', width: 16, height: 16, 'aria-hidden': true,
+                style: { flex: 'none', opacity: 0.7 },
+            }, h('path', {
+                d: 'M2.5 5.6c0-.8.7-1.5 1.5-1.5h3.4l1.5 1.7h7.1c.8 0 1.5.7 1.5 1.5v7.1c0 .8-.7 1.5-1.5 1.5H4c-.8 0-1.5-.7-1.5-1.5V5.6z',
+                fill: 'none', stroke: 'currentColor', strokeWidth: 1.25, strokeLinejoin: 'round',
+            }));
         }
 
         function joinPath(base, name) {
@@ -259,14 +223,118 @@ window.__ModuleLoader__.load({
             return base.endsWith(sep) ? base + name : base + sep + name;
         }
 
+        function DirBrowser({ onPick, onClose }) {
+            const [data, setData] = React.useState(null);
+            const [error, setError] = React.useState('');
+            const [creating, setCreating] = React.useState(false);
+            const [newName, setNewName] = React.useState('');
+            const [busy, setBusy] = React.useState(false);
+
+            const load = React.useCallback(async (target) => {
+                setError('');
+                try {
+                    setData(await api('/browse', target ? { path: target } : {}));
+                } catch (e) {
+                    setError(String(e.message || e));
+                }
+            }, []);
+
+            React.useEffect(() => { load(''); }, [load]);
+
+            const createFolder = async () => {
+                const name = newName.trim();
+                if (!name || busy || !data) return;
+                setBusy(true); setError('');
+                try {
+                    const res = await fetch('/dsh-zawaluduo/browse/mkdir', {
+                        method: 'POST',
+                        headers: { 'content-type': 'application/json', accept: 'application/json' },
+                        body: JSON.stringify({ path: data.path, name }),
+                    });
+                    const json = await res.json();
+                    if (!res.ok) throw new Error(json.message || json.error || '创建失败');
+                    setCreating(false); setNewName('');
+                    await load(json.path);
+                } catch (e) {
+                    setError(String(e.message || e));
+                } finally {
+                    setBusy(false);
+                }
+            };
+
+            const overlay = {
+                position: 'fixed', inset: 0, zIndex: 1000,
+                background: 'rgba(15, 18, 24, 0.42)',
+                backdropFilter: 'blur(3px)',
+                display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 24,
+            };
+            const panel = {
+                background: 'var(--dsw-alias-bg, #fff)', color: 'inherit',
+                borderRadius: 14, border: BORDER, width: 640, maxWidth: '100%',
+                maxHeight: '78vh', display: 'flex', flexDirection: 'column',
+                overflow: 'hidden', boxShadow: '0 24px 64px rgba(0,0,0,0.28)',
+            };
+            const iconButton = { border: 'none', background: 'transparent', color: MUTED, cursor: 'pointer', fontSize: 16, lineHeight: 1, padding: '4px 6px', borderRadius: 6 };
+            const row = {
+                display: 'flex', alignItems: 'center', gap: 8, padding: '8px 10px',
+                borderRadius: 8, cursor: 'pointer', fontSize: 13,
+            };
+
+            return h('div', { style: overlay, onClick: onClose },
+                h('div', { style: panel, onClick: (e) => e.stopPropagation() },
+                    h('div', { style: { display: 'flex', alignItems: 'center', gap: 10, padding: '14px 16px', borderBottom: BORDER } },
+                        h('div', { style: { fontSize: 14, fontWeight: 600 } }, '选择文件夹'),
+                        h('button', { style: { ...iconButton, marginLeft: 'auto' }, onClick: onClose, title: '关闭' }, '✕')),
+                    h('div', { style: { display: 'flex', gap: 8, alignItems: 'center', padding: '10px 16px', borderBottom: BORDER } },
+                        h('button', { style: styles.button, onClick: () => data && data.parent && load(data.parent), disabled: !data || !data.parent }, '↑ 上一级'),
+                        h('div', {
+                            style: { flex: 1, minWidth: 0, fontFamily: 'ui-monospace, Consolas, monospace', fontSize: 12, color: MUTED, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
+                            title: data ? data.path : '',
+                        }, data ? data.path : '读取中…')),
+                    h('div', { style: { display: 'flex', gap: 6, flexWrap: 'wrap', padding: '10px 16px', borderBottom: BORDER } },
+                        (data && data.drives || []).map((d) => h('button', { key: d, style: styles.button, onClick: () => load(d) }, d)),
+                        data && data.home ? h('button', { style: styles.button, onClick: () => load(data.home) }, '主目录') : null),
+                    h('div', { style: { flex: 1, overflowY: 'auto', padding: '8px 10px' } },
+                        error ? h('div', { style: { ...styles.error, padding: '8px 6px' } }, error) : null,
+                        !error && data && data.entries.length === 0
+                            ? h('div', { style: { ...styles.empty, padding: '14px 8px', textAlign: 'center' } }, '这个文件夹是空的')
+                            : null,
+                        (data && data.entries || []).map((name) => h('div', {
+                            key: name, style: row,
+                            onMouseEnter: (e) => { e.currentTarget.style.background = 'var(--dsw-alias-bg-secondary, rgba(127,127,127,0.08))'; },
+                            onMouseLeave: (e) => { e.currentTarget.style.background = 'transparent'; },
+                            onClick: () => load(joinPath(data.path, name)),
+                        }, h(FolderIcon), h('span', { style: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, name)))),
+                    creating
+                        ? h('div', { style: { display: 'flex', gap: 8, padding: '10px 16px', borderTop: BORDER } },
+                            h('input', {
+                                autoFocus: true,
+                                style: { ...styles.input, flex: 1, padding: '7px 10px' },
+                                placeholder: '新文件夹的名字',
+                                value: newName,
+                                onChange: (e) => setNewName(e.target.value),
+                                onKeyDown: (e) => { if (e.key === 'Enter') createFolder(); if (e.key === 'Escape') setCreating(false); },
+                            }),
+                            h('button', { style: styles.primary, onClick: createFolder, disabled: busy || !newName.trim() }, busy ? '创建中…' : '创建'),
+                            h('button', { style: styles.button, onClick: () => { setCreating(false); setNewName(''); } }, '取消'))
+                        : null,
+                    h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, padding: '12px 16px', borderTop: BORDER } },
+                        h('button', { style: styles.button, onClick: () => setCreating(true), disabled: !data }, '＋ 新建文件夹'),
+                        h('span', { style: { ...styles.meta, marginLeft: 'auto' } }, '选中的目录将成为世界根目录'),
+                        h('button', { style: styles.button, onClick: onClose }, '取消'),
+                        h('button', { style: styles.primary, onClick: () => data && onPick(data.path), disabled: !data }, '用这个目录'))));
+        }
+
         function Setup({ onDone }) {
             const [root, setRoot] = React.useState('');
             const [busy, setBusy] = React.useState(false);
             const [error, setError] = React.useState('');
             const [browsing, setBrowsing] = React.useState(false);
+
             React.useEffect(() => {
                 api('/config').then((c) => setRoot(c.suggestion || ''), () => {});
             }, []);
+
             const submit = async () => {
                 if (!root.trim() || busy) return;
                 setBusy(true); setError('');
@@ -283,21 +351,25 @@ window.__ModuleLoader__.load({
                     setBusy(false);
                 }
             };
-            return h('div', { style: { display: 'flex', flexDirection: 'column', gap: 10, maxWidth: 560 } },
-                h('h3', { style: { margin: 0, fontSize: 15 } }, '先指定世界根目录'),
-                h('p', { style: styles.meta }, '所有世界数据、人设、说说都会放在这个目录下。即使只在一台电脑上用，也需要你明确指定一次；目录之外的路径一律不碰。'),
-                h('div', { style: { display: 'flex', gap: 8 } },
-                    h('input', {
-                        style: { ...styles.input, padding: '8px 10px', flex: 1 },
-                        value: root,
-                        placeholder: '例如 D:\\zawaluduo 或 /home/me/zawaluduo',
-                        onChange: (e) => setRoot(e.target.value),
-                    }),
-                    h('button', { style: styles.button, onClick: () => setBrowsing(true) }, '浏览…')),
-                h('div', { style: styles.bar },
-                    h('button', { style: styles.primary, onClick: submit, disabled: busy || !root.trim() }, busy ? '创建中…' : '用这个目录'),
-                    h('span', { style: styles.meta }, '目录不存在会自动创建')),
-                error ? h('p', { style: styles.error }, error) : null,
+
+            return h('div', { style: { maxWidth: 620, padding: '8px 0' } },
+                h('div', { style: { ...styles.card, padding: '20px 22px', display: 'flex', flexDirection: 'column', gap: 14 } },
+                    h('div', null,
+                        h('div', { style: { fontSize: 16, fontWeight: 650, marginBottom: 6 } }, '先指定世界根目录'),
+                        h('div', { style: { ...styles.meta, lineHeight: 1.7 } },
+                            '她的世界、人设、说说、日记都会放在这里。即使只在一台电脑上使用，也需要你指定一次；这个目录之外的路径，插件不会碰。')),
+                    h('div', { style: { display: 'flex', gap: 8 } },
+                        h('input', {
+                            style: { ...styles.input, flex: 1, padding: '9px 11px', fontSize: 13 },
+                            value: root,
+                            placeholder: '点「浏览…」选一个文件夹',
+                            onChange: (e) => setRoot(e.target.value),
+                        }),
+                        h('button', { style: styles.button, onClick: () => setBrowsing(true) }, '浏览…')),
+                    h('div', { style: { display: 'flex', alignItems: 'center', gap: 10 } },
+                        h('button', { style: { ...styles.primary, padding: '7px 18px', fontSize: 13 }, onClick: submit, disabled: busy || !root.trim() }, busy ? '创建中…' : '使用这个目录'),
+                        h('span', { style: styles.meta }, '目录不存在会自动创建')),
+                    error ? h('div', { style: styles.error }, error) : null),
                 browsing
                     ? h(DirBrowser, {
                         onPick: (picked) => { setRoot(picked); setBrowsing(false); },

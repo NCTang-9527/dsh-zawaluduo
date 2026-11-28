@@ -464,6 +464,32 @@ export function apply(ctx) {
                     sendJson(res, 200, { ok: true, root: baseRoot() ?? null, worlds: listWorlds() });
                     return;
                 }
+                if (path === '/browse/mkdir' && method === 'POST') {
+                    let body;
+                    try {
+                        body = await readBody(req);
+                    }
+                    catch {
+                        sendJson(res, 400, { error: 'BAD_JSON' });
+                        return;
+                    }
+                    const base = String(body.path ?? '').trim();
+                    const name = String(body.name ?? '').trim();
+                    if (!base || !name || !/^[^\\/:*?"<>|.][^\\/:*?"<>|]*$/.test(name) || name === '..' || name === '.') {
+                        sendJson(res, 400, { error: 'BAD_NAME', message: '文件夹名不合法' });
+                        return;
+                    }
+                    const target = join(resolve(base), name);
+                    try {
+                        mkdirSync(target, { recursive: true });
+                    }
+                    catch {
+                        sendJson(res, 400, { error: 'MKDIR_FAILED', message: '建不了这个文件夹' });
+                        return;
+                    }
+                    sendJson(res, 201, { ok: true, path: target });
+                    return;
+                }
                 if (path === '/browse' && method === 'GET') {
                     const config = loadRootConfig();
                     const raw = url.searchParams.get('path') || config?.root || homedir() || homeDir();
