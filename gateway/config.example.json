@@ -1,0 +1,14 @@
+{
+  "root": "~/.dsh/zawaluduo",
+  "world": "default",
+  "bind": "127.0.0.1",
+  "port": 8787,
+  "agents": {
+    "jingjing": {
+      "token": "CHANGE_ME_generate_with_openssl_rand_hex_32"
+    },
+    "xiaoman": {
+      "token": "CHANGE_ME_generate_with_openssl_rand_hex_32"
+    }
+  }
+}
