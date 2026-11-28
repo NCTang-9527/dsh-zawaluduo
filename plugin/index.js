@@ -1018,30 +1018,34 @@ export function apply(ctx) {
                     return;
                 }
                 if (path === '/persona' && (method === 'GET' || method === 'POST')) {
-                    if (!validId(world) || !validId(agent)) {
+                    let body;
+                    if (method === 'POST') {
+                        try {
+                            body = await readBody(req);
+                        }
+                        catch {
+                            sendJson(res, 400, { error: 'BAD_JSON' });
+                            return;
+                        }
+                    }
+                    const targetWorld = String((body && body.world) ?? world ?? '');
+                    const targetAgent = String((body && body.agent) ?? agent ?? '');
+                    if (!validId(targetWorld) || !validId(targetAgent)) {
                         sendJson(res, 400, { error: 'world and agent required' });
                         return;
                     }
-                    const home = agentDir(world, agent);
+                    const home = agentDir(targetWorld, targetAgent);
                     if (!existsSync(home)) {
                         sendJson(res, 404, { error: 'NOT_FOUND' });
                         return;
                     }
-                    const meta = readJson(join(home, 'agent.json')) ?? { id: agent, name: agent };
+                    const meta = readJson(join(home, 'agent.json')) ?? { id: targetAgent, name: targetAgent };
                     if (method === 'GET') {
-                        const fields = readPersonaFields(world, agent, meta);
+                        const fields = readPersonaFields(targetWorld, targetAgent, meta);
                         sendJson(res, 200, { fields, layers: PERSONA_LAYERS, text: renderPersonaFields(fields) });
                         return;
                     }
-                    let body;
-                    try {
-                        body = await readBody(req);
-                    }
-                    catch {
-                        sendJson(res, 400, { error: 'BAD_JSON' });
-                        return;
-                    }
-                    const saved = savePersonaFields(world, agent, meta, body.fields || body);
+                    const saved = savePersonaFields(targetWorld, targetAgent, meta, body.fields || body);
                     if (body.fields && body.fields.名字)
                         writeFileSync(join(home, 'who.md'), `# ${body.fields.名字}\n\n${body.fields.她是谁 || ''}\n`, 'utf8');
                     sendJson(res, 200, { ok: true, ...saved });
@@ -1091,13 +1095,19 @@ export function apply(ctx) {
                     return;
                 }
                 if (path === '/world-start' && method === 'POST') {
-                    if (!validId(world)) {
+                    let body = {};
+                    try {
+                        body = await readBody(req);
+                    }
+                    catch { /* 空 body 也能用 query */ }
+                    const targetWorld = String(body.world ?? world ?? '');
+                    if (!validId(targetWorld)) {
                         sendJson(res, 400, { error: 'world required' });
                         return;
                     }
                     const results = [];
-                    for (const item of listAgents(world)) {
-                        const home = agentDir(world, item.id);
+                    for (const item of listAgents(targetWorld)) {
+                        const home = agentDir(targetWorld, item.id);
                         const meta = readJson(join(home, 'agent.json')) ?? { id: item.id, name: item.name };
                         let status = await sessionStatus(ctx, home, meta);
                         if (!status.valid) {
@@ -1119,19 +1129,25 @@ export function apply(ctx) {
                         const wake = status.id ? await wakeAgent(ctx, status.id, WAKE_TEXT, 0) : { ok: false, error: 'no-session' };
                         results.push({ agent: item.id, sessionId: status.id, woke: wake.ok, error: wake.error });
                     }
-                    setWorldState(world, 'running');
+                    setWorldState(targetWorld, 'running');
                     sendJson(res, 200, { ok: true, state: 'running', results });
                     return;
                 }
                 if (path === '/world-stop' && method === 'POST') {
-                    if (!validId(world)) {
+                    let stopBody = {};
+                    try {
+                        stopBody = await readBody(req);
+                    }
+                    catch { /* 空 body 也能用 query */ }
+                    const targetWorld = String(stopBody.world ?? world ?? '');
+                    if (!validId(targetWorld)) {
                         sendJson(res, 400, { error: 'world required' });
                         return;
                     }
                     const results = [];
                     const sessions = ctx.get('sessionController');
-                    for (const item of listAgents(world)) {
-                        const home = agentDir(world, item.id);
+                    for (const item of listAgents(targetWorld)) {
+                        const home = agentDir(targetWorld, item.id);
                         const meta = readJson(join(home, 'agent.json')) ?? { id: item.id };
                         let status;
                         try {
@@ -1160,7 +1176,7 @@ export function apply(ctx) {
                             results.push({ agent: item.id, stopped: false, reason: String(error && error.message || error) });
                         }
                     }
-                    setWorldState(world, 'stopped');
+                    setWorldState(targetWorld, 'stopped');
                     sendJson(res, 200, { ok: true, state: 'stopped', results });
                     return;
                 }
@@ -1182,12 +1198,19 @@ export function apply(ctx) {
                     return;
                 }
                 if (path === '/agent-stop' && method === 'POST') {
-                    if (!validId(world) || !validId(agent)) {
+                    let stopBody = {};
+                    try {
+                        stopBody = await readBody(req);
+                    }
+                    catch { /* 空 body 也能用 query */ }
+                    const targetWorld = String(stopBody.world ?? world ?? '');
+                    const targetAgent = String(stopBody.agent ?? agent ?? '');
+                    if (!validId(targetWorld) || !validId(targetAgent)) {
                         sendJson(res, 400, { error: 'world and agent required' });
                         return;
                     }
-                    const home = agentDir(world, agent);
-                    const meta = readJson(join(home, 'agent.json')) ?? { id: agent };
+                    const home = agentDir(targetWorld, targetAgent);
+                    const meta = readJson(join(home, 'agent.json')) ?? { id: targetAgent };
                     const status = await sessionStatus(ctx, home, meta);
                     if (!status.valid || !status.id) {
                         sendJson(res, 409, { error: 'NO_SESSION' });

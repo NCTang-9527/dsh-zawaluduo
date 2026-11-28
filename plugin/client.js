@@ -852,7 +852,7 @@ display:flex;flex-direction:column;overflow:hidden;box-shadow:0 24px 64px rgba(0
             if (error) {
                 return h('div', { className: 'zw' },
                     h('style', null, CSS),
-                    h('p', { className: 'zw-error' }, '读不到世界：' + error),
+                    h('p', { className: 'zw-error' }, '出错了：' + error),
                     h('div', { className: 'zw-bar' },
                         h('button', { className: 'zw-btn', onClick: () => { setError(''); setLoading(true); loadAll(); } }, '重试'),
                         h('button', { className: 'zw-btn', onClick: () => setScreen('root') }, '改根目录')));
