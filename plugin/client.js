@@ -339,19 +339,30 @@ window.__ModuleLoader__.load({
             const [busy, setBusy] = React.useState(false);
             const [error, setError] = React.useState('');
             const [browsing, setBrowsing] = React.useState(false);
+            const [models, setModels] = React.useState([]);
+            const [selected, setSelected] = React.useState('');
 
             React.useEffect(() => {
-                api('/config').then((c) => setRoot(c.suggestion || ''), () => {});
+                api('/config').then((c) => {
+                    setRoot(c.suggestion || '');
+                    if (c.model)
+                        setSelected(c.model.provider + '::' + c.model.model);
+                }, () => {});
+                api('/models').then((m) => setModels(m.models || []), () => {});
             }, []);
 
             const submit = async () => {
                 if (!root.trim() || busy) return;
                 setBusy(true); setError('');
                 try {
+                    const [provider, model] = selected.split('::');
                     await api('/config', {}, {
                         method: 'POST',
                         headers: { 'content-type': 'application/json' },
-                        body: JSON.stringify({ root: root.trim() }),
+                        body: JSON.stringify({
+                            root: root.trim(),
+                            ...(selected && provider && model ? { model: { provider, model } } : {}),
+                        }),
                     });
                     onDone();
                 } catch (e) {
@@ -375,6 +386,16 @@ window.__ModuleLoader__.load({
                             onChange: (e) => setRoot(e.target.value),
                         }),
                         h('button', { style: styles.button, onClick: () => setBrowsing(true) }, '浏览…')),
+                    h('div', { style: { display: 'flex', alignItems: 'center', gap: 8 } },
+                        h('span', { style: { ...styles.meta, minWidth: 64 } }, '默认模型'),
+                        h('select', {
+                            style: { ...styles.input, flex: 1, padding: '7px 10px' },
+                            value: selected,
+                            onChange: (e) => setSelected(e.target.value),
+                        },
+                            h('option', { value: '' }, '跟随部署默认（可能不可用）'),
+                            models.map((m) => h('option', { key: m.provider + '::' + m.model, value: m.provider + '::' + m.model },
+                                `${m.provider} / ${m.name || m.model}`)))),
                     h('div', { style: { display: 'flex', alignItems: 'center', gap: 10 } },
                         h('button', { style: { ...styles.primary, padding: '7px 18px', fontSize: 13 }, onClick: submit, disabled: busy || !root.trim() }, busy ? '创建中…' : '使用这个目录'),
                         h('span', { style: styles.meta }, '目录不存在会自动创建')),
@@ -494,6 +515,8 @@ window.__ModuleLoader__.load({
             const [error, setError] = React.useState('');
             const [loading, setLoading] = React.useState(true);
             const [config, setConfig] = React.useState(null);
+            const [models, setModels] = React.useState([]);
+            const [modelChoice, setModelChoice] = React.useState('');
             const [creatingWorld, setCreatingWorld] = React.useState(false);
             const [changingRoot, setChangingRoot] = React.useState(false);
 
@@ -519,6 +542,9 @@ window.__ModuleLoader__.load({
                 try {
                     const cfg = await api('/config');
                     setConfig(cfg);
+                    if (cfg.model)
+                        setModelChoice(cfg.model.provider + '::' + cfg.model.model);
+                    api('/models').then((m) => setModels(m.models || []), () => {});
                     if (!cfg.configured) {
                         setLoading(false);
                         return;
@@ -698,7 +724,39 @@ window.__ModuleLoader__.load({
                                     h(Kv, { k: '角色', v: (worldData.agents || []).length }),
                                     h(Kv, { k: '设定文件', v: (worldData.lore || []).length }),
                                     h(Kv, { k: '房间自述', v: (worldData.roomDocs || []).length }),
-                                    h(Kv, { k: '公共图片', v: worldData.photos })))
+                                    h(Kv, { k: '公共图片', v: worldData.photos })),
+                                h('div', { style: styles.card },
+                                    h('div', { style: { ...styles.meta, marginBottom: 6 } }, '默认模型'),
+                                    h('div', { style: styles.meta }, modelChoice ? modelChoice.replace('::', ' / ') : '跟随部署默认（可能是不可用的路由）'),
+                                    h('div', { style: { ...styles.bar, marginTop: 6 } },
+                                        h('select', {
+                                            style: { ...styles.input, flex: 1 },
+                                            value: modelChoice,
+                                            onChange: (e) => setModelChoice(e.target.value),
+                                        },
+                                            h('option', { value: '' }, '跟随部署默认'),
+                                            models.map((m) => h('option', { key: m.provider + '::' + m.model, value: m.provider + '::' + m.model },
+                                                `${m.provider} / ${m.name || m.model}`))),
+                                        h('button', {
+                                            style: styles.button,
+                                            onClick: async () => {
+                                                try {
+                                                    const [provider, model] = modelChoice.split('::');
+                                                    if (!provider || !model) {
+                                                        setModelChoice('');
+                                                        return;
+                                                    }
+                                                    await api('/config/model', {}, {
+                                                        method: 'POST',
+                                                        headers: { 'content-type': 'application/json' },
+                                                        body: JSON.stringify({ provider, model }),
+                                                    });
+                                                    window.alert('已保存，新建角色会用这个模型');
+                                                } catch (e) {
+                                                    setError(String(e.message || e));
+                                                }
+                                            },
+                                        }, '保存'))))
                             : tab === 'lore'
                                 ? h(FileList, { files: worldFile('lore'), onOpen: (f) => setOpenFile({ ...f, scope: 'world' }), emptyText: '还没有设定文件。' })
                                 : tab === 'room'

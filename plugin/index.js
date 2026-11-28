@@ -45,15 +45,19 @@ function loadRootConfig() {
     const raw = readJson(configFile());
     if (!raw || typeof raw.root !== 'string' || !raw.root.trim())
         return undefined;
+    const model = raw.model && typeof raw.model.provider === 'string' && typeof raw.model.model === 'string'
+        ? { provider: raw.model.provider, model: raw.model.model, ...(typeof raw.model.reasoningEffort === 'string' ? { reasoningEffort: raw.model.reasoningEffort } : {}) }
+        : undefined;
     return {
         root: resolve(raw.root.trim()),
         allowedRoots: Array.isArray(raw.allowedRoots) ? raw.allowedRoots.filter((p) => typeof p === 'string').map((p) => resolve(p)) : [],
+        model,
     };
 }
 
 function saveRootConfig(config) {
     mkdirSync(join(configFile(), '..'), { recursive: true });
-    writeFileSync(configFile(), JSON.stringify({ root: config.root, allowedRoots: config.allowedRoots }, null, 2) + '\n', 'utf8');
+    writeFileSync(configFile(), JSON.stringify({ root: config.root, allowedRoots: config.allowedRoots, model: config.model }, null, 2) + '\n', 'utf8');
 }
 
 /** 世界根目录：必须由用户显式指定；环境变量可覆盖 */
@@ -464,6 +468,14 @@ async function createAgentSession(ctx, home, name, presetId = 'zawaluduo') {
         agentPreset: presetId,
     });
     const sessionId = session?.sessionId;
+    // 显式记录模型：否则会落到部署默认，而那可能是不可用的路由
+    const rootConfig = loadRootConfig();
+    if (sessionId && rootConfig?.model && typeof sessions.selectModel === 'function') {
+        try {
+            await sessions.selectModel({ sessionId, ...rootConfig.model });
+        }
+        catch { /* 选不上就用默认 */ }
+    }
     if (record && sessionId && typeof record.attachSession === 'function') {
         try {
             if (!Array.isArray(record.sessionIds) || !record.sessionIds.includes(sessionId))
@@ -620,6 +632,29 @@ export function apply(ctx) {
                     });
                     return;
                 }
+                if (path === '/models' && method === 'GET') {
+                    const llm = ctx.get('llm');
+                    const models = [];
+                    try {
+                        const providers = llm?.listProviders?.() ?? [];
+                        for (const provider of providers) {
+                            let list = [];
+                            try {
+                                list = await llm.listModels(provider.id);
+                            }
+                            catch {
+                                list = [];
+                            }
+                            for (const m of list) {
+                                models.push({ provider: provider.id, model: m.id, name: m.name || m.id });
+                            }
+                        }
+                    }
+                    catch { /* 拿不到目录就返回空 */ }
+                    const config = loadRootConfig();
+                    sendJson(res, 200, { models, current: config?.model ?? null });
+                    return;
+                }
                 if (path === '/config' && method === 'GET') {
                     const config = loadRootConfig();
                     sendJson(res, 200, {
@@ -652,8 +687,37 @@ export function apply(ctx) {
                         sendJson(res, 400, { error: 'ROOT_UNWRITABLE', message: '这个路径建不了目录' });
                         return;
                     }
-                    saveRootConfig({ root, allowedRoots: [] });
-                    sendJson(res, 200, { ok: true, root });
+                    const previous = loadRootConfig();
+                    const wanted = body.model;
+                    const model = wanted && typeof wanted.provider === 'string' && typeof wanted.model === 'string'
+                        ? { provider: wanted.provider, model: wanted.model, ...(typeof wanted.reasoningEffort === 'string' ? { reasoningEffort: wanted.reasoningEffort } : {}) }
+                        : previous?.model;
+                    saveRootConfig({ root, allowedRoots: [], model });
+                    sendJson(res, 200, { ok: true, root, model });
+                    return;
+                }
+                if (path === '/config/model' && method === 'POST') {
+                    const config = loadRootConfig();
+                    if (!config) {
+                        sendJson(res, 409, { error: 'CONFIG_REQUIRED' });
+                        return;
+                    }
+                    let body;
+                    try {
+                        body = await readBody(req);
+                    }
+                    catch {
+                        sendJson(res, 400, { error: 'BAD_JSON' });
+                        return;
+                    }
+                    const provider = String(body.provider ?? '').trim();
+                    const model = String(body.model ?? '').trim();
+                    if (!provider || !model) {
+                        sendJson(res, 400, { error: 'BAD_MODEL' });
+                        return;
+                    }
+                    saveRootConfig({ ...config, model: { provider, model, ...(body.reasoningEffort ? { reasoningEffort: String(body.reasoningEffort) } : {}) } });
+                    sendJson(res, 200, { ok: true, model: { provider, model } });
                     return;
                 }
                 if (path === '/config/allow' && method === 'POST') {
