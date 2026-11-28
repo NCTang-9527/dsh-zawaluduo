@@ -492,7 +492,7 @@ async function createAgentSession(ctx, home, name, presetId = 'zawaluduo', model
 /** 和 dsh-llm 的 createUserMessage 等价：带 id、role、source、content，并冻结 */
 function makeUserMessage(text) {
     const message = {
-        id: randomUUID(),
+        id: randomBytes(16).toString('hex'),
         role: 'user',
         source: { kind: 'user' },
         content: [{ type: 'text', text }],
