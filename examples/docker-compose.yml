@@ -1,0 +1,47 @@
+# 世界宿主 · 单机部署示例
+# 用法：docker compose up -d
+# 注意：8080 先只绑本机，验证完再交给 frp 或反代对外
+
+services:
+  worldhost:
+    image: ghcr.io/yourorg/worldhost:0.1
+    container_name: worldhost
+    restart: unless-stopped
+    user: "1000:1000"
+    ports:
+      - "127.0.0.1:8080:8080"
+    volumes:
+      - /opt/worldhost/data:/data
+      - /opt/worldhost/config:/config:ro
+      - /srv/world:/world:ro          # 她的世界：只读！写操作一律走数据库
+    environment:
+      - TZ=Asia/Shanghai
+      - WORLDHOST_CONFIG=/config/worldhost.toml
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8080/api/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+  # 可选：自己终结 TLS（不依赖 frp 的 HTTPS 时）
+  caddy:
+    image: caddy:2
+    container_name: worldhost-caddy
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8443:8443"
+    volumes:
+      - /opt/worldhost/config/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+    depends_on:
+      - worldhost
+
+volumes:
+  caddy_data:

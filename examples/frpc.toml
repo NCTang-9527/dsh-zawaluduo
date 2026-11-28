@@ -1,0 +1,25 @@
+# frpc 配置示例（frp >= 0.52，TOML 格式）
+# 服务商示例：ME Frp（https://www.mefrp.com）或 SakuraFrp（https://www.natfrp.com）
+# 具体地址/端口/token 以控制台显示为准
+
+serverAddr = "free-nj-1.mefrp.com"
+serverPort = 7000
+
+auth.method = "token"
+auth.token = "CHANGE_ME"
+
+# 只映射 feature-server，永远不要映射 DSH 的端口
+[[proxies]]
+name = "worldhost-https"
+type = "https"
+localIP = "127.0.0.1"
+localPort = 8080
+customDomains = ["yourname.mefrp.com"]
+
+# 备选：只给 API、不需要建站时用 TCP（不走备案，但注意明文）
+# [[proxies]]
+# name = "worldhost-tcp"
+# type = "tcp"
+# localIP = "127.0.0.1"
+# localPort = 8080
+# remotePort = 12345

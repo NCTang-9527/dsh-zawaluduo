@@ -1,0 +1,17 @@
+# DSH 适配插件片段（示意，尚未实现）
+# 目标：一个薄 Host 插件，只做两件事——注册 home_post 工具、给 Web UI 加侧栏入口。
+# 业务逻辑全部走 feature-server 的 HTTP API，插件里不写。
+
+- insert:
+    - id: dsh-zawaluduo
+      name: '@yourorg/dsh-zawaluduo'
+      config:
+        # feature-server 地址（默认本机）
+        baseUrl: http://127.0.0.1:8080
+        # 与 worldhost.toml 里的 internal_token 一致
+        internalToken: CHANGE_ME
+        # 侧栏入口
+        sidebar:
+          enabled: true
+          title: 她的空间
+          path: /embed

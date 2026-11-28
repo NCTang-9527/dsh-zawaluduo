@@ -1,0 +1,30 @@
+# 世界宿主配置示例
+# 复制到 /opt/worldhost/config/worldhost.toml
+
+[server]
+listen = "0.0.0.0:8080"
+base_url = "https://yourname.mefrp.com"
+# 32 字节随机串：openssl rand -hex 32
+internal_token = "CHANGE_ME_64_HEX_CHARS"
+
+[auth]
+# 首次启动为空时会打印一次性设置链接；填了就是 bcrypt hash
+password_hash = ""
+session_hours = 24
+
+[world]
+root = "/world"                       # 容器内路径，对应宿主 /srv/world
+diary_glob = "worlds/*/diary/*.md"
+room_photos = "room"
+scan_interval_seconds = 300
+
+[limits]
+login_per_minute = 5
+guestbook_per_hour = 3
+max_upload_mb = 20
+
+[ui]
+title = "她的空间"
+footer = ""
+# 是否在首页展示"她今天的状态"（读 life.json）
+show_status = true
