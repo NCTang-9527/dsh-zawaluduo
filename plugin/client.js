@@ -230,16 +230,19 @@ window.__ModuleLoader__.load({
             const [newName, setNewName] = React.useState('');
             const [busy, setBusy] = React.useState(false);
 
-            const load = React.useCallback(async (target) => {
+            const [showHidden, setShowHidden] = React.useState(true);
+
+            const load = async (target, hidden) => {
+                const useHidden = hidden === undefined ? showHidden : hidden;
                 setError('');
                 try {
-                    setData(await api('/browse', target ? { path: target } : {}));
+                    setData(await api('/browse', { ...(target ? { path: target } : {}), hidden: useHidden ? '1' : '0' }));
                 } catch (e) {
                     setError(String(e.message || e));
                 }
-            }, []);
+            };
 
-            React.useEffect(() => { load(''); }, [load]);
+            React.useEffect(() => { load('', true); }, []);
 
             const createFolder = async () => {
                 const name = newName.trim();
@@ -293,14 +296,20 @@ window.__ModuleLoader__.load({
                         }, data ? data.path : '读取中…')),
                     h('div', { style: { display: 'flex', gap: 6, flexWrap: 'wrap', padding: '10px 16px', borderBottom: BORDER } },
                         (data && data.drives || []).map((d) => h('button', { key: d, style: styles.button, onClick: () => load(d) }, d)),
-                        data && data.home ? h('button', { style: styles.button, onClick: () => load(data.home) }, '主目录') : null),
+                        data && data.home ? h('button', { style: styles.button, onClick: () => load(data.home) }, '主目录') : null,
+                        h('label', { style: { display: 'flex', alignItems: 'center', gap: 5, fontSize: 12, color: MUTED, marginLeft: 'auto', cursor: 'pointer' } },
+                            h('input', {
+                                type: 'checkbox', checked: showHidden,
+                                onChange: (e) => { const next = e.target.checked; setShowHidden(next); load(data && data.path, next); },
+                            }),
+                            '显示隐藏')),
                     h('div', { style: { flex: 1, overflowY: 'auto', padding: '8px 10px' } },
                         error ? h('div', { style: { ...styles.error, padding: '8px 6px' } }, error) : null,
                         !error && data && data.entries.length === 0
                             ? h('div', { style: { ...styles.empty, padding: '14px 8px', textAlign: 'center' } }, '这个文件夹是空的')
                             : null,
                         (data && data.entries || []).map((name) => h('div', {
-                            key: name, style: row,
+                            key: name, style: { ...row, opacity: name.startsWith('.') ? 0.62 : 1 },
                             onMouseEnter: (e) => { e.currentTarget.style.background = 'var(--dsw-alias-bg-secondary, rgba(127,127,127,0.08))'; },
                             onMouseLeave: (e) => { e.currentTarget.style.background = 'transparent'; },
                             onClick: () => load(joinPath(data.path, name)),

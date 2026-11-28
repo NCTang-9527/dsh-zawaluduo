@@ -493,6 +493,7 @@ export function apply(ctx) {
                 if (path === '/browse' && method === 'GET') {
                     const config = loadRootConfig();
                     const raw = url.searchParams.get('path') || config?.root || homedir() || homeDir();
+                    const includeHidden = url.searchParams.get('hidden') === '1';
                     let target;
                     try {
                         target = resolve(raw);
@@ -504,7 +505,7 @@ export function apply(ctx) {
                     let entries = [];
                     try {
                         entries = readdirSync(target, { withFileTypes: true })
-                            .filter((e) => e.isDirectory() && !e.name.startsWith('.'))
+                            .filter((e) => e.isDirectory() && (includeHidden || !e.name.startsWith('.')))
                             .map((e) => e.name)
                             .sort((a, b) => (a.toLowerCase() < b.toLowerCase() ? -1 : 1));
                     }
