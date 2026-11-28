@@ -783,6 +783,21 @@ display:flex;flex-direction:column;overflow:hidden;box-shadow:0 24px 64px rgba(0
                 }
             };
 
+            const stop = async () => {
+                try {
+                    await post('/agent-stop', { world, agent });
+                    await refreshAgent();
+                } catch (e) {
+                    setError(String(e.message || e));
+                }
+            };
+
+            React.useEffect(() => {
+                if (!agent) return undefined;
+                const timer = setInterval(() => { refreshAgent(); }, 4000);
+                return () => clearInterval(timer);
+            }, [agent, world]);
+
             if (loading) return h('p', { className: 'zw-meta' }, '读取中…');
 
             if (!config || !config.configured) {
@@ -830,7 +845,12 @@ display:flex;flex-direction:column;overflow:hidden;box-shadow:0 24px 64px rgba(0
                         h('div', { className: 'zw-state' },
                             h('span', { className: 'zw-dot' + ((session && session.valid) ? ' on' : '') }),
                             state)),
-                    agent ? h('button', { className: 'zw-power', onClick: wake, disabled: waking }, waking ? '唤醒中…' : ((session && session.valid) ? '再唤醒' : '唤醒')) : null),
+                    agent
+                        ? ((session && session.running)
+                            ? h('button', { className: 'zw-power ghost', onClick: stop }, '停止')
+                            : h('button', { className: 'zw-power', onClick: wake, disabled: waking },
+                                waking ? '唤醒中…' : ((session && session.valid) ? '再唤醒' : '唤醒')))
+                        : null),
                 h('div', { className: 'zw-bar' },
                     (worldData.agents || []).map((a) => h('button', {
                         key: a.id,

@@ -648,6 +648,8 @@ function savePersonaFields(world, agent, meta, fields) {
 const WAKE_TEXT = '你醒了。看看你自己的家：人设、房间、日记都在。先写一句今天想做的事，然后去做。';
 
 const injectedSections = new Map();
+/** sessionId → 'running' | 'idle'，用于控制台的启停按钮 */
+const sessionStates = new Map();
 
 function readTextSafe(file) {
     try {
@@ -739,6 +741,7 @@ async function sessionStatus(ctx, home, meta) {
             id: meta.sessionId,
             valid,
             attached,
+            running: sessionStates.get(meta.sessionId) === 'running',
             workspace: cwd ?? null,
             expected,
             reason: valid ? undefined : (cwd ? 'workspace-mismatch' : 'no-cwd'),
@@ -750,6 +753,19 @@ async function sessionStatus(ctx, home, meta) {
 }
 
 export function apply(ctx) {
+    // 跟踪会话运行状态，给控制台的启停按钮用
+    try {
+        ctx.on?.('session/event', (session, event) => {
+            const id = session && session.id;
+            if (!id || !event)
+                return;
+            if (event.type === 'turn/start' || event.type === 'step/start')
+                sessionStates.set(id, 'running');
+            else if (event.type === 'turn/end' || event.type === 'error')
+                sessionStates.set(id, 'idle');
+        });
+    }
+    catch { /* 事件不可用就不显示运行中 */ }
     ctx.inject(['webServer'], (injected) => {
         injected.webServer.register({
             kind: 'prefix',
@@ -1042,6 +1058,35 @@ export function apply(ctx) {
                     }
                     catch { /* 会话不在就只存配置 */ }
                     sendJson(res, 200, { ok: true, model: selection, applied });
+                    return;
+                }
+                if (path === '/agent-stop' && method === 'POST') {
+                    if (!validId(world) || !validId(agent)) {
+                        sendJson(res, 400, { error: 'world and agent required' });
+                        return;
+                    }
+                    const home = agentDir(world, agent);
+                    const meta = readJson(join(home, 'agent.json')) ?? { id: agent };
+                    const status = await sessionStatus(ctx, home, meta);
+                    if (!status.valid || !status.id) {
+                        sendJson(res, 409, { error: 'NO_SESSION' });
+                        return;
+                    }
+                    try {
+                        const sessions = ctx.get('sessionController');
+                        const found = await sessions.resolveAgent(status.id);
+                        const target = found && !found.error ? found.agent : undefined;
+                        if (!target || typeof target.cancel !== 'function') {
+                            sendJson(res, 409, { error: 'NO_AGENT' });
+                            return;
+                        }
+                        target.cancel({ kind: 'user' });
+                        sessionStates.set(status.id, 'idle');
+                        sendJson(res, 200, { ok: true, sessionId: status.id });
+                    }
+                    catch (error) {
+                        sendJson(res, 500, { error: String(error && error.message || error) });
+                    }
                     return;
                 }
                 if (path === '/agent-session' && method === 'POST') {
