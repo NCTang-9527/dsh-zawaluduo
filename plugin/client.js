@@ -486,6 +486,25 @@ window.__ModuleLoader__.load({
             const [loading, setLoading] = React.useState(true);
             const [config, setConfig] = React.useState(null);
             const [creatingWorld, setCreatingWorld] = React.useState(false);
+            const [changingRoot, setChangingRoot] = React.useState(false);
+
+            const changeRoot = async (picked) => {
+                try {
+                    await api('/config', {}, {
+                        method: 'POST',
+                        headers: { 'content-type': 'application/json' },
+                        body: JSON.stringify({ root: picked }),
+                    });
+                    setChangingRoot(false);
+                    setAgent('');
+                    setAgentData(null);
+                    setWorldData(null);
+                    await loadWorlds();
+                } catch (e) {
+                    setError(String(e.message || e));
+                    setChangingRoot(false);
+                }
+            };
 
             const loadWorlds = React.useCallback(async () => {
                 try {
@@ -538,7 +557,14 @@ window.__ModuleLoader__.load({
             if (loading) return h('p', { style: styles.empty }, '读取中…');
             if (!config || !config.configured) return h(Setup, { onDone: loadWorlds });
             if (error) return h('p', { style: styles.error }, '读不到世界：' + error);
-            if (!worldData) return h(CreateWorld, { onDone: loadWorlds });
+            if (!worldData) {
+                return h('div', { style: styles.wrap },
+                    h('div', { style: styles.bar },
+                        h('span', { style: { ...styles.meta, fontFamily: 'ui-monospace, Consolas, monospace', fontSize: 11.5 } }, '根目录 ' + (config.root || '')),
+                        h('button', { style: styles.button, onClick: () => setChangingRoot(true) }, '更改根目录')),
+                    h(CreateWorld, { onDone: loadWorlds }),
+                    changingRoot ? h(DirBrowser, { onPick: changeRoot, onClose: () => setChangingRoot(false) }) : null);
+            }
             if (creatingWorld) {
                 return h('div', { style: styles.wrap },
                     h('div', { style: styles.bar },
@@ -568,7 +594,9 @@ window.__ModuleLoader__.load({
                         onClick: () => selectAgent(a.id),
                     }, h('span', { style: styles.dot(a.color) }), a.name)),
                     h('button', { style: styles.button, onClick: () => setCreatingWorld(true) }, '＋ 世界'),
-                    h('button', { style: { ...styles.button, marginLeft: 'auto' }, onClick: loadWorlds }, '刷新')),
+                    h('button', { style: styles.button, onClick: () => setChangingRoot(true) }, '更改根目录'),
+                    h('button', { style: { ...styles.button, marginLeft: 'auto' }, onClick: loadWorlds }, '刷新'),
+                    changingRoot ? h(DirBrowser, { onPick: changeRoot, onClose: () => setChangingRoot(false) }) : null),
                 h('div', { style: styles.bar }, tabs.map(([id, label]) => h('button', {
                     key: id, style: styles.tab(tab === id && !openFile),
                     onClick: () => { setTab(id); setOpenFile(null); },
