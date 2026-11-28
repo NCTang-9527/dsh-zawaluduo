@@ -76,9 +76,11 @@ curl http://127.0.0.1:8080/health
 ```
 plugin/          DSH 插件（可安装 bundle，唯一可发布的包）
 server/          独立窗户（零依赖 Node 服务）
-docs/            设计、穿透、成本、部署四篇
+docs/            设计、穿透、成本、部署四篇 + 开发日志
 examples/        compose / frpc / 配置示例
 ```
+
+开发过程、踩坑和解法都记在 [docs/开发日志.md](docs/开发日志.md)。
 
 ---
 
