@@ -1,8 +1,7 @@
 /**
- * THE WORLD · Client 半边
+ * THE WORLD · Client 半边（v2 结构）
  *
- * 世界控制台：概览 / 人设 / 世界提示词 / 记录 / 相册 / 房间 / 说说。
- * 人设、世界提示词、房间自述可编辑（写入前留 .bak）；说说可发可删；其余只读。
+ * 两级导航：世界（设定/房间/相册/成员）→ 角色（概览/人设/提示词/记录/相册/说说/笔记）。
  */
 window.__ModuleLoader__.load({
     id: 'dsh-zawaluduo',
@@ -16,49 +15,54 @@ window.__ModuleLoader__.load({
         const ACCENT = 'var(--dsw-alias-accent, #3b82f6)';
 
         const styles = {
-            wrap: { display: 'flex', flexDirection: 'column', gap: 14, padding: '4px 0 24px' },
-            header: { display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' },
+            wrap: { display: 'flex', flexDirection: 'column', gap: 12, padding: '4px 0 24px' },
             bar: { display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' },
             tab: (active) => ({
-                padding: '6px 13px', borderRadius: 8, cursor: 'pointer', fontSize: 13,
+                padding: '5px 12px', borderRadius: 8, cursor: 'pointer', fontSize: 12.5,
                 border: active ? `1px solid ${ACCENT}` : BORDER,
                 background: active ? 'var(--dsw-alias-bg-selected, rgba(59,130,246,0.12))' : 'transparent',
                 color: 'inherit', fontWeight: active ? 600 : 400,
             }),
-            meta: { color: MUTED, fontSize: 12.5 },
+            chip: (active, color) => ({
+                display: 'inline-flex', alignItems: 'center', gap: 6, padding: '4px 10px', borderRadius: 999,
+                cursor: 'pointer', fontSize: 12.5, border: active ? `1px solid ${color || ACCENT}` : BORDER,
+                background: active ? 'var(--dsw-alias-bg-selected, rgba(59,130,246,0.12))' : 'transparent',
+                color: 'inherit', fontWeight: active ? 600 : 400,
+            }),
+            dot: (color) => ({ width: 8, height: 8, borderRadius: 999, background: color, display: 'inline-block' }),
+            meta: { color: MUTED, fontSize: 12 },
             card: { border: BORDER, borderRadius: 10, background: CARD, padding: '12px 14px' },
-            cards: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 12 },
-            kv: { display: 'flex', justifyContent: 'space-between', gap: 10, fontSize: 13, padding: '3px 0' },
-            post: { border: BORDER, borderRadius: 10, padding: '12px 14px', marginBottom: 10 },
-            row: { display: 'flex', justifyContent: 'space-between', gap: 12, alignItems: 'baseline' },
-            grid: { display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(104px, 1fr))', gap: 8 },
-            thumb: { width: '100%', aspectRatio: '1 / 1', objectFit: 'cover', borderRadius: 8, border: BORDER, display: 'block' },
+            cards: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))', gap: 10 },
+            kv: { display: 'flex', justifyContent: 'space-between', gap: 10, fontSize: 12.5, padding: '3px 0' },
             pre: { whiteSpace: 'pre-wrap', wordBreak: 'break-word', lineHeight: 1.7, fontSize: 13, margin: 0, fontFamily: 'inherit' },
-            empty: { color: MUTED, fontSize: 13, padding: '12px 0' },
-            button: { border: BORDER, background: 'transparent', color: 'inherit', borderRadius: 8, padding: '5px 12px', cursor: 'pointer', fontSize: 12.5 },
-            primary: { border: `1px solid ${ACCENT}`, background: ACCENT, color: '#fff', borderRadius: 8, padding: '5px 14px', cursor: 'pointer', fontSize: 12.5, fontWeight: 600 },
-            danger: { border: BORDER, background: 'transparent', color: MUTED, borderRadius: 8, padding: '2px 8px', cursor: 'pointer', fontSize: 12 },
+            empty: { color: MUTED, fontSize: 12.5, padding: '10px 0' },
+            button: { border: BORDER, background: 'transparent', color: 'inherit', borderRadius: 8, padding: '5px 12px', cursor: 'pointer', fontSize: 12 },
+            primary: { border: `1px solid ${ACCENT}`, background: ACCENT, color: '#fff', borderRadius: 8, padding: '5px 14px', cursor: 'pointer', fontSize: 12, fontWeight: 600 },
+            danger: { border: BORDER, background: 'transparent', color: MUTED, borderRadius: 8, padding: '2px 8px', cursor: 'pointer', fontSize: 11.5 },
             textarea: {
-                width: '100%', minHeight: 64, resize: 'vertical', fontSize: 13, lineHeight: 1.65,
+                width: '100%', minHeight: 70, resize: 'vertical', fontSize: 13, lineHeight: 1.65,
                 border: BORDER, borderRadius: 8, background: 'transparent', color: 'inherit',
                 padding: '8px 10px', fontFamily: 'inherit', boxSizing: 'border-box',
             },
-            input: { fontSize: 13, border: BORDER, borderRadius: 8, background: 'transparent', color: 'inherit', padding: '4px 8px', fontFamily: 'inherit' },
-            error: { color: '#dc2626', fontSize: 12.5 },
-            ok: { color: '#16a34a', fontSize: 12.5 },
-            badge: (on) => ({
-                display: 'inline-block', padding: '1px 8px', borderRadius: 999, fontSize: 11.5,
-                border: BORDER, color: on ? '#16a34a' : MUTED,
-            }),
+            input: { fontSize: 12.5, border: BORDER, borderRadius: 8, background: 'transparent', color: 'inherit', padding: '4px 8px', fontFamily: 'inherit' },
+            error: { color: '#dc2626', fontSize: 12 },
+            grid: { display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(100px, 1fr))', gap: 8 },
+            thumb: { width: '100%', aspectRatio: '1 / 1', objectFit: 'cover', borderRadius: 8, border: BORDER, display: 'block' },
+            row: { display: 'flex', justifyContent: 'space-between', gap: 12, alignItems: 'baseline' },
+            item: { border: BORDER, borderRadius: 10, padding: '10px 12px', marginBottom: 8 },
         };
 
-        function api(path, options) {
-            const opts = options || {};
-            const world = opts.world;
-            const query = path.includes('?') ? '&' : '?';
-            const url = world ? `/dsh-zawaluduo${path}${query}world=${encodeURIComponent(world)}` : `/dsh-zawaluduo${path}`;
-            const { world: _ignored, ...rest } = opts;
-            return fetch(url, { headers: { accept: 'application/json' }, ...rest }).then((res) => {
+        function qs(params) {
+            return Object.entries(params)
+                .filter(([, v]) => v !== undefined && v !== '')
+                .map(([k, v]) => `${k}=${encodeURIComponent(v)}`)
+                .join('&');
+        }
+
+        function api(path, params, options) {
+            const query = qs(params || {});
+            const url = `/dsh-zawaluduo${path}${query ? '?' + query : ''}`;
+            return fetch(url, { headers: { accept: 'application/json' }, ...(options || {}) }).then((res) => {
                 if (!res.ok) throw new Error('HTTP ' + res.status);
                 return res.json();
             });
@@ -72,72 +76,36 @@ window.__ModuleLoader__.load({
             return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
         }
 
-        function Kv({ k, v, badge }) {
-            return h('div', { style: styles.kv },
-                h('span', { style: styles.meta }, k),
-                h('span', null, badge ? h('span', { style: styles.badge(v === true) }, v ? '开' : '关') : String(v ?? '—')));
+        function Kv({ k, v }) {
+            return h('div', { style: styles.kv }, h('span', { style: styles.meta }, k), h('span', null, String(v ?? '—')));
         }
 
-        function Overview({ data }) {
-            const meta = data.meta || {};
-            const stats = data.stats || {};
-            const files = data.files || [];
-            const diaryBytes = stats.diaryBytes || 0;
-            return h('div', { style: { display: 'flex', flexDirection: 'column', gap: 12 } },
-                h('div', { style: styles.cards },
-                    h('div', { style: styles.card },
-                        h('div', { style: { ...styles.meta, marginBottom: 8 } }, '世界'),
-                        h(Kv, { k: '名字', v: meta.name ?? data.worldId }),
-                        h(Kv, { k: 'id', v: data.worldId }),
-                        h(Kv, { k: '创建于', v: meta.createdAt ? fmt(meta.createdAt) : '—' })),
-                    h('div', { style: styles.card },
-                        h('div', { style: { ...styles.meta, marginBottom: 8 } }, '内容'),
-                        h(Kv, { k: '说说', v: data.posts.length }),
-                        h(Kv, { k: '日记', v: `${data.diary.length} 篇 · ${(diaryBytes / 1024).toFixed(1)} KB` }),
-                        h(Kv, { k: '图片', v: data.photos.length }),
-                        h(Kv, { k: '房间文件', v: data.roomDocs.length })),
-                    h('div', { style: styles.card },
-                        h('div', { style: { ...styles.meta, marginBottom: 8 } }, '可编辑'),
-                        h(Kv, { k: '人设', v: files.some((f) => f.path === 'persona.md') ? '有' : '无' }),
-                        h(Kv, { k: '世界提示词', v: files.some((f) => f.path === 'world-prompt.md') ? '有' : '无' }),
-                        h(Kv, { k: '房间自述', v: files.filter((f) => f.room).length }))),
-                h('div', { style: styles.card },
-                    h('div', { style: { ...styles.meta, marginBottom: 8 } }, `世界文件（${files.length}）`),
-                    files.length
-                        ? files.map((f) => h('div', { key: f.path, style: styles.kv },
-                            h('span', null, f.path),
-                            h('span', { style: styles.meta }, `${f.bytes} 字节`)))
-                        : h('p', { style: styles.empty }, '世界里还没有人设或自述文件。')),
-                h('div', { style: { ...styles.meta, fontFamily: 'monospace', fontSize: 11.5 } }, data.worldDir));
-        }
-
-        function Editor({ file, world, onSaved }) {
-            const [state, setState] = React.useState({ loading: true, text: '', saved: '' });
+        function Editor({ world, scope, agent, file }) {
+            const [state, setState] = React.useState({ loading: true, text: '' });
             const [dirty, setDirty] = React.useState(false);
             const [busy, setBusy] = React.useState(false);
             const [error, setError] = React.useState('');
 
             React.useEffect(() => {
                 let alive = true;
-                setState({ loading: true, text: '', saved: '' });
+                setState({ loading: true, text: '' });
                 setDirty(false);
-                api('/file?path=' + encodeURIComponent(file.path), { world }).then(
+                api('/file', { world, scope, agent, path: file.path }).then(
                     (json) => { if (alive) setState({ loading: false, text: json.text }); },
-                    (e) => { if (alive) { setState({ loading: false, text: '' }); setError(String(e.message || e)); } },
+                    (e) => { if (alive) setState({ loading: false, text: '' }), setError(String(e.message || e)); },
                 );
                 return () => { alive = false; };
-            }, [file.path, world]);
+            }, [world, scope, agent, file.path]);
 
             const save = async () => {
                 setBusy(true); setError('');
                 try {
-                    await api('/file?path=' + encodeURIComponent(file.path), {
-                        world, method: 'PUT',
+                    await api('/file', { world, scope, agent, path: file.path }, {
+                        method: 'PUT',
                         headers: { 'content-type': 'application/json', accept: 'application/json' },
                         body: JSON.stringify({ text: state.text }),
                     });
                     setDirty(false);
-                    onSaved && onSaved();
                 } catch (e) {
                     setError(String(e.message || e));
                 } finally {
@@ -146,52 +114,43 @@ window.__ModuleLoader__.load({
             };
 
             if (state.loading) return h('p', { style: styles.empty }, '读取中…');
-            return h('div', { style: { display: 'flex', flexDirection: 'column', gap: 10 } },
+            if (file.readOnly) {
+                return h('div', null,
+                    h('div', { style: styles.bar }, h('span', { style: styles.meta }, file.path)),
+                    h('div', { style: { ...styles.card, marginTop: 8 } }, h('pre', { style: styles.pre }, state.text)));
+            }
+            return h('div', { style: { display: 'flex', flexDirection: 'column', gap: 8 } },
                 h('div', { style: styles.bar },
                     h('span', { style: styles.meta }, file.path),
                     h('span', { style: styles.meta }, `${state.text.length} 字符`),
-                    h('button', { style: styles.primary, onClick: save, disabled: busy || !dirty, title: '保存前会留一份 .bak' }, busy ? '保存中…' : '保存'),
+                    h('button', { style: styles.primary, onClick: save, disabled: busy || !dirty }, busy ? '保存中…' : '保存'),
                     dirty ? h('span', { style: styles.meta }, '有未保存的修改') : null),
                 h('textarea', {
-                    style: { ...styles.textarea, minHeight: 420, lineHeight: 1.7 },
+                    style: { ...styles.textarea, minHeight: 380 },
                     value: state.text,
-                    onChange: (e) => { setState({ ...state, text: e.target.value }); setDirty(true); },
+                    onChange: (e) => { setState({ loading: false, text: e.target.value }); setDirty(true); },
                     spellCheck: false,
                 }),
                 error ? h('p', { style: styles.error }, error) : null);
         }
 
-        function DiaryPanel({ data, onOpen }) {
-            if (!data.diary.length) return h('p', { style: styles.empty }, '还没有日记。');
-            return h('div', null, data.diary.map((day) => h('div', { key: day.date, style: { ...styles.post, cursor: 'pointer' }, onClick: () => onOpen(day.date) },
+        function FileList({ files, onOpen, emptyText }) {
+            if (!files.length) return h('p', { style: styles.empty }, emptyText);
+            return h('div', null, files.map((f) => h('div', { key: f.path, style: { ...styles.item, cursor: 'pointer' }, onClick: () => onOpen(f) },
                 h('div', { style: styles.row },
-                    h('strong', { style: { fontSize: 14 } }, day.date),
-                    h('span', { style: styles.meta }, `${day.bytes || 0} 字节`)),
-                h('div', { style: { ...styles.meta, marginTop: 6 } }, day.title),
-                day.excerpt ? h('p', { style: { ...styles.pre, marginTop: 8, color: MUTED } }, day.excerpt + '…') : null)));
+                    h('span', null, f.path),
+                    h('span', { style: styles.meta }, `${f.bytes} 字节`)))));
         }
 
-        function AlbumPanel({ data }) {
-            if (!data.photos.length) return h('p', { style: styles.empty }, '房间里还没有图片。');
-            return h('div', null,
-                h('p', { style: { ...styles.meta, marginBottom: 10 } }, `共 ${data.photos.length} 张`),
-                h('div', { style: styles.grid }, data.photos.map((photo) => h('a', {
-                    key: photo.rel, href: `/dsh-zawaluduo/photo/${encodeURIComponent(photo.rel)}`, target: '_blank', rel: 'noreferrer', title: photo.name,
-                }, h('img', { src: `/dsh-zawaluduo/photo/${encodeURIComponent(photo.rel)}`, alt: photo.name, style: styles.thumb, loading: 'lazy' })))));
+        function Album({ photos, world, scope, agent }) {
+            if (!photos.length) return h('p', { style: styles.empty }, '还没有图片。');
+            const href = (p) => `/dsh-zawaluduo/photo?${qs({ world, scope, agent, path: p.rel })}`;
+            return h('div', { style: styles.grid }, photos.map((p) => h('a', {
+                key: p.rel, href: href(p), target: '_blank', rel: 'noreferrer', title: p.name,
+            }, h('img', { src: href(p), alt: p.name, style: styles.thumb, loading: 'lazy' }))));
         }
 
-        function RoomPanel({ data, onEdit }) {
-            const docs = data.files.filter((f) => f.room);
-            if (!docs.length) return h('p', { style: styles.empty }, '房间里还没有 md 文件。');
-            return h('div', null, docs.map((doc) => h('div', { key: doc.path, style: styles.post },
-                h('div', { style: styles.row },
-                    h('strong', { style: { fontSize: 14 } }, doc.name),
-                    h('span', { style: styles.meta }, `${doc.bytes || 0} 字节`)),
-                h('div', { style: { ...styles.bar, marginTop: 8 } },
-                    h('button', { style: styles.button, onClick: () => onEdit(doc) }, '打开')))));
-        }
-
-        function Timeline({ data, world, reload }) {
+        function Timeline({ world, agent, posts, onChanged }) {
             const [draft, setDraft] = React.useState('');
             const [busy, setBusy] = React.useState(false);
             const [error, setError] = React.useState('');
@@ -201,9 +160,13 @@ window.__ModuleLoader__.load({
                 if (!text || busy) return;
                 setBusy(true); setError('');
                 try {
-                    const json = await api('/posts', { world, method: 'POST', headers: { 'content-type': 'application/json', accept: 'application/json' }, body: JSON.stringify({ text }) });
+                    const json = await api('/posts', { world, agent }, {
+                        method: 'POST',
+                        headers: { 'content-type': 'application/json', accept: 'application/json' },
+                        body: JSON.stringify({ text }),
+                    });
                     setDraft('');
-                    reload(json.posts);
+                    onChanged(json.posts);
                 } catch (e) {
                     setError(String(e.message || e));
                 } finally {
@@ -214,18 +177,18 @@ window.__ModuleLoader__.load({
             const remove = async (index) => {
                 if (!window.confirm('删掉这条说说？')) return;
                 try {
-                    const json = await api('/posts/' + index, { world, method: 'DELETE' });
-                    reload(json.posts);
+                    const json = await api('/posts/' + index, { world, agent }, { method: 'DELETE' });
+                    onChanged(json.posts);
                 } catch (e) {
                     setError(String(e.message || e));
                 }
             };
 
             return h('div', null,
-                h('div', { style: { ...styles.card, marginBottom: 14 } },
+                h('div', { style: { ...styles.card, marginBottom: 12 } },
                     h('textarea', {
                         style: styles.textarea,
-                        placeholder: '写一条说说——她会自己写；这里也可以替她记一句。',
+                        placeholder: '替她写一条说说。',
                         value: draft,
                         onChange: (e) => setDraft(e.target.value),
                         maxLength: 4000,
@@ -234,30 +197,41 @@ window.__ModuleLoader__.load({
                         h('span', { style: styles.meta }, `${draft.length} / 4000`),
                         h('button', { style: styles.primary, onClick: submit, disabled: busy || !draft.trim() }, busy ? '发布中…' : '发布'))),
                 error ? h('p', { style: styles.error }, error) : null,
-                data.posts.length === 0
-                    ? h('p', { style: styles.empty }, '还没有说说。写一条，或者等她写进 space/posts.jsonl。')
-                    : data.posts.map((post) => h('div', { key: post.index, style: styles.post },
-                        h('p', { style: { ...styles.pre, marginBottom: 8 } }, post.text),
-                        h('div', { style: { ...styles.row, ...styles.meta } },
+                posts.length === 0
+                    ? h('p', { style: styles.empty }, '还没有说说。')
+                    : posts.map((post) => h('div', { key: post.index, style: styles.item },
+                        h('p', { style: { ...styles.pre, marginBottom: 6 } }, post.text),
+                        h('div', { style: styles.row },
                             h('span', { style: styles.meta }, fmt(post.at) + (post.source ? ` · ${post.source}` : '')),
                             h('button', { style: styles.danger, onClick: () => remove(post.index) }, '删除')))));
         }
 
         function Page() {
+            const [worlds, setWorlds] = React.useState([]);
             const [world, setWorld] = React.useState('');
+            const [worldData, setWorldData] = React.useState(null);
+            const [agent, setAgent] = React.useState('');
+            const [agentNames, setAgentNames] = React.useState([]);
+            const [agentData, setAgentData] = React.useState(null);
             const [tab, setTab] = React.useState('overview');
-            const [data, setData] = React.useState(null);
+            const [openFile, setOpenFile] = React.useState(null);
             const [error, setError] = React.useState('');
             const [loading, setLoading] = React.useState(true);
-            const [openDate, setOpenDate] = React.useState('');
-            const [editing, setEditing] = React.useState(null);
 
-            const load = React.useCallback(async (worldId) => {
-                setLoading(true); setError('');
+            const loadWorlds = React.useCallback(async () => {
                 try {
-                    const json = await api('/overview', worldId ? { world: worldId } : {});
-                    setData(json);
-                    setWorld(json.worldId);
+                    const json = await api('/worlds');
+                    setWorlds(json.worlds || []);
+                    const first = (json.worlds || [])[0];
+                    if (first) {
+                        setWorld(first.id);
+                        const w = await api('/world', { world: first.id });
+                        setWorldData(w);
+                        setAgentNames(w.agents || []);
+                    } else {
+                        setWorld('');
+                        setWorldData(null);
+                    }
                 } catch (e) {
                     setError(String(e.message || e));
                 } finally {
@@ -265,78 +239,118 @@ window.__ModuleLoader__.load({
                 }
             }, []);
 
-            React.useEffect(() => { load(''); }, [load]);
+            React.useEffect(() => { loadWorlds(); }, [loadWorlds]);
+
+            const selectWorld = async (id) => {
+                setWorld(id); setAgent(''); setAgentData(null); setTab('overview'); setOpenFile(null);
+                try {
+                    setWorldData(await api('/world', { world: id }));
+                    setAgentNames((await api('/world', { world: id })).agents || []);
+                } catch (e) {
+                    setError(String(e.message || e));
+                }
+            };
+
+            const selectAgent = async (id) => {
+                setAgent(id); setTab('overview'); setOpenFile(null);
+                try {
+                    setAgentData(await api('/agent', { world, agent: id }));
+                } catch (e) {
+                    setError(String(e.message || e));
+                }
+            };
 
             if (loading) return h('p', { style: styles.empty }, '读取中…');
-            if (error) return h('p', { style: styles.error }, '读不到她的世界：' + error);
-            if (!data) return h('p', { style: styles.empty }, '没有数据。');
+            if (error) return h('p', { style: styles.error }, '读不到世界：' + error);
+            if (!worldData) return h('p', { style: styles.empty }, '还没有世界。用 scripts/init-world.mjs 建一个。');
 
-            const tabs = [
-                ['overview', '概览'],
-                ['persona', '人设'],
-                ['prompt', '世界提示词'],
-                ['diary', '记录'],
-                ['album', '相册'],
-                ['room', '房间'],
-                ['timeline', '说说'],
-            ];
+            const worldTabs = [['overview', '概览'], ['lore', '设定'], ['room', '房间'], ['album', '相册'], ['members', '成员']];
+            const agentTabs = [['overview', '概览'], ['persona', '人设'], ['prompt', '提示词'], ['diary', '记录'], ['album', '相册'], ['posts', '说说'], ['files', '笔记']];
+            const tabs = agent ? agentTabs : worldTabs;
+            const agentMeta = agentNames.find((a) => a.id === agent);
+            const accent = (agentMeta && agentMeta.color) || ACCENT;
 
-            const go = (id) => { setTab(id); setOpenDate(''); setEditing(null); };
-            const persona = { name: 'persona.md', path: 'persona.md', bytes: 0 };
-            const prompt = { name: 'world-prompt.md', path: 'world-prompt.md', bytes: 0 };
+            const worldFile = (group) => (worldData.lore || []).concat(worldData.roomDocs || []).filter((f) => f.group === group);
+            const agentFiles = (agentData && agentData.files) || [];
 
             return h('div', { style: styles.wrap },
-                h('div', { style: styles.header },
-                    data.worlds.length > 1
-                        ? h('label', { style: { ...styles.meta, display: 'flex', gap: 6, alignItems: 'center' } },
-                            '世界',
-                            h('select', {
-                                style: styles.input, value: world,
-                                onChange: (e) => { setWorld(e.target.value); setOpenDate(''); setEditing(null); load(e.target.value); },
-                            }, data.worlds.map((id) => h('option', { key: id, value: id }, id))))
-                        : h('span', { style: styles.meta }, `世界 ${world}`),
-                    h('span', { style: styles.meta }, `${(data.meta && data.meta.name) || world} · 说说 ${data.posts.length} · 日记 ${data.diary.length} · 图片 ${data.photos.length}`),
-                    h('button', { style: { ...styles.button, marginLeft: 'auto' }, onClick: () => load(world) }, '刷新')),
-                h('div', { style: styles.bar }, tabs.map(([id, label]) => h('button', { key: id, style: styles.tab(tab === id && !editing && !openDate), onClick: () => go(id) }, label))),
-                editing
-                    ? h('div', null,
-                        h('div', { style: styles.bar },
-                            h('button', { style: styles.button, onClick: () => setEditing(null) }, '← 返回'),
-                            h('span', { style: styles.meta }, editing.name)),
-                        h('div', { style: { marginTop: 12 } },
-                            h(Editor, { file: editing, world, onSaved: () => {} })))
-                    : tab === 'overview'
-                        ? h(Overview, { data })
-                        : tab === 'persona'
-                            ? h(Editor, { file: persona, world, onSaved: () => {} })
-                            : tab === 'prompt'
-                                ? h(Editor, { file: prompt, world, onSaved: () => {} })
-                                : tab === 'diary'
-                                    ? (openDate
-                                        ? h('div', null,
-                                            h('div', { style: styles.bar }, h('button', { style: styles.button, onClick: () => setOpenDate('') }, '← 返回'), h('span', { style: styles.meta }, openDate)),
-                                            h(DiaryDetail, { date: openDate, world }))
-                                        : h(DiaryPanel, { data, onOpen: setOpenDate }))
+                h('div', { style: styles.bar },
+                    worlds.length > 1
+                        ? h('select', { style: styles.input, value: world, onChange: (e) => selectWorld(e.target.value) },
+                            worlds.map((w) => h('option', { key: w.id, value: w.id }, w.name || w.id)))
+                        : h('span', { style: { ...styles.meta, fontWeight: 600 } }, worldData.name || world),
+                    h('span', { style: styles.meta }, '|'),
+                    h('span', { style: { ...styles.chip(!agent, ACCENT) }, onClick: () => { setAgent(''); setAgentData(null); setTab('overview'); setOpenFile(null); } }, '世界'),
+                    agentNames.map((a) => h('span', {
+                        key: a.id, style: styles.chip(agent === a.id, a.color),
+                        onClick: () => selectAgent(a.id),
+                    }, h('span', { style: styles.dot(a.color) }), a.name)),
+                    h('button', { style: { ...styles.button, marginLeft: 'auto' }, onClick: loadWorlds }, '刷新')),
+                h('div', { style: styles.bar }, tabs.map(([id, label]) => h('button', {
+                    key: id, style: styles.tab(tab === id && !openFile),
+                    onClick: () => { setTab(id); setOpenFile(null); },
+                }, label)),
+                    agent ? h('span', { style: { ...styles.meta, marginLeft: 'auto' } }, `${agentMeta ? agentMeta.name : agent} · ${agentData ? (agentData.posts.length + ' 说说 · ' + agentData.diary.length + ' 日记') : ''}`) : null),
+                openFile
+                    ? h(Editor, { world, scope: openFile.scope, agent: openFile.agent, file: openFile })
+                    : agent
+                        ? (tab === 'overview' && agentData
+                            ? h('div', { style: styles.cards },
+                                h('div', { style: styles.card },
+                                    h('div', { style: { ...styles.meta, marginBottom: 6 } }, '角色'),
+                                    h(Kv, { k: '名字', v: agentData.meta.name || agent }),
+                                    h(Kv, { k: 'id', v: agent }),
+                                    h(Kv, { k: '颜色', v: agentData.meta.color }),
+                                    h(Kv, { k: '创建于', v: fmt(agentData.meta.createdAt) })),
+                                h('div', { style: styles.card },
+                                    h('div', { style: { ...styles.meta, marginBottom: 6 } }, '内容'),
+                                    h(Kv, { k: '说说', v: agentData.posts.length }),
+                                    h(Kv, { k: '日记', v: agentData.diary.length }),
+                                    h(Kv, { k: '相册', v: agentData.photos }),
+                                    h(Kv, { k: '笔记 & 投稿', v: agentData.files.filter((f) => f.group !== 'identity').length })))
+                            : tab === 'persona'
+                                ? h(Editor, { world, scope: 'agent', agent, file: { path: 'persona.md', name: 'persona.md' } })
+                                : tab === 'prompt'
+                                    ? h(Editor, { world, scope: 'agent', agent, file: { path: 'prompt.md', name: 'prompt.md' } })
+                                    : tab === 'diary'
+                                        ? (agentData && agentData.diary.length
+                                            ? h('div', null, agentData.diary.map((d) => h('div', {
+                                                key: d.date, style: { ...styles.item, cursor: 'pointer' },
+                                                onClick: async () => {
+                                                    try {
+                                                        const json = await api('/diary', { world, agent, date: d.date });
+                                                        setOpenFile({ path: `diary/${d.date}.md`, name: `${d.date}.md`, scope: 'agent', agent, readOnly: true, text: json.text });
+                                                    } catch (e) { setError(String(e.message || e)); }
+                                                },
+                                            }, h('div', { style: styles.row },
+                                                h('span', null, d.date),
+                                                h('span', { style: styles.meta }, `${d.bytes} 字节`)))))
+                                            : h('p', { style: styles.empty }, '还没有日记。'))
+                                        : tab === 'album'
+                                            ? (agentData && agentData.photos ? h('p', { style: styles.empty }, `相册有 ${agentData.photos} 张（v0.6 展示）`) : h('p', { style: styles.empty }, '还没有图片。'))
+                                            : tab === 'posts'
+                                                ? h(Timeline, { world, agent, posts: (agentData && agentData.posts) || [], onChanged: (posts) => setAgentData({ ...agentData, posts }) })
+                                                : h(FileList, { files: agentFiles.filter((f) => f.group !== 'identity'), onOpen: (f) => setOpenFile({ ...f, scope: 'agent', agent }), emptyText: '没有笔记或投稿。' }))
+                        : (tab === 'overview'
+                            ? h('div', { style: styles.cards },
+                                h('div', { style: styles.card },
+                                    h('div', { style: { ...styles.meta, marginBottom: 6 } }, '世界'),
+                                    h(Kv, { k: '名字', v: worldData.name }),
+                                    h(Kv, { k: 'id', v: worldData.id }),
+                                    h(Kv, { k: '创建于', v: fmt(worldData.createdAt) })),
+                                h('div', { style: styles.card },
+                                    h('div', { style: { ...styles.meta, marginBottom: 6 } }, '内容'),
+                                    h(Kv, { k: '角色', v: (worldData.agents || []).length }),
+                                    h(Kv, { k: '设定文件', v: (worldData.lore || []).length }),
+                                    h(Kv, { k: '房间自述', v: (worldData.roomDocs || []).length }),
+                                    h(Kv, { k: '公共图片', v: worldData.photos })))
+                            : tab === 'lore'
+                                ? h(FileList, { files: worldFile('lore'), onOpen: (f) => setOpenFile({ ...f, scope: 'world' }), emptyText: '还没有设定文件。' })
+                                : tab === 'room'
+                                    ? h(FileList, { files: worldFile('room'), onOpen: (f) => setOpenFile({ ...f, scope: 'world' }), emptyText: '房间里还没有 md。' })
                                     : tab === 'album'
-                                        ? h(AlbumPanel, { data })
-                                        : tab === 'room'
-                                            ? h(RoomPanel, { data, onEdit: setEditing })
-                                            : h(Timeline, { data, world, reload: (posts) => setData({ ...data, posts }) }));
-        }
-
-        function DiaryDetail({ date, world }) {
-            const [state, setState] = React.useState({ loading: true });
-            React.useEffect(() => {
-                let alive = true;
-                api('/diary/' + encodeURIComponent(date), { world }).then(
-                    (json) => { if (alive) setState({ loading: false, text: json.markdown }); },
-                    (e) => { if (alive) setState({ loading: false, error: String(e.message || e) }); },
-                );
-                return () => { alive = false; };
-            }, [date, world]);
-            if (state.loading) return h('p', { style: styles.empty }, '读取中…');
-            if (state.error) return h('p', { style: styles.error }, '读取失败：' + state.error);
-            return h('div', { style: { ...styles.card, marginTop: 12 } }, h('pre', { style: styles.pre }, state.text));
+                                        ? h(Album, { photos: [], world, scope: 'world' })
+                                        : h(FileList, { files: (worldData.agents || []).map((a) => ({ path: `homes/${a.id}`, name: a.name, bytes: '' })), onOpen: (f) => selectAgent(f.path.replace('homes/', '')), emptyText: '没有角色。' })));
         }
 
         const exports = { inject: ['slots'] };

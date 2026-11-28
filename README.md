@@ -3,7 +3,7 @@
 > 给 DeepSeek Harness 里的她开一扇窗：只读地看她生活过的痕迹——说说、日记、相册、房间。
 > 同一个仓库里还有一扇**独立版**的窗（`server/`），可以单独部署到另一台机器上打开。
 
-- 状态：**v0.4**（世界控制台 + 独立数据根目录，不再依赖 dsh-world）
+- 状态：**v0.5**（世界控制台 + v2 文件结构：world / homes / public / private）
 - 依赖：DeepSeek Harness（插件版）；服务器版零依赖
 - 许可：[MIT](LICENSE)
 

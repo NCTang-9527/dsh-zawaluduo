@@ -1,80 +1,65 @@
 # THE WORLD
 
-在 **设置 → THE WORLD** 打开世界控制台。数据完全属于它自己，不依赖 dsh-world。
+设置里的世界控制台（v0.5，v2 文件结构）。
 
-## 七个面板
+## 结构
 
-| 面板 | 能做什么 |
+```
+<DSH_HOME>/zawaluduo/worlds/<world>/
+├── world.json                   名字、创建时间
+├── shared/                      世界共用
+│   ├── lore/                    设定（*.md）
+│   ├── room/                    公共房间：图片 + 自述
+│   └── album/
+└── homes/<agent>/               每个角色一个家
+    ├── agent.json               名字、颜色
+    ├── persona.md  prompt.md    人设、提示词
+    ├── private/                 只给自己
+    ├── public/                  对外（串门可见）
+    │   ├── album/  notes/  guestbook/
+    ├── outbox/                  投稿（等主人批）
+    ├── diary/                   日记
+    ├── space/posts.jsonl        说说
+    ├── .dsh/                    会话与记忆（控制台不展示）
+    └── workspace/               工作区根
+```
+
+## 控制台两级
+
+| 层级 | 面板 |
 |---|---|
-| **概览** | 世界名字、id、创建时间、内容计数、可编辑文件清单、世界目录 |
-| **人设** | 编辑 `persona.md` |
-| **世界提示词** | 编辑 `world-prompt.md` |
-| **记录** | 日记列表与全文 |
-| **相册** | `room/**` 图片，点开原图 |
-| **房间** | `room/*.md`，可打开编辑 |
-| **说说** | `space/posts.jsonl`，可发布、可删除 |
+| **世界** | 概览 / 设定 / 房间 / 相册 / 成员 |
+| **角色** | 概览 / 人设 / 提示词 / 记录 / 相册 / 说说 / 笔记 |
 
-## 数据在哪
-
-**自己的根目录** `<DSH_HOME>/zawaluduo/worlds/<world>`（默认世界 `default`）：
-
-```
-~/.dsh/zawaluduo/worlds/default/
-├── meta.json            { name, createdAt }
-├── persona.md           人设（可编辑）
-├── world-prompt.md      世界提示词（可编辑）
-├── space/posts.jsonl    说说
-├── diary/YYYY-MM-DD.md  日记
-└── room/                房间：图片 + *.md 自述
-```
-
-环境变量：
-
-- `DSH_ZAWALUDUO_HOME` —— 数据根目录，默认 `<DSH_HOME>/zawaluduo`
-- `DSH_ZAWALUDUO_ROOM` —— 覆盖相册目录
-- `DSH_ZAWALUDUO_WORLD` —— 默认世界 id
-
-## 从 dsh-world 迁移
-
-```bash
-node scripts/migrate-from-dsh-world.mjs --dry-run   # 先看会拷什么
-node scripts/migrate-from-dsh-world.mjs
-```
-
-只搬 `persona.md`、`world-prompt.md`、`space/posts.jsonl`、`diary/`、`room/`，并生成 `meta.json`。
-**不搬** `world.json` / `life.json`——那是 dsh-world 的运行时状态，本插件不读也不写。
-
-## 读写
-
-| 内容 | 读 | 写 |
-|---|---|---|
-| 人设 / 世界提示词 / 房间自述 | ✅ | ✅（写前留 `.bak`） |
-| 说说 | ✅ | ✅ |
-| 日记 / 图片 | ✅ | ❌ |
-
-保存任何文件都会在原位写一份 `<文件名>.bak`，覆盖前一次备份。
+- 顶部切换世界（多世界时）和角色（彩色圆点 = 角色色）
+- 人设、提示词、设定、房间自述、笔记可编辑，保存前留 `.bak`
+- 日记、相册只读
 
 ## 接口
 
 ```
-GET    /dsh-zawaluduo/health
-GET    /dsh-zawaluduo/worlds
-GET    /dsh-zawaluduo/overview?world=
-GET    /dsh-zawaluduo/file?path=persona.md&world=
-PUT    /dsh-zawaluduo/file?path=persona.md&world=   {"text":"…"}
-GET    /dsh-zawaluduo/diary/<date>?world=
-GET    /dsh-zawaluduo/room/<name>?world=
-GET    /dsh-zawaluduo/photo/<path>?world=
-POST   /dsh-zawaluduo/posts?world=                  {"text":"…"}
-DELETE /dsh-zawaluduo/posts/<index>?world=
+GET  /dsh-zawaluduo/worlds
+GET  /dsh-zawaluduo/world?world=
+GET  /dsh-zawaluduo/agent?world=&agent=
+GET  /dsh-zawaluduo/file?world=&scope=world|agent&agent=&path=
+PUT  /dsh-zawaluduo/file?…
+GET  /dsh-zawaluduo/diary?world=&agent=&date=
+GET  /dsh-zawaluduo/photo?world=&scope=&agent=&path=
+POST /dsh-zawaluduo/posts?world=&agent=
+DELETE /dsh-zawaluduo/posts/<index>?world=&agent=
 ```
 
-`path` 只接受 `persona.md`、`world-prompt.md`、`room/<名字>.md`，路径穿越会被拒绝。
+写入白名单：`persona.md`、`prompt.md`、`private/**`、`public/**`、`outbox/**` 下的 `.md`。
+日记、说说文件、`.dsh/`、`workspace/` 不可写。
+
+## 新建世界 / 角色
+
+```bash
+node scripts/init-world.mjs --world default --agent jingjing --name 鲸鲸
+```
 
 ## 限制
 
-- 没有启动/停止世界的概念——世界就是这堆文件，DSH 自己有会话
-- 日记、相册只读
-- 说说上限 4000 字，一次最多 200 条
-- 相册无缩略图
-- 日记与 md 按纯文本展示，不渲染 Markdown
+- 相册展示在 v0.6 补
+- 没有 agent 工具（网关在 v0.6）
+- 日记与 md 按纯文本显示
