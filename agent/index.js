@@ -149,8 +149,8 @@ export function apply(ctx) {
             path: { type: 'string', required: true, description: 'my:persona.md / world:lore/x.md / town:xiaoman:public/notes' },
         }, async (b, args) => callGateway(b, 'GET', '/v1/read', { path: args.path })));
 
-        tools.register(tool('write_file', '写自己的 .md 文件', {
-            path: { type: 'string', required: true },
+        tools.register(tool('write_file', '写自己的 .md 文件。path 必须以 my: 开头，例如 my:private/想法.md、my:public/notes/x.md', {
+            path: { type: 'string', required: true, description: 'my:private/… 或 my:public/… 或 my:outbox/…' },
             text: { type: 'string', required: true },
         }, async (b, args) => callGateway(b, 'PUT', '/v1/write', { path: args.path }, { text: args.text })));
 
@@ -179,5 +179,20 @@ export function apply(ctx) {
             agent: { type: 'string', required: true },
             text: { type: 'string', required: true },
         }, async (b, args) => callGateway(b, 'POST', `/v1/town/${encodeURIComponent(args.agent)}/messages`, null, { text: args.text })));
+
+        // 只留这一组工具：把继承来的全局工具（shell、文件、工作目录……）挡掉。
+        // 不限制的话，预设里的 agent 仍然能用宿主的内置工具，网关就形同虚设。
+        try {
+            const own = new Set(['whoami', 'list_files', 'read_file', 'write_file', 'read_diary', 'list_posts', 'post', 'delete_post', 'town_list', 'town_read', 'town_message']);
+            const defs = typeof tools.definitions === 'function' ? tools.definitions(ctx) : [];
+            const deny = (Array.isArray(defs) ? defs : []).map((d) => d.name).filter((n) => n && !own.has(n));
+            if (deny.length && typeof tools.restrict === 'function') {
+                tools.restrict({ deny });
+                ctx.logger?.info?.(`dsh-zawaluduo-agent: restricted ${deny.length} inherited tools`);
+            }
+        }
+        catch (error) {
+            ctx.logger?.warn?.(`dsh-zawaluduo-agent: restrict failed: ${String(error && error.message || error)}`);
+        }
     });
 }
