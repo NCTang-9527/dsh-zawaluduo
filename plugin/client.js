@@ -495,6 +495,84 @@ display:flex;flex-direction:column;overflow:hidden;box-shadow:0 24px 64px rgba(0
                             : h(Editor, { world, scope, agent, file: { path, name: path } }))));
         }
 
+        function PersonaForm({ world, agent }) {
+            const [state, setState] = React.useState({ loading: true, fields: {}, layers: [] });
+            const [busy, setBusy] = React.useState(false);
+            const [error, setError] = React.useState('');
+            const [savedAt, setSavedAt] = React.useState('');
+            const [preview, setPreview] = React.useState(false);
+            const [rendered, setRendered] = React.useState('');
+
+            React.useEffect(() => {
+                let alive = true;
+                api('/persona', { world, agent }).then(
+                    (json) => { if (alive) setState({ loading: false, fields: json.fields || {}, layers: json.layers || [] }); },
+                    (e) => { if (alive) { setState({ loading: false, fields: {}, layers: [] }); setError(String(e.message || e)); } },
+                );
+                return () => { alive = false; };
+            }, [world, agent]);
+
+            const setField = (key, value) => {
+                setState((s) => ({ ...s, fields: { ...s.fields, [key]: value } }));
+                setSavedAt('');
+            };
+
+            const save = async () => {
+                setBusy(true); setError('');
+                try {
+                    const json = await post('/persona', { world, agent, fields: state.fields });
+                    setRendered(json.text || '');
+                    setSavedAt(new Date().toLocaleTimeString());
+                } catch (e) {
+                    setError(String(e.message || e));
+                } finally {
+                    setBusy(false);
+                }
+            };
+
+            const showPreview = async () => {
+                try {
+                    const json = await api('/persona', { world, agent });
+                    setRendered(json.text || '');
+                    setPreview((v) => !v);
+                } catch (e) {
+                    setError(String(e.message || e));
+                }
+            };
+
+            if (state.loading) return h('p', { className: 'zw-meta' }, '读取中…');
+
+            return h('div', { className: 'zw-pane' },
+                h('div', { className: 'zw-bar' },
+                    h('span', { className: 'zw-meta' }, '分层人设：存 persona.json，渲染成 persona.md，注入系统提示'),
+                    h('span', { className: 'zw-spacer' }),
+                    savedAt ? h('span', { className: 'zw-meta' }, '已保存 ' + savedAt) : null,
+                    h('button', { className: 'zw-btn', onClick: showPreview }, preview ? '收起预览' : '预览渲染结果'),
+                    h('button', { className: 'zw-btn primary', onClick: save, disabled: busy }, busy ? '保存中…' : '保存')),
+                error ? h('p', { className: 'zw-error' }, error) : null,
+                preview
+                    ? h('div', { className: 'zw-card' },
+                        h('div', { className: 'zw-label' }, '她读到的'),
+                        h('p', { className: 'zw-pre' }, rendered || '（空）'))
+                    : null,
+                state.layers.map((layer) => h('div', { key: layer.key, className: 'zw-card' },
+                    h('div', { className: 'zw-label' }, layer.key),
+                    h('div', { className: 'zw-meta' }, layer.hint),
+                    layer.rows === 1
+                        ? h('input', {
+                            className: 'zw-input',
+                            value: state.fields[layer.key] || '',
+                            onChange: (e) => setField(layer.key, e.target.value),
+                        })
+                        : h('textarea', {
+                            className: 'zw-text',
+                            style: { minHeight: 22 + layer.rows * 22 },
+                            value: state.fields[layer.key] || '',
+                            spellCheck: false,
+                            onChange: (e) => setField(layer.key, e.target.value),
+                        }))));
+        }
+
         function AgentView({ world, agent, agentData, models, tab, onRefresh, setError, onOpenFile }) {
             const [diaryText, setDiaryText] = React.useState(null);
             React.useEffect(() => { setDiaryText(null); }, [tab, diaryText === null ? 0 : 1]);
@@ -534,15 +612,7 @@ display:flex;flex-direction:column;overflow:hidden;box-shadow:0 24px 64px rgba(0
             }
 
             if (tab === 'who') {
-                return h('div', { className: 'zw-pane' },
-                    h('div', { className: 'zw-card' },
-                        h('div', { className: 'zw-label' }, '她是谁'),
-                        h('div', { className: 'zw-meta' }, '名字、称呼、一句话'),
-                        h(Editor, { world, scope: 'agent', agent, file: { path: 'who.md', name: 'who.md' } })),
-                    h('div', { className: 'zw-card' },
-                        h('div', { className: 'zw-label' }, '人设'),
-                        h('div', { className: 'zw-meta' }, '性格、经历、说话方式'),
-                        h(Editor, { world, scope: 'agent', agent, file: { path: 'persona.md', name: 'persona.md' } })));
+                return h(PersonaForm, { world, agent });
             }
 
             if (tab === 'prompt') {

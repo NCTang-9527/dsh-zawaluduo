@@ -573,6 +573,78 @@ async function wakeAgent(ctx, sessionId, text) {
     };
 }
 
+/** 人设分层（参考 dsh-world）：存 JSON，渲染成 persona.md */
+const PERSONA_LAYERS = [
+    { key: '名字', hint: '她叫什么。家的标题、记忆里她的署名都用它。', rows: 1 },
+    { key: '她是谁', hint: '一句话：她是什么样的存在。', rows: 2 },
+    { key: '性格', hint: '她的脾气、偏好和小习惯。', rows: 4 },
+    { key: '说话方式', hint: '口吻、句子长短、会不会用表情。', rows: 3 },
+    { key: '愿景', hint: '你希望她成为什么样子。', rows: 4 },
+    { key: '补充', hint: '其他想让她知道的：底线、默契、约定。', rows: 3 },
+];
+
+function stripTitle(text) {
+    return String(text || '').replace(/^#.*$/m, '').trim();
+}
+
+function readPersonaFields(world, agent, meta) {
+    const home = agentDir(world, agent);
+    const jsonFile = join(home, 'persona.json');
+    if (existsSync(jsonFile)) {
+        try {
+            const parsed = JSON.parse(readFileSync(jsonFile, 'utf8'));
+            const fields = {};
+            for (const layer of PERSONA_LAYERS)
+                fields[layer.key] = String(parsed[layer.key] ?? '');
+            return fields;
+        }
+        catch { /* 落到迁移 */ }
+    }
+    // 迁移：从 who.md / persona.md 猜
+    const who = stripTitle(readText(join(home, 'who.md')));
+    const persona = stripTitle(readText(join(home, 'persona.md')));
+    const fields = { 名字: meta.name || agent, 她是谁: '', 性格: '', 说话方式: '', 愿景: '', 补充: '' };
+    for (const line of who.split('\n')) {
+        const match = line.trim().match(/^(名字|称呼|一句话)[:：]\s*(.*)$/);
+        if (!match)
+            continue;
+        if (match[1] === '名字' && match[2])
+            fields.名字 = match[2];
+        if (match[1] === '一句话')
+            fields.她是谁 = match[2];
+    }
+    if (!fields.她是谁) {
+        const firstLine = who.split('\n').map((l) => l.trim()).find((l) => l && !l.startsWith('名字：') && !l.startsWith('称呼：') && !l.startsWith('一句话：'));
+        fields.她是谁 = firstLine || '';
+    }
+    if (persona && !persona.startsWith('（在这里写她是谁。）') && !persona.startsWith(`我是${meta.name}`))
+        fields.补充 = persona;
+    return fields;
+}
+
+function renderPersonaFields(fields) {
+    const opening = (fields.名字 ? `我是${fields.名字}。` : '') + (fields.她是谁 || '');
+    const parts = [opening];
+    for (const key of ['性格', '说话方式', '愿景']) {
+        if (fields[key])
+            parts.push(`# ${key}\n${fields[key]}`);
+    }
+    if (fields.补充)
+        parts.push(fields.补充);
+    return parts.filter(Boolean).join('\n\n') + '\n';
+}
+
+function savePersonaFields(world, agent, meta, fields) {
+    const home = agentDir(world, agent);
+    const clean = {};
+    for (const layer of PERSONA_LAYERS)
+        clean[layer.key] = String(fields[layer.key] ?? '').slice(0, 8000);
+    writeFileSync(join(home, 'persona.json'), JSON.stringify(clean, null, 2) + '\n', 'utf8');
+    const text = renderPersonaFields(clean);
+    writeFileSync(join(home, 'persona.md'), text, 'utf8');
+    return { fields: clean, text };
+}
+
 const WAKE_TEXT = '你醒了。看看你自己的家：人设、房间、日记都在。先写一句今天想做的事，然后去做。';
 
 const injectedSections = new Map();
@@ -897,6 +969,36 @@ export function apply(ctx) {
                     }
                     const wake = await wakeAgent(ctx, status.id, WAKE_TEXT);
                     sendJson(res, wake.ok ? 200 : 500, { ok: wake.ok, sessionId: status.id, woke: wake.ok, error: wake.error });
+                    return;
+                }
+                if (path === '/persona' && (method === 'GET' || method === 'POST')) {
+                    if (!validId(world) || !validId(agent)) {
+                        sendJson(res, 400, { error: 'world and agent required' });
+                        return;
+                    }
+                    const home = agentDir(world, agent);
+                    if (!existsSync(home)) {
+                        sendJson(res, 404, { error: 'NOT_FOUND' });
+                        return;
+                    }
+                    const meta = readJson(join(home, 'agent.json')) ?? { id: agent, name: agent };
+                    if (method === 'GET') {
+                        const fields = readPersonaFields(world, agent, meta);
+                        sendJson(res, 200, { fields, layers: PERSONA_LAYERS, text: renderPersonaFields(fields) });
+                        return;
+                    }
+                    let body;
+                    try {
+                        body = await readBody(req);
+                    }
+                    catch {
+                        sendJson(res, 400, { error: 'BAD_JSON' });
+                        return;
+                    }
+                    const saved = savePersonaFields(world, agent, meta, body.fields || body);
+                    if (body.fields && body.fields.名字)
+                        writeFileSync(join(home, 'who.md'), `# ${body.fields.名字}\n\n${body.fields.她是谁 || ''}\n`, 'utf8');
+                    sendJson(res, 200, { ok: true, ...saved });
                     return;
                 }
                 if (path === '/agent-model' && method === 'POST') {
