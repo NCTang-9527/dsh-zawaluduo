@@ -19,7 +19,7 @@
  *   DELETE /posts/<index>?world=&agent=
  */
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, writeFileSync } from 'node:fs';
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { homedir } from 'node:os';
 import { extname, join, resolve, sep, dirname } from 'node:path';
 
@@ -486,23 +486,23 @@ async function createAgentSession(ctx, home, name, presetId = 'zawaluduo') {
     return { workspaceId, sessionId };
 }
 
-/** 唤醒一次：给这个会话塞一句开场白，让她先动一下 */
+/** 唤醒一次：走 sessionController.prompt，不依赖 dsh-llm 的消息构造 */
 async function wakeAgent(ctx, sessionId, text) {
     if (!sessionId)
-        return false;
+        return { ok: false, error: 'no-session' };
     try {
         const sessions = ctx.get('sessionController');
-        const found = await sessions.resolveAgent(sessionId);
-        const agent = found && !found.error ? found.agent : undefined;
-        if (!agent || typeof agent.followup !== 'function')
-            return false;
-        const { createUserMessage } = await import('@deepseek-ai/dsh-llm');
-        const words = createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text }] });
-        agent.followup(words);
-        return true;
+        if (typeof sessions?.prompt !== 'function')
+            return { ok: false, error: 'prompt-api-unavailable' };
+        await sessions.prompt(
+            { sessionId, content: [{ type: 'text', text }], requestId: randomUUID() },
+            { kind: 'user' },
+        );
+        return { ok: true };
     }
-    catch {
-        return false;
+    catch (error) {
+        ctx.logger?.warn?.(`dsh-zawaluduo: wake ${sessionId} failed: ${String(error && error.message || error)}`);
+        return { ok: false, error: String(error && error.message || error) };
     }
 }
 
@@ -771,8 +771,8 @@ export function apply(ctx) {
                         sendJson(res, 409, { error: 'NO_SESSION', message: '没有可用的会话：' + (status.reason || 'missing') });
                         return;
                     }
-                    const woke = await wakeAgent(ctx, status.id, WAKE_TEXT);
-                    sendJson(res, woke ? 200 : 500, { ok: woke, sessionId: status.id, woke });
+                    const wake = await wakeAgent(ctx, status.id, WAKE_TEXT);
+                    sendJson(res, wake.ok ? 200 : 500, { ok: wake.ok, sessionId: status.id, woke: wake.ok, error: wake.error });
                     return;
                 }
                 if (path === '/agent-session' && method === 'POST') {
@@ -804,18 +804,23 @@ export function apply(ctx) {
                     let workspaceId = meta.workspaceId;
                     let sessionId;
                     let woke = false;
+                    let wakeError;
                     let failure;
                     try {
                         const createdSession = await createAgentSession(ctx, home, meta.name || targetAgent);
                         workspaceId = workspaceId || createdSession.workspaceId;
                         sessionId = createdSession.sessionId;
-                        if (sessionId)
-                            woke = await wakeAgent(ctx, sessionId, WAKE_TEXT);
+                        if (sessionId) {
+                            const wake = await wakeAgent(ctx, sessionId, WAKE_TEXT);
+                            woke = wake.ok;
+                            wakeError = wake.ok ? undefined : wake.error;
+                        }
                         writeFileSync(metaFile, JSON.stringify({
                             ...meta, workspaceId,
                             sessionId: sessionId || meta.sessionId,
                             woke: woke || meta.woke,
                             wokeAt: woke ? new Date().toISOString() : meta.wokeAt,
+                            wakeError,
                         }, null, 2) + '\n');
                     }
                     catch (error) {
@@ -869,11 +874,14 @@ export function apply(ctx) {
                     }
                     catch { /* DSH 侧失败不影响数据创建 */ }
                     let woke = false;
+                    let wakeError;
                     if (sessionId) {
-                        woke = await wakeAgent(ctx, sessionId, WAKE_TEXT);
+                        const wake = await wakeAgent(ctx, sessionId, WAKE_TEXT);
+                        woke = wake.ok;
+                        wakeError = wake.ok ? undefined : wake.error;
                         const metaFile = join(created.home, 'agent.json');
                         const meta = readJson(metaFile) ?? {};
-                        writeFileSync(metaFile, JSON.stringify({ ...meta, workspaceId, sessionId, woke, wokeAt: woke ? new Date().toISOString() : undefined }, null, 2) + '\n');
+                        writeFileSync(metaFile, JSON.stringify({ ...meta, workspaceId, sessionId, woke, wokeAt: woke ? new Date().toISOString() : undefined, wakeError }, null, 2) + '\n');
                     }
                     sendJson(res, 201, {
                         ok: true,
@@ -883,6 +891,8 @@ export function apply(ctx) {
                         workspace: created.workspace,
                         workspaceId,
                         sessionId,
+                        woke,
+                        wakeError,
                     });
                     return;
                 }
@@ -934,7 +944,8 @@ export function apply(ctx) {
                         }
                         try {
                             const first = await createAgentSession(ctx, createdAgent.home, createdAgent.name);
-                            const woke = first.sessionId ? await wakeAgent(ctx, first.sessionId, WAKE_TEXT) : false;
+                            const wake = first.sessionId ? await wakeAgent(ctx, first.sessionId, WAKE_TEXT) : { ok: false, error: 'no-session' };
+                            const woke = wake.ok;
                             const metaFile = join(createdAgent.home, 'agent.json');
                             const meta = readJson(metaFile) ?? {};
                             writeFileSync(metaFile, JSON.stringify({
@@ -943,8 +954,9 @@ export function apply(ctx) {
                                 sessionId: first.sessionId,
                                 woke,
                                 wokeAt: woke ? new Date().toISOString() : undefined,
+                                wakeError: wake.ok ? undefined : wake.error,
                             }, null, 2) + '\n');
-                            createdAgent = { ...createdAgent, workspaceId: first.workspaceId, sessionId: first.sessionId, woke };
+                            createdAgent = { ...createdAgent, workspaceId: first.workspaceId, sessionId: first.sessionId, woke, wakeError: wake.ok ? undefined : wake.error };
                         }
                         catch { /* DSH 侧失败不影响数据创建 */ }
                     }

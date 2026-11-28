@@ -10,7 +10,15 @@
  */
 import { existsSync, readFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
-import { defineTool } from '@deepseek-ai/dsh-tools';
+
+// DSH 安装里提供真实的 defineTool；本地测试环境没有时退回原样定义
+let defineTool;
+try {
+    ({ defineTool } = await import('@deepseek-ai/dsh-tools'));
+}
+catch {
+    defineTool = (definition) => definition;
+}
 
 const DEFAULT_BASE = process.env.ZAWALUDUO_GATEWAY?.trim() || 'http://127.0.0.1:8787';
 

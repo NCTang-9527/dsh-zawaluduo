@@ -650,6 +650,7 @@ window.__ModuleLoader__.load({
                                     h(Kv, { k: '创建于', v: fmt(agentData.meta.createdAt) }),
                                     h(Kv, { k: '会话', v: (agentData.session && agentData.session.valid) ? agentData.session.id.slice(0, 18) + '…（已关联）' : (agentData.session && agentData.session.id ? '失效：' + (agentData.session.reason || '—') : '未创建') }),
                                     h(Kv, { k: '唤醒', v: (agentData.session && agentData.session.valid) ? '已唤醒' : (agentData.meta.woke ? '曾唤醒过' : '未唤醒') }),
+                                    agentData.meta.wakeError ? h('div', { style: styles.error }, '上次唤醒失败：' + agentData.meta.wakeError) : null,
                                     h('div', { style: { ...styles.bar, marginTop: 6 } },
                                         (agentData.session && agentData.session.valid)
                                             ? h('button', {
