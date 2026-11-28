@@ -489,7 +489,26 @@ async function createAgentSession(ctx, home, name, presetId = 'zawaluduo', model
     return { workspaceId, sessionId };
 }
 
-/** 唤醒一次：和 dsh-world 一样，给这个会话塞一条 user 消息 */
+/** 和 dsh-llm 的 createUserMessage 等价：带 id、role、source、content，并冻结 */
+function makeUserMessage(text) {
+    const message = {
+        id: randomUUID(),
+        role: 'user',
+        source: { kind: 'user' },
+        content: [{ type: 'text', text }],
+    };
+    const freeze = (value) => {
+        if (value && typeof value === 'object' && !Object.isFrozen(value)) {
+            Object.freeze(value);
+            for (const key of Object.keys(value))
+                freeze(value[key]);
+        }
+        return value;
+    };
+    return freeze(structuredClone(message));
+}
+
+/** 唤醒一次：给这个会话塞一条 user 消息 */
 async function wakeAgent(ctx, sessionId, text) {
     if (!sessionId)
         return { ok: false, error: 'no-session' };
@@ -499,9 +518,7 @@ async function wakeAgent(ctx, sessionId, text) {
         const agent = found && !found.error ? found.agent : undefined;
         if (!agent || typeof agent.followup !== 'function')
             return { ok: false, error: 'agent-unavailable' };
-        const { createUserMessage } = await import('@deepseek-ai/dsh-llm');
-        const words = createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text }] });
-        agent.followup(words);
+        agent.followup(makeUserMessage(text));
         return { ok: true };
     }
     catch (error) {
@@ -564,6 +581,7 @@ export function apply(ctx) {
             kind: 'prefix',
             path: PREFIX,
             handler: async (req, res) => {
+                try {
                 const url = new URL(req.url ?? '/', 'http://localhost');
                 const path = url.pathname.slice(PREFIX.length) || '/';
                 const method = req.method ?? 'GET';
@@ -1157,6 +1175,14 @@ export function apply(ctx) {
                     return;
                 }
                 sendJson(res, 404, { error: 'not found' });
+                }
+                catch (error) {
+                    try {
+                        if (!res.headersSent)
+                            sendJson(res, 500, { error: 'INTERNAL', message: String(error && error.message || error) });
+                    }
+                    catch { /* 响应已断 */ }
+                }
             },
         });
         ctx.logger?.info?.(`dsh-zawaluduo: serving ${PREFIX} from ${baseRoot()}`);
