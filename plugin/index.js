@@ -69,6 +69,88 @@ function postsFile(world) {
     return join(world.dir, 'space', 'posts.jsonl');
 }
 
+// ---------- 世界文件（人设 / 世界提示词 / 房间自述） ----------
+
+function worldFiles(world) {
+    const files = [];
+    for (const name of ['persona.md', 'world-prompt.md']) {
+        const file = join(world.dir, name);
+        if (existsSync(file)) {
+            try {
+                files.push({ name, path: name, bytes: statSync(file).size });
+            }
+            catch { /* ignore */ }
+        }
+    }
+    for (const doc of listRoomDocs(world)) {
+        files.push({ name: doc.name, path: 'room/' + doc.name, bytes: doc.size, room: true });
+    }
+    return files;
+}
+
+function resolveWorldFile(world, relPath) {
+    if (typeof relPath !== 'string' || !relPath)
+        return undefined;
+    if (/[\\]|\.\./.test(relPath))
+        return undefined;
+    if (relPath === 'persona.md' || relPath === 'world-prompt.md')
+        return resolve(join(world.dir, relPath));
+    const roomDoc = /^room\/([^/]+\.md)$/.exec(relPath);
+    if (roomDoc) {
+        const room = roomDirectory(world);
+        if (!room)
+            return undefined;
+        const target = resolve(join(room, roomDoc[1]));
+        return target.startsWith(room + sep) ? target : undefined;
+    }
+    return undefined;
+}
+
+function readWorldFile(file) {
+    try {
+        return readFileSync(file, 'utf8');
+    }
+    catch {
+        return undefined;
+    }
+}
+
+function writeWorldFile(file, text) {
+    try {
+        if (existsSync(file))
+            writeFileSync(file + '.bak', readFileSync(file));
+        writeFileSync(file, text, 'utf8');
+        return true;
+    }
+    catch {
+        return false;
+    }
+}
+
+function readJsonFile(file) {
+    try {
+        return JSON.parse(readFileSync(file, 'utf8'));
+    }
+    catch {
+        return undefined;
+    }
+}
+
+function archiveStats(world) {
+    const file = join(world.dir, 'archive.sqlite');
+    let bytes = 0;
+    try {
+        bytes = statSync(file).size;
+    }
+    catch { /* 没有归档库 */ }
+    let conversations = 0;
+    try {
+        conversations = readdirSync(join(world.dir, 'conversations')).filter((n) => n.endsWith('.jsonl')).length;
+    }
+    catch { /* 没有对话目录 */ }
+    return { archiveBytes: bytes, conversations };
+}
+
 function readPosts(world) {
     const file = postsFile(world);
     if (!existsSync(file))
@@ -355,7 +437,51 @@ export function apply(ctx) {
                     diary: listDiary(world),
                     photos: listPhotos(world),
                     roomDocs: listRoomDocs(world),
+                    files: worldFiles(world),
+                    state: readJsonFile(join(world.dir, 'world.json')),
+                    life: readJsonFile(join(world.dir, 'life.json')),
+                    archive: archiveStats(world),
                 });
+                return;
+            }
+            if (path === '/file' && method === 'GET') {
+                const file = resolveWorldFile(world, url.searchParams.get('path'));
+                if (!file || !existsSync(file)) {
+                    sendJson(res, 404, { error: 'no such file' });
+                    return;
+                }
+                const text = readWorldFile(file);
+                if (text === undefined) {
+                    sendJson(res, 500, { error: 'read failed' });
+                    return;
+                }
+                sendJson(res, 200, { path: url.searchParams.get('path'), text });
+                return;
+            }
+            if (path === '/file' && method === 'PUT') {
+                const relPath = url.searchParams.get('path');
+                const file = resolveWorldFile(world, relPath);
+                if (!file || !existsSync(file)) {
+                    sendJson(res, 404, { error: 'no such file' });
+                    return;
+                }
+                let body;
+                try {
+                    body = await readJsonBody(req);
+                }
+                catch {
+                    sendJson(res, 400, { error: 'bad json' });
+                    return;
+                }
+                if (typeof body.text !== 'string') {
+                    sendJson(res, 400, { error: 'text required' });
+                    return;
+                }
+                if (!writeWorldFile(file, body.text)) {
+                    sendJson(res, 500, { error: 'write failed' });
+                    return;
+                }
+                sendJson(res, 200, { ok: true, path: relPath, bytes: Buffer.byteLength(body.text) });
                 return;
             }
             if (path.startsWith('/diary/') && method === 'GET') {

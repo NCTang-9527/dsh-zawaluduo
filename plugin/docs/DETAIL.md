@@ -1,50 +1,59 @@
 # THE WORLD
 
-在 **设置 → THE WORLD** 里打开她的控制台：世界选择、状态栏，以及四个面板。
+在 **设置 → THE WORLD** 打开世界控制台。
 
-## 四个面板
+## 七个面板
 
 | 面板 | 能做什么 |
 |---|---|
-| 时间线 | 看说说；**发一条**；删除 |
-| 日记 | `diary/YYYY-MM-DD.md` 列表，点开看全文 |
-| 相册 | `room/` 下的图片（递归，最多 300 张），点开原图 |
-| 房间 | `room/*.md` 自述文件（我是谁、我的房间……），点开读全文 |
+| **概览** | 世界状态（运行中/记忆轮数/权限）、通道开关、生活线（闹钟、花费）、档案计数、世界文件清单 |
+| **人设** | 编辑 `persona.md` |
+| **世界提示词** | 编辑 `world-prompt.md` |
+| **记录** | 日记列表与全文 |
+| **相册** | `room/**` 图片，点开原图 |
+| **房间** | `room/*.md` 列表，可打开编辑 |
+| **说说** | `space/posts.jsonl`，可发布、可删除 |
 
-顶部状态栏：当前世界、说说/日记/图片/文件数量、世界目录、刷新。
-有多个世界时，左上角出现世界选择器（`<DSH_HOME>/worlds/*`）。
+## 读写规则
 
-## 数据在哪
+| 内容 | 文件 | 读 | 写 |
+|---|---|---|---|
+| 人设 | `persona.md` | ✅ | ✅（写前留 `.bak`） |
+| 世界提示词 | `world-prompt.md` | ✅ | ✅（写前留 `.bak`） |
+| 房间自述 | `room/*.md` | ✅ | ✅（写前留 `.bak`） |
+| 说说 | `space/posts.jsonl` | ✅ | ✅ |
+| 日记 | `diary/*.md` | ✅ | ❌ |
+| 相册 | `room/**` 图片 | ✅ | ❌ |
+| 世界状态 | `world.json` / `life.json` | ✅ | ❌（只展示，避免与生活线打架） |
 
-默认读 `<DSH_HOME>/worlds/default`（Windows：`%USERPROFILE%\.dsh\worlds\default`）：
+保存任何文件都会在原位写一份 `<文件名>.bak`，覆盖前一次备份。
 
-| 内容 | 文件 | 读写 |
-|---|---|---|
-| 说说 | `space/posts.jsonl`，一行一条 `{"text":"…","at":"…","source":"…"}` | 读 + 写 |
-| 日记 | `diary/YYYY-MM-DD.md` | 只读 |
-| 相册 | `room/**` 图片 | 只读 |
-| 房间 | `room/*.md`（顶层） | 只读 |
+## 数据位置
 
-环境变量：`DSH_ZAWALUDUO_WORLD`（默认 `default`）、`DSH_ZAWALUDUO_ROOM`（默认 `<world>/room`）。
+`<DSH_HOME>/worlds/<world>`，默认 `default`。多个世界时左上角出现选择器。
+
+环境变量：`DSH_ZAWALUDUO_WORLD`（默认世界）、`DSH_ZAWALUDUO_ROOM`（相册目录，默认 `<world>/room`）。
 
 ## 接口
 
 ```
 GET    /dsh-zawaluduo/health
 GET    /dsh-zawaluduo/worlds
-GET    /dsh-zawaluduo/overview?world=
+GET    /dsh-zawaluduo/overview?world=          含 files / state / life / archive
+GET    /dsh-zawaluduo/file?path=persona.md&world=
+PUT    /dsh-zawaluduo/file?path=persona.md&world=   {"text":"…"}
 GET    /dsh-zawaluduo/diary/<date>?world=
-GET    /dsh-zawaluduo/room/<name>?world=
 GET    /dsh-zawaluduo/photo/<path>?world=
-POST   /dsh-zawaluduo/posts?world=          {"text":"…"}
+POST   /dsh-zawaluduo/posts?world=              {"text":"…"}
 DELETE /dsh-zawaluduo/posts/<index>?world=
 ```
 
-`index` 是 `posts.jsonl` 中的行号（0 起），与 `overview` 返回的顺序一致。
+`path` 只接受 `persona.md`、`world-prompt.md`、`room/<名字>.md` 三种，路径穿越会被拒绝。
 
 ## 限制
 
-- 日记、相册、房间只读
-- 说说上限 4000 字，一次列表最多 200 条
-- 相册没有缩略图，直接加载原图
-- 日记与房间按纯文本展示，不渲染 Markdown
+- 不能启动/停止世界（那是 life 插件的运行时）
+- 日记、相册只读
+- 说说上限 4000 字，一次最多 200 条
+- 相册无缩略图
+- 日记与 md 按纯文本展示，不渲染 Markdown
