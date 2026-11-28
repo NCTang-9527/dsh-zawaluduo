@@ -1168,6 +1168,7 @@ export function apply(ctx) {
                         lore: fileList(world, 'world', '').filter((f) => f.group === 'lore'),
                         roomDocs: fileList(world, 'world', '').filter((f) => f.group === 'room'),
                         photos: photoList(world, 'world', '').length,
+                        album: photoList(world, 'world', ''),
                     });
                     return;
                 }
@@ -1187,6 +1188,7 @@ export function apply(ctx) {
                         posts: readPosts(world, agent),
                         diary: listDiary(world, agent),
                         photos: photoList(world, 'agent', agent).length,
+                        album: photoList(world, 'agent', agent),
                     });
                     return;
                 }
