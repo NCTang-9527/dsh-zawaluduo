@@ -1,0 +1,29 @@
+# THE WORLD agent bundle：一个通用预设，只含网关工具。
+# 身份不写在这里；运行时从会话工作区（homes/<id>/workspace）推导。
+- insert:
+    - id: preset-zawaluduo
+      name: '@deepseek-ai/dsh-agent-preset'
+      config:
+        id: zawaluduo
+        name: THE WORLD
+        description: 世界工具：读写自己的家、发说说、串门。身份由工作区决定。
+        order: 20
+        plugins:
+          - id: persona
+            name: '@deepseek-ai/dsh-persona'
+            config:
+              prefix: >-
+                你生活在自己的家里。用工具读写自己的家、发说说、看看别处。
+              complete: false
+          - id: tool-zawaluduo
+            name: 'dsh-zawaluduo-agent'
+          - id: compaction
+            name: cordis:group
+            group: true
+            isolate:
+              compaction: true
+            config:
+              - id: compaction-basic
+                name: '@deepseek-ai/dsh-compaction-basic'
+              - id: command-compact
+                name: '@deepseek-ai/dsh-command-compact'
