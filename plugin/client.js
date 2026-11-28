@@ -31,7 +31,7 @@ window.__ModuleLoader__.load({
             }),
             dot: (color) => ({ width: 8, height: 8, borderRadius: 999, background: color, display: 'inline-block' }),
             meta: { color: MUTED, fontSize: 12 },
-            card: { border: BORDER, borderRadius: 10, background: CARD, padding: '12px 14px' },
+            card: { border: BORDER, borderRadius: 10, background: CARD, padding: '12px 14px', minWidth: 0, boxSizing: 'border-box' },
             cards: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))', gap: 10 },
             kv: { display: 'flex', justifyContent: 'space-between', gap: 10, fontSize: 12.5, padding: '3px 0' },
             pre: { whiteSpace: 'pre-wrap', wordBreak: 'break-word', lineHeight: 1.7, fontSize: 13, margin: 0, fontFamily: 'inherit' },
@@ -483,10 +483,10 @@ window.__ModuleLoader__.load({
                     setBusy(false);
                 }
             };
-            return h('div', { style: { marginTop: 6 } },
-                h('div', { style: styles.meta }, '模型：' + (meta && meta.model ? `${meta.model.provider} / ${meta.model.model}` : '未指定（用全局默认）')),
+            return h('div', { style: { marginTop: 6, minWidth: 0 } },
+                h('div', { style: { ...styles.meta, wordBreak: 'break-all' } }, '模型：' + (meta && meta.model ? `${meta.model.provider} / ${meta.model.model}` : '未指定（用全局默认）')),
                 h('div', { style: { ...styles.bar, marginTop: 4 } },
-                    h('select', { style: { ...styles.input, flex: 1 }, value: choice, onChange: (e) => setChoice(e.target.value) },
+                    h('select', { style: { ...styles.input, flex: '1 1 160px', minWidth: 0, maxWidth: '100%' }, value: choice, onChange: (e) => setChoice(e.target.value) },
                         h('option', { value: '' }, '用全局默认'),
                         models.map((m) => h('option', { key: m.provider + '::' + m.model, value: m.provider + '::' + m.model },
                             `${m.provider} / ${m.name || m.model}`))),
@@ -780,7 +780,7 @@ window.__ModuleLoader__.load({
                                     h('div', { style: styles.meta }, modelChoice ? modelChoice.replace('::', ' / ') : '跟随部署默认（可能是不可用的路由）'),
                                     h('div', { style: { ...styles.bar, marginTop: 6 } },
                                         h('select', {
-                                            style: { ...styles.input, flex: 1 },
+                                            style: { ...styles.input, flex: '1 1 160px', minWidth: 0, maxWidth: '100%' },
                                             value: modelChoice,
                                             onChange: (e) => setModelChoice(e.target.value),
                                         },

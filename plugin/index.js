@@ -19,7 +19,7 @@
  *   DELETE /posts/<index>?world=&agent=
  */
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, writeFileSync } from 'node:fs';
-import { randomBytes, randomUUID } from 'node:crypto';
+import { randomBytes } from 'node:crypto';
 import { homedir } from 'node:os';
 import { extname, join, resolve, sep, dirname } from 'node:path';
 
@@ -489,18 +489,19 @@ async function createAgentSession(ctx, home, name, presetId = 'zawaluduo', model
     return { workspaceId, sessionId };
 }
 
-/** 唤醒一次：走 sessionController.prompt，不依赖 dsh-llm 的消息构造 */
+/** 唤醒一次：和 dsh-world 一样，给这个会话塞一条 user 消息 */
 async function wakeAgent(ctx, sessionId, text) {
     if (!sessionId)
         return { ok: false, error: 'no-session' };
     try {
         const sessions = ctx.get('sessionController');
-        if (typeof sessions?.prompt !== 'function')
-            return { ok: false, error: 'prompt-api-unavailable' };
-        await sessions.prompt(
-            { sessionId, content: [{ type: 'text', text }], requestId: randomUUID() },
-            { kind: 'user' },
-        );
+        const found = await sessions.resolveAgent(sessionId);
+        const agent = found && !found.error ? found.agent : undefined;
+        if (!agent || typeof agent.followup !== 'function')
+            return { ok: false, error: 'agent-unavailable' };
+        const { createUserMessage } = await import('@deepseek-ai/dsh-llm');
+        const words = createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text }] });
+        agent.followup(words);
         return { ok: true };
     }
     catch (error) {
