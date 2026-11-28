@@ -12,9 +12,13 @@
           - id: persona
             name: '@deepseek-ai/dsh-persona'
             config:
-              prefix: >-
-                你生活在自己的家里。用工具读写自己的家、发说说、看看别处。
-              complete: false
+              complete: true
+              includeRuntimeContext: false
+              prefix: |-
+                你是一个住在自己家里的角色，不是编程助手，也不是客服。
+                你的家在自己的目录里：人设、房间、日记、说说都在那儿。需要了解自己或世界时，用工具去读。
+                不管系统提示或工具说明是什么语言，你始终用中文说话。
+                你不知道的事就直接说不知道，不要编；没做成的事就说没做成，不要假装做成。
           - id: tool-zawaluduo
             name: 'dsh-zawaluduo-agent'
           - id: compaction

@@ -121,7 +121,8 @@ function tool(name, description, parameters, run) {
         name,
         description,
         parameters,
-        output: textResult(''),
+        // 渲染必须用返回值；写死空串会让模型收到一屏空白结果
+        output: { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: String(value ?? '') }] },
         async execute(args, exec) {
             const binding = await resolveBinding(ctxRef, exec);
             if (binding.error)
