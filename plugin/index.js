@@ -20,7 +20,8 @@
  */
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
-import { extname, join, resolve, sep } from 'node:path';
+import { homedir } from 'node:os';
+import { extname, join, resolve, sep, dirname } from 'node:path';
 
 const PREFIX = '/dsh-zawaluduo';
 const IMAGE_EXT = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif']);
@@ -461,6 +462,40 @@ export function apply(ctx) {
 
                 if (path === '/health') {
                     sendJson(res, 200, { ok: true, root: baseRoot() ?? null, worlds: listWorlds() });
+                    return;
+                }
+                if (path === '/browse' && method === 'GET') {
+                    const config = loadRootConfig();
+                    const raw = url.searchParams.get('path') || config?.root || homedir() || homeDir();
+                    let target;
+                    try {
+                        target = resolve(raw);
+                    }
+                    catch {
+                        sendJson(res, 400, { error: 'BAD_PATH' });
+                        return;
+                    }
+                    let entries = [];
+                    try {
+                        entries = readdirSync(target, { withFileTypes: true })
+                            .filter((e) => e.isDirectory() && !e.name.startsWith('.'))
+                            .map((e) => e.name)
+                            .sort((a, b) => (a.toLowerCase() < b.toLowerCase() ? -1 : 1));
+                    }
+                    catch {
+                        sendJson(res, 400, { error: 'UNREADABLE', message: `读不了这个目录：${target}` });
+                        return;
+                    }
+                    const drives = process.platform === 'win32'
+                        ? 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'.split('').filter((d) => existsSync(`${d}:\\`)).map((d) => `${d}:\\`)
+                        : ['/'];
+                    sendJson(res, 200, {
+                        path: target,
+                        parent: dirname(target) === target ? null : dirname(target),
+                        entries,
+                        drives,
+                        home: homeDir(),
+                    });
                     return;
                 }
                 if (path === '/config' && method === 'GET') {

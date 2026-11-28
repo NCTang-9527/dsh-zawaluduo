@@ -206,10 +206,64 @@ window.__ModuleLoader__.load({
                             h('button', { style: styles.danger, onClick: () => remove(post.index) }, '删除')))));
         }
 
+        function DirBrowser({ onPick, onClose }) {
+            const [data, setData] = React.useState(null);
+            const [error, setError] = React.useState('');
+            const load = React.useCallback(async (target) => {
+                setError('');
+                try {
+                    setData(await api('/browse', target ? { path: target } : {}));
+                } catch (e) {
+                    setError(String(e.message || e));
+                }
+            }, []);
+            React.useEffect(() => { load(''); }, [load]);
+
+            const overlay = {
+                position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.35)', zIndex: 1000,
+                display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 20,
+            };
+            const panel = {
+                background: 'var(--dsw-alias-bg, #fff)', color: 'inherit', borderRadius: 12,
+                border: BORDER, width: 560, maxWidth: '100%', maxHeight: '80vh', display: 'flex',
+                flexDirection: 'column', overflow: 'hidden', boxShadow: '0 12px 40px rgba(0,0,0,0.25)',
+            };
+
+            return h('div', { style: overlay, onClick: onClose },
+                h('div', { style: panel, onClick: (e) => e.stopPropagation() },
+                    h('div', { style: { padding: '12px 14px', borderBottom: BORDER, display: 'flex', gap: 8, alignItems: 'center' } },
+                        h('button', { style: styles.button, onClick: () => data && data.parent && load(data.parent), disabled: !data || !data.parent }, '↑ 上一级'),
+                        h('span', { style: { ...styles.meta, fontFamily: 'monospace', wordBreak: 'break-all' } }, data ? data.path : '…'),
+                        h('button', { style: { ...styles.button, marginLeft: 'auto' }, onClick: onClose }, '取消')),
+                    h('div', { style: { padding: '8px 14px', display: 'flex', gap: 6, flexWrap: 'wrap', borderBottom: BORDER } },
+                        (data && data.drives || []).map((d) => h('button', { key: d, style: styles.button, onClick: () => load(d) }, d)),
+                        data && data.home ? h('button', { style: styles.button, onClick: () => load(data.home) }, '主目录') : null),
+                    h('div', { style: { overflowY: 'auto', flex: 1, padding: '6px 8px' } },
+                        error ? h('p', { style: { ...styles.error, padding: '8px 6px' } }, error) : null,
+                        !error && data && data.entries.length === 0 ? h('p', { style: { ...styles.empty, padding: '8px 6px' } }, '这里没有子目录') : null,
+                        (data && data.entries || []).map((name) => h('div', {
+                            key: name, style: { padding: '7px 8px', borderRadius: 8, cursor: 'pointer' },
+                            onMouseEnter: (e) => { e.currentTarget.style.background = 'var(--dsw-alias-bg-secondary, rgba(127,127,127,0.08))'; },
+                            onMouseLeave: (e) => { e.currentTarget.style.background = 'transparent'; },
+                            onClick: () => load(joinPath(data.path, name)),
+                        }, name))),
+                    h('div', { style: { padding: '10px 14px', borderTop: BORDER, display: 'flex', gap: 8, alignItems: 'center' } },
+                        h('span', { style: styles.meta }, '选中当前目录作为世界根目录'),
+                        h('button', { style: { ...styles.primary, marginLeft: 'auto' }, onClick: () => data && onPick(data.path), disabled: !data }, '用这个目录'))));
+        }
+
+        function joinPath(base, name) {
+            if (!base)
+                return name;
+            const sep = base.includes('\\') ? '\\' : '/';
+            return base.endsWith(sep) ? base + name : base + sep + name;
+        }
+
         function Setup({ onDone }) {
             const [root, setRoot] = React.useState('');
             const [busy, setBusy] = React.useState(false);
             const [error, setError] = React.useState('');
+            const [browsing, setBrowsing] = React.useState(false);
             React.useEffect(() => {
                 api('/config').then((c) => setRoot(c.suggestion || ''), () => {});
             }, []);
@@ -232,16 +286,24 @@ window.__ModuleLoader__.load({
             return h('div', { style: { display: 'flex', flexDirection: 'column', gap: 10, maxWidth: 560 } },
                 h('h3', { style: { margin: 0, fontSize: 15 } }, '先指定世界根目录'),
                 h('p', { style: styles.meta }, '所有世界数据、人设、说说都会放在这个目录下。即使只在一台电脑上用，也需要你明确指定一次；目录之外的路径一律不碰。'),
-                h('input', {
-                    style: { ...styles.input, padding: '8px 10px' },
-                    value: root,
-                    placeholder: '例如 D:\\zawaluduo 或 /home/me/zawaluduo',
-                    onChange: (e) => setRoot(e.target.value),
-                }),
+                h('div', { style: { display: 'flex', gap: 8 } },
+                    h('input', {
+                        style: { ...styles.input, padding: '8px 10px', flex: 1 },
+                        value: root,
+                        placeholder: '例如 D:\\zawaluduo 或 /home/me/zawaluduo',
+                        onChange: (e) => setRoot(e.target.value),
+                    }),
+                    h('button', { style: styles.button, onClick: () => setBrowsing(true) }, '浏览…')),
                 h('div', { style: styles.bar },
                     h('button', { style: styles.primary, onClick: submit, disabled: busy || !root.trim() }, busy ? '创建中…' : '用这个目录'),
                     h('span', { style: styles.meta }, '目录不存在会自动创建')),
-                error ? h('p', { style: styles.error }, error) : null);
+                error ? h('p', { style: styles.error }, error) : null,
+                browsing
+                    ? h(DirBrowser, {
+                        onPick: (picked) => { setRoot(picked); setBrowsing(false); },
+                        onClose: () => setBrowsing(false),
+                    })
+                    : null);
         }
 
         function NewAgent({ world, onCreated }) {
