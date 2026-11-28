@@ -11,13 +11,36 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 
-// DSH 安装里提供真实的 defineTool；本地测试环境没有时退回原样定义
-let defineTool;
-try {
-    ({ defineTool } = await import('@deepseek-ai/dsh-tools'));
+/**
+ * 本地版 defineTool：把参数 DSL 转成 JSON Schema。
+ * 插件是 link 安装、不在 profile 里，import '@deepseek-ai/dsh-tools' 解析不到，
+ * 所以这里自带转换，保证注册表拿到的是合法 schema。
+ */
+function toJsonSchema(spec) {
+    const properties = {};
+    const required = [];
+    for (const [key, value] of Object.entries(spec || {})) {
+        const { required: isRequired, ...rest } = value || {};
+        properties[key] = rest;
+        if (isRequired)
+            required.push(key);
+    }
+    return {
+        type: 'object',
+        properties,
+        ...(required.length ? { required } : {}),
+        additionalProperties: false,
+    };
 }
-catch {
-    defineTool = (definition) => definition;
+
+function defineTool(options) {
+    return {
+        name: options.name,
+        description: options.description,
+        parameters: toJsonSchema(options.parameters),
+        output: { schema: options.output.schema, render: options.output.render },
+        execute: options.execute,
+    };
 }
 
 const DEFAULT_BASE = process.env.ZAWALUDUO_GATEWAY?.trim() || 'http://127.0.0.1:8787';
