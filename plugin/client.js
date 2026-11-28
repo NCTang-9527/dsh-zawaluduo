@@ -18,10 +18,10 @@ window.__ModuleLoader__.load({
             wrap: { display: 'flex', flexDirection: 'column', gap: 12, padding: '4px 0 24px' },
             bar: { display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' },
             tab: (active) => ({
-                padding: '5px 12px', borderRadius: 8, cursor: 'pointer', fontSize: 12.5,
-                border: active ? `1px solid ${ACCENT}` : BORDER,
-                background: active ? 'var(--dsw-alias-bg-selected, rgba(59,130,246,0.12))' : 'transparent',
-                color: 'inherit', fontWeight: active ? 600 : 400,
+                padding: '7px 1px 6px', borderRadius: 0, cursor: 'pointer', fontSize: 13,
+                border: 'none', background: 'transparent', color: 'inherit',
+                borderBottom: active ? '2px solid currentColor' : '2px solid transparent',
+                fontWeight: active ? 600 : 400, marginRight: 16,
             }),
             chip: (active, color) => ({
                 display: 'inline-flex', alignItems: 'center', gap: 6, padding: '4px 10px', borderRadius: 999,
@@ -682,7 +682,7 @@ window.__ModuleLoader__.load({
                     h('button', { style: { ...styles.button, marginLeft: 'auto' }, onClick: loadWorlds }, '刷新'),
                     changingRoot ? h(DirBrowser, { onPick: changeRoot, onClose: () => setChangingRoot(false) }) : null),
                 h('div', { style: styles.bar }, tabs.map(([id, label]) => h('button', {
-                    key: id, style: styles.tab(tab === id && !openFile),
+                    key: id, style: { ...styles.tab(tab === id && !openFile), ...(tab === id && !openFile ? { color: accent } : {}) },
                     onClick: () => { setTab(id); setOpenFile(null); },
                 }, label)),
                     agent ? h('span', { style: { ...styles.meta, marginLeft: 'auto' } }, `${agentMeta ? agentMeta.name : agent} · ${agentData ? (agentData.posts.length + ' 说说 · ' + agentData.diary.length + ' 日记') : ''}`) : null),
