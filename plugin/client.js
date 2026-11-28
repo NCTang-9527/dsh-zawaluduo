@@ -653,7 +653,7 @@ window.__ModuleLoader__.load({
             }
 
             const worldTabs = [['overview', '概览'], ['lore', '设定'], ['room', '房间'], ['album', '相册'], ['members', '成员']];
-            const agentTabs = [['overview', '概览'], ['persona', '人设'], ['prompt', '提示词'], ['diary', '记录'], ['album', '相册'], ['posts', '说说'], ['files', '笔记']];
+            const agentTabs = [['overview', '概览'], ['who', '她是谁'], ['persona', '人设'], ['prompt', '提示词'], ['diary', '记录'], ['album', '相册'], ['posts', '说说'], ['files', '笔记']];
             const tabs = agent ? agentTabs : worldTabs;
             const agentMeta = agentNames.find((a) => a.id === agent);
             const accent = (agentMeta && agentMeta.color) || ACCENT;
@@ -739,7 +739,9 @@ window.__ModuleLoader__.load({
                                     h(Kv, { k: '日记', v: agentData.diary.length }),
                                     h(Kv, { k: '相册', v: agentData.photos }),
                                     h(Kv, { k: '笔记 & 投稿', v: agentData.files.filter((f) => f.group !== 'identity').length })))
-                            : tab === 'persona'
+                            : tab === 'who'
+                                ? h(Editor, { world, scope: 'agent', agent, file: { path: 'who.md', name: 'who.md' } })
+                                : tab === 'persona'
                                 ? h(Editor, { world, scope: 'agent', agent, file: { path: 'persona.md', name: 'persona.md' } })
                                 : tab === 'prompt'
                                     ? h(Editor, { world, scope: 'agent', agent, file: { path: 'prompt.md', name: 'prompt.md' } })

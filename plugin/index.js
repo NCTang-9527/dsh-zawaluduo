@@ -118,6 +118,8 @@ function createAgentLayout(world, id, name, model) {
         }, null, 2) + '\n');
     if (!existsSync(join(home, 'persona.md')))
         writeFileSync(join(home, 'persona.md'), `# ${name || id}\n\n（在这里写她是谁。）\n`);
+    if (!existsSync(join(home, 'who.md')))
+        writeFileSync(join(home, 'who.md'), `# ${name || id}\n\n名字：${name || id}\n称呼：\n一句话：\n`);
     const token = randomBytes(24).toString('hex');
     mkdirSync(join(root, 'tokens'), { recursive: true });
     writeFileSync(join(root, 'tokens', `${id}.token`), token + '\n', { mode: 0o600 });
@@ -209,7 +211,7 @@ function listMarkdown(dir, prefix, depth, out, group, maxDepth = 2) {
 function listAgentFiles(world, agent) {
     const dir = agentDir(world, agent);
     const out = [];
-    for (const name of ['persona.md', 'prompt.md']) {
+    for (const name of ['who.md', 'persona.md', 'prompt.md']) {
         const file = join(dir, name);
         if (existsSync(file)) {
             try {
@@ -1128,7 +1130,12 @@ export function apply(ctx) {
                 }
                 if (path === '/file' && method === 'GET') {
                     const root = scopeRoot(world, scope, agent);
-                    const target = root ? safeJoin(resolve(root), url.searchParams.get('path')) : undefined;
+                    const relPath = url.searchParams.get('path');
+                    const target = root ? safeJoin(resolve(root), relPath) : undefined;
+                    if (target && relPath === 'who.md' && !existsSync(target)) {
+                        sendJson(res, 200, { path: relPath, text: '', missing: true });
+                        return;
+                    }
                     if (!target || !existsSync(target)) {
                         sendJson(res, 404, { error: 'no such file' });
                         return;
@@ -1151,7 +1158,8 @@ export function apply(ctx) {
                         && !relPath.startsWith('space/')
                         && !relPath.startsWith('.dsh/')
                         && !relPath.startsWith('workspace/');
-                    if (!target || !editable || !existsSync(target)) {
+                    const creatable = relPath === 'who.md';
+                    if (!target || !editable || (!existsSync(target) && !creatable)) {
                         sendJson(res, 404, { error: 'not editable' });
                         return;
                     }
