@@ -681,6 +681,36 @@ export function apply(ctx) {
                     sendJson(res, 200, { ok: true, allowedRoots: config.allowedRoots });
                     return;
                 }
+                if (path === '/agent-wake' && method === 'POST') {
+                    if (!baseRoot()) {
+                        sendJson(res, 409, { error: 'CONFIG_REQUIRED' });
+                        return;
+                    }
+                    let body;
+                    try {
+                        body = await readBody(req);
+                    }
+                    catch {
+                        sendJson(res, 400, { error: 'BAD_JSON' });
+                        return;
+                    }
+                    const targetWorld = String(body.world ?? 'default').trim();
+                    const targetAgent = String(body.agent ?? '').trim();
+                    if (!validId(targetWorld) || !validId(targetAgent)) {
+                        sendJson(res, 400, { error: 'BAD_ID' });
+                        return;
+                    }
+                    const home = agentDir(targetWorld, targetAgent);
+                    const meta = readJson(join(home, 'agent.json'));
+                    const status = await sessionStatus(ctx, home, meta ?? {});
+                    if (!status.valid) {
+                        sendJson(res, 409, { error: 'NO_SESSION', message: '没有可用的会话：' + (status.reason || 'missing') });
+                        return;
+                    }
+                    const woke = await wakeAgent(ctx, status.id, WAKE_TEXT);
+                    sendJson(res, woke ? 200 : 500, { ok: woke, sessionId: status.id, woke });
+                    return;
+                }
                 if (path === '/agent-session' && method === 'POST') {
                     if (!baseRoot()) {
                         sendJson(res, 409, { error: 'CONFIG_REQUIRED' });
