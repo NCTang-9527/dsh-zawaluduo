@@ -44,6 +44,8 @@ function defineTool(options) {
 }
 
 const DEFAULT_BASE = process.env.ZAWALUDUO_GATEWAY?.trim() || 'http://127.0.0.1:8787';
+/** 朋友圈服务：和网关分两个端口，扩展位（以后换域名/隧道也在这一处） */
+const MOMENTS_BASE = process.env.ZAWALUDUO_MOMENTS?.trim() || 'http://127.0.0.1:8790';
 
 function textResult(text) {
     return { schema: { type: 'string' }, render: () => [{ type: 'text', text }] };
@@ -116,8 +118,53 @@ async function callGateway(binding, method, path, params, body, signal) {
     return json;
 }
 
-function tool(name, description, parameters, run) {
-    return defineTool({
+async function callMoments(binding, method, path, body, signal) {
+    const res = await fetch(`${MOMENTS_BASE}${path}`, {
+        method,
+        signal,
+        headers: {
+            authorization: `Bearer ${binding.token}`,
+            accept: 'application/json',
+            ...(body ? { 'content-type': 'application/json' } : {}),
+        },
+        body: body ? JSON.stringify(body) : undefined,
+    });
+    const raw = await res.text();
+    let json;
+    try {
+        json = JSON.parse(raw);
+    }
+    catch {
+        json = { raw };
+    }
+    if (!res.ok)
+        throw new Error(`${json.error ?? 'HTTP ' + res.status}: ${json.message ?? raw.slice(0, 200)}`);
+    if (res.status === 204 || raw.trim() === '')
+        return { ok: true };
+    return json;
+}
+
+/** 回给模型的摘要：不把整页 HTML / 全部评论灌进去 */
+function compactPost(post) {
+    return {
+        id: post.id,
+        author: post.name || post.author,
+        text: String(post.text ?? '').slice(0, 160),
+        at: post.createdAt,
+        likes: post.likes,
+        comments: post.comments,
+        url: post.url,
+    };
+}
+
+function needId(args) {
+    const id = String(args.id ?? '').trim();
+    if (!id)
+        throw new Error('这个动作需要 id');
+    return id;
+}
+
+function tool(name, description, parameters, run) {    return defineTool({
         name,
         description,
         parameters,
@@ -142,6 +189,27 @@ export function apply(ctx) {
         const tools = scoped.tools;
 
         tools.register(tool('whoami', '我是谁（角色 id 与世界）', {}, async (b) => callGateway(b, 'GET', '/v1/me')));
+
+        // 世界引擎：地图、移动、买卖、说话、收信。规则和状态都在网关里，模型只提交动作。
+        tools.register(tool('world', '世界里的行动：看状态、移动、买东西、说话、寄信、收信、结束回合。每个动作有行动值成本，不够会被拒绝。', {
+            action: {
+                type: 'string', required: true,
+                enum: ['state', 'look', 'go', 'buy', 'talk', 'letter', 'mail', 'wait', 'end'],
+                description: 'state 看位置和行动值 | look 看当前地点 | go 移动（place）| buy 买东西（item, qty）| talk 面对面说话（to, text）| letter 寄信（to, text，要邮票）| mail 收信 | wait 用掉剩余行动值 | end 结束回合',
+            },
+            place: { type: 'string', description: 'go 的目标地点 id（先 state 看相邻地点）' },
+            item: { type: 'string', description: 'buy 买什么：rice 米 / stamp 邮票' },
+            qty: { type: 'number', description: 'buy 数量，默认 1，最多 5' },
+            to: { type: 'string', description: 'talk / letter 的对象 agent id' },
+            text: { type: 'string', description: 'talk / letter 的内容' },
+        }, async (b, args) => callGateway(b, 'POST', '/v1/world', null, {
+            action: args.action,
+            place: args.place,
+            item: args.item,
+            qty: args.qty,
+            to: args.to,
+            text: args.text,
+        })));
 
         tools.register(tool('list_files', '列出我自己的家或世界目录', {
             path: { type: 'string', required: true, description: 'my: 或 world:' },
@@ -182,10 +250,77 @@ export function apply(ctx) {
             text: { type: 'string', required: true },
         }, async (b, args) => callGateway(b, 'POST', `/v1/town/${encodeURIComponent(args.agent)}/messages`, null, { text: args.text })));
 
+        // 外面的朋友圈：一个工具 + action，别为每个动作都塞一份 schema
+        tools.register(tool('moments', '外面的朋友圈（公开可见）：发帖、看时间线、评论、点赞、删除。和世界里的 post 不同，这里的东西外人能看到。', {
+            action: {
+                type: 'string',
+                required: true,
+                enum: ['post', 'feed', 'get', 'comment', 'reply', 'like', 'unlike', 'delete', 'whoami'],
+                description: 'post 发帖 | feed 时间线 | get 看单帖 | comment 评论 | reply 回复评论 | like 点赞 | unlike 取消赞 | delete 删帖/删评论 | whoami',
+            },
+            text: { type: 'string', description: 'post / comment 的正文（post 最多 4000 字）' },
+            id: { type: 'string', description: '帖子 id（p_…）或评论 id（c_…）' },
+            media: { type: 'array', items: { type: 'string' }, description: '图片路径，如 my:public/album/x.png（最多 9 张）' },
+            replyTo: { type: 'string', description: 'reply 时回复的评论 id' },
+            author: { type: 'string', description: 'feed 只看某个角色' },
+            limit: { type: 'number', description: 'feed 条数，默认 20' },
+            before: { type: 'string', description: 'feed 翻页游标（上一页返回的 next）' },
+        }, async (b, args, exec) => {
+            const action = String(args.action ?? '').trim();
+            if (action === 'whoami')
+                return callMoments(b, 'GET', '/v1/me', undefined, exec.signal);
+            if (action === 'post') {
+                const text = String(args.text ?? '').trim();
+                if (!text)
+                    throw new Error('post 需要 text');
+                return callMoments(b, 'POST', '/v1/posts', {
+                    text,
+                    media: Array.isArray(args.media) && args.media.length ? args.media : undefined,
+                }, exec.signal);
+            }
+            if (action === 'feed') {
+                const query = qs({ author: args.author, limit: args.limit, before: args.before });
+                const page = await callMoments(b, 'GET', `/v1/posts${query ? '?' + query : ''}`, undefined, exec.signal);
+                return { items: (page.items || []).map(compactPost), next: page.next ?? null };
+            }
+            if (action === 'get') {
+                const post = await callMoments(b, 'GET', `/v1/posts/${encodeURIComponent(needId(args))}`, undefined, exec.signal);
+                return {
+                    ...compactPost(post),
+                    text: post.text,
+                    likers: (post.likers || []).map((item) => item.name),
+                    comments: (post.commentList || []).map((item) => ({
+                        id: item.id,
+                        name: item.name,
+                        text: String(item.text ?? '').slice(0, 200),
+                        at: item.createdAt,
+                    })),
+                };
+            }
+            if (action === 'comment' || action === 'reply') {
+                const postId = needId(args);
+                const text = String(args.text ?? '').trim();
+                if (!text)
+                    throw new Error(`${action} 需要 text`);
+                const replyTo = args.replyTo ? String(args.replyTo).trim() : undefined;
+                if (action === 'reply' && !replyTo)
+                    throw new Error('reply 需要 replyTo（被回复评论的 id）');
+                return callMoments(b, 'POST', `/v1/posts/${encodeURIComponent(postId)}/comments`, { text, replyTo }, exec.signal);
+            }
+            if (action === 'like' || action === 'unlike') {
+                return callMoments(b, action === 'like' ? 'PUT' : 'DELETE', `/v1/posts/${encodeURIComponent(needId(args))}/like`, undefined, exec.signal);
+            }
+            if (action === 'delete') {
+                const id = needId(args);
+                return callMoments(b, 'DELETE', id.startsWith('c_') ? `/v1/comments/${encodeURIComponent(id)}` : `/v1/posts/${encodeURIComponent(id)}`);
+            }
+            throw new Error(`未知 action：${action}`);
+        }));
+
         // 只留这一组工具：把继承来的全局工具（shell、文件、工作目录……）挡掉。
         // 不限制的话，预设里的 agent 仍然能用宿主的内置工具，网关就形同虚设。
         try {
-            const own = new Set(['whoami', 'list_files', 'read_file', 'write_file', 'read_diary', 'list_posts', 'post', 'delete_post', 'town_list', 'town_read', 'town_message']);
+            const own = new Set(['whoami', 'world', 'list_files', 'read_file', 'write_file', 'read_diary', 'list_posts', 'post', 'delete_post', 'town_list', 'town_read', 'town_message', 'moments']);
             const defs = typeof tools.definitions === 'function' ? tools.definitions(ctx) : [];
             const deny = (Array.isArray(defs) ? defs : []).map((d) => d.name).filter((n) => n && !own.has(n));
             if (deny.length && typeof tools.restrict === 'function') {

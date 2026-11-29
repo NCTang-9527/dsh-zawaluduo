@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "THE WORLD",
-    "description": "在 DSH 里看她的空间：说说、日记、相册、房间。",
+    "description": "设置里的世界控制台：建世界、建角色，改人设与提示词，读日记、相册和说说，管理世界的运行服务。",
     "detail": "docs/DETAIL.md"
   }
 }

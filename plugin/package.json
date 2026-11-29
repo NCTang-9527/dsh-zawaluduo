@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "THE WORLD: read-only view of her space (timeline, diary, album, room) inside DeepSeek Harness.",
+  "description": "THE WORLD: world console for DeepSeek Harness — worlds, characters, persona, diaries, albums, posts and world services.",
   "exports": {
     ".": "./index.js",
     "./client": "./client.js",

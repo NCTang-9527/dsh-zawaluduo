@@ -1,4 +1,4 @@
-﻿/**
+/**
  * THE WORLD · Host 半边（v2 结构）
  *
  * 数据根：<DSH_HOME>/zawaluduo/worlds/<world>/
@@ -10,6 +10,9 @@
  *   GET    /health
  *   GET    /worlds
  *   GET    /world?world=
+ *   POST   /world-start                            {"world":"…"}
+ *   POST   /world-stop                             {"world":"…"}
+ *   POST   /service-start | /service-stop          {"world":"…","id":"…"}
  *   GET    /agent?world=&agent=
  *   GET    /file?world=&scope=world|agent&agent=&path=
  *   PUT    /file?world=&scope=&agent=&path=          {"text":"…"}
@@ -17,11 +20,16 @@
  *   GET    /photo?world=&scope=&agent=&path=
  *   POST   /posts?world=&agent=                     {"text":"…"}
  *   DELETE /posts/<index>?world=&agent=
+ *
+ * 世界启停：先检测/启停常驻服务（gateway、reader、services.json 里的 commands），再管角色会话。
  */
-import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
+import { spawn } from 'node:child_process';
+import { createConnection } from 'node:net';
 import { homedir } from 'node:os';
 import { extname, join, resolve, sep, dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 const PREFIX = '/dsh-zawaluduo';
 const IMAGE_EXT = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif']);
@@ -185,6 +193,560 @@ function removeAgentData(world, agent) {
     return true;
 }
 
+// ---------- 世界服务：检测 + 启停 ----------
+
+const PLUGIN_DIR = dirname(fileURLToPath(import.meta.url));
+/** 启动后等就绪的时间；起一个 HTTP 服务通常 1–2 秒 */
+const SERVICE_READY_MS = 10000;
+const SERVICE_STOP_MS = 6000;
+/** 正在启停的世界：连点两次不能起两个进程 */
+const worldOps = new Set();
+
+function resolveMaybe(value) {
+    if (typeof value !== 'string' || !value.trim())
+        return undefined;
+    const raw = value.trim();
+    return raw.startsWith('~') ? join(homedir(), raw.slice(1)) : resolve(raw);
+}
+
+function firstExisting(candidates) {
+    for (const candidate of candidates) {
+        if (candidate && existsSync(candidate))
+            return candidate;
+    }
+    return undefined;
+}
+
+function runFile(world, service) {
+    return join(baseRoot(), 'run', `${world}.${service}.json`);
+}
+
+function logFile(world, service) {
+    return join(baseRoot(), 'logs', `${world}.${service}.log`);
+}
+
+function readPidRecord(world, service) {
+    const record = readJson(runFile(world, service));
+    if (!record || !Number.isInteger(record.pid) || record.pid <= 0)
+        return undefined;
+    return record;
+}
+
+function pidAlive(pid) {
+    try {
+        process.kill(pid, 0);
+        return true;
+    }
+    catch {
+        return false;
+    }
+}
+
+/** 端口能不能连上：连上就算活着（HTTP 401 也算） */
+function tcpOpen(host, port, timeout = 700) {
+    return new Promise((resolveProbe) => {
+        let done = false;
+        const socket = createConnection({ host: host || '127.0.0.1', port });
+        const finish = (value) => {
+            if (done)
+                return;
+            done = true;
+            try {
+                socket.destroy();
+            }
+            catch { /* ignore */ }
+            resolveProbe(value);
+        };
+        socket.setTimeout(timeout);
+        socket.once('connect', () => finish(true));
+        socket.once('timeout', () => finish(false));
+        socket.once('error', () => finish(false));
+    });
+}
+
+/** 没有端口就探 HTTP：有响应（哪怕 401/403）就说明服务是活的 */
+async function httpAlive(url, timeout = 900) {
+    try {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), timeout);
+        try {
+            await fetch(url, { signal: controller.signal });
+            return true;
+        }
+        finally {
+            clearTimeout(timer);
+        }
+    }
+    catch {
+        return false;
+    }
+}
+
+function nodeBinary(config) {
+    const explicit = resolveMaybe(config.node);
+    if (explicit && existsSync(explicit))
+        return { command: explicit, env: {} };
+    const envNode = resolveMaybe(process.env.ZAWALUDUO_NODE);
+    if (envNode && existsSync(envNode))
+        return { command: envNode, env: {} };
+    // 桌面版的 execPath 是 Electron，加这个变量才按 node 跑
+    if (process.versions.electron)
+        return { command: process.execPath, env: { ELECTRON_RUN_AS_NODE: '1' } };
+    return { command: process.execPath, env: {} };
+}
+
+function servicesConfig(world) {
+    const root = baseRoot();
+    if (!root)
+        return { commands: [] };
+    const rootLevel = readJson(join(root, 'services.json')) ?? {};
+    const worldLevel = readJson(join(worldDir(world), 'services.json')) ?? {};
+    const commands = [
+        ...(Array.isArray(rootLevel.commands) ? rootLevel.commands : []),
+        ...(Array.isArray(worldLevel.commands) ? worldLevel.commands : []),
+    ];
+    return { ...rootLevel, ...worldLevel, commands };
+}
+
+/**
+ * 自动检测这个世界有哪些服务：网关、窗户、以及 services.json 里声明的命令。
+ * 返回的描述不碰进程，只描述「是什么、怎么起、开没开」。
+ */
+function detectServices(world) {
+    const root = baseRoot();
+    if (!root)
+        return [];
+    const config = servicesConfig(world);
+    const node = nodeBinary(config);
+    const services = [];
+
+    // 能力网关：有 gateway.json 就算配置好了
+    const gateway = config.gateway && typeof config.gateway === 'object' ? config.gateway : {};
+    const gatewayConfig = firstExisting([
+        resolveMaybe(gateway.config),
+        join(root, 'gateway.json'),
+        join(worldDir(world), 'gateway.json'),
+        join(worldDir(world), 'gateway', 'config.json'),
+    ]);
+    const gatewayScript = firstExisting([
+        resolveMaybe(gateway.script),
+        join(dirname(PLUGIN_DIR), 'gateway', 'server.mjs'),
+        join(root, 'gateway', 'server.mjs'),
+    ]);
+    const gatewayRaw = gatewayConfig ? (readJson(gatewayConfig) ?? {}) : {};
+    const gatewayHost = String(gateway.host || gatewayRaw.bind || '127.0.0.1');
+    const gatewayPort = Number(gateway.port || gatewayRaw.port || 8787);
+    services.push({
+        id: 'gateway',
+        name: gateway.name || '能力网关',
+        kind: 'builtin',
+        available: Boolean(gatewayScript && gatewayConfig),
+        enabled: gateway.enabled !== false && Boolean(gatewayScript && gatewayConfig),
+        reason: !gatewayScript
+            ? '找不到 gateway/server.mjs'
+            : (!gatewayConfig
+                ? '没有 gateway.json（网关配置），先在「根目录」里配好'
+                : (gateway.enabled === false ? '已禁用：services.json 里 gateway.enabled 为 false' : undefined)),
+        command: node.command,
+        args: gatewayScript && gatewayConfig ? [gatewayScript, '--config', gatewayConfig] : [],
+        cwd: gatewayScript ? dirname(gatewayScript) : root,
+        env: node.env,
+        host: gatewayHost,
+        port: Number.isFinite(gatewayPort) && gatewayPort > 0 ? gatewayPort : 8787,
+        healthUrl: undefined,
+        logFile: logFile(world, 'gateway'),
+        pidFile: runFile(world, 'gateway'),
+    });
+
+    // 世界窗户（只读网页）：显式打开才随世界启停
+    const reader = config.reader && typeof config.reader === 'object' ? config.reader : {};
+    const readerScript = firstExisting([
+        resolveMaybe(reader.script),
+        join(dirname(PLUGIN_DIR), 'server', 'server.mjs'),
+        join(root, 'server', 'server.mjs'),
+    ]);
+    const readerPort = Number(reader.port || 8080);
+    const readerHost = String(reader.host || '127.0.0.1');
+    const readerRoot = resolveMaybe(reader.root) ?? worldDir(world);
+    const readerOn = reader.enabled === true && Boolean(readerScript);
+    services.push({
+        id: 'reader',
+        name: reader.name || '世界窗户',
+        kind: 'builtin',
+        available: Boolean(readerScript),
+        enabled: readerOn,
+        reason: reader.enabled === true
+            ? (readerScript ? undefined : '找不到 server/server.mjs')
+            : '未启用：services.json 里把 reader.enabled 设为 true 才会随世界启停',
+        command: node.command,
+        args: readerScript ? [readerScript, '--root', readerRoot, '--port', String(readerPort), '--host', readerHost] : [],
+        cwd: readerScript ? dirname(readerScript) : root,
+        env: node.env,
+        host: readerHost,
+        port: Number.isFinite(readerPort) && readerPort > 0 ? readerPort : 8080,
+        healthUrl: `http://${readerHost}:${Number.isFinite(readerPort) && readerPort > 0 ? readerPort : 8080}/health`,
+        logFile: logFile(world, 'reader'),
+        pidFile: runFile(world, 'reader'),
+    });
+
+    // 朋友圈（moments）：有 moments.json 就算配置好了；agent 发帖、外部可看
+    const moments = config.moments && typeof config.moments === 'object' ? config.moments : {};
+    const momentsConfig = firstExisting([
+        resolveMaybe(moments.config),
+        join(root, 'moments.json'),
+        join(worldDir(world), 'moments.json'),
+    ]);
+    const momentsScript = firstExisting([
+        resolveMaybe(moments.script),
+        join(dirname(PLUGIN_DIR), 'moments', 'server.mjs'),
+        join(root, 'moments', 'server.mjs'),
+    ]);
+    const momentsRaw = momentsConfig ? (readJson(momentsConfig) ?? {}) : {};
+    const momentsPort = Number(moments.port || momentsRaw.port || 8790);
+    const momentsHost = String(moments.host || momentsRaw.bind || '127.0.0.1');
+    services.push({
+        id: 'moments',
+        name: moments.name || '朋友圈',
+        kind: 'builtin',
+        available: Boolean(momentsScript && momentsConfig),
+        enabled: moments.enabled !== false && Boolean(momentsScript && momentsConfig),
+        reason: !momentsScript
+            ? '找不到 moments/server.mjs'
+            : (!momentsConfig
+                ? '没有 moments.json（朋友圈配置）'
+                : (moments.enabled === false ? '已禁用：services.json 里 moments.enabled 为 false' : undefined)),
+        command: node.command,
+        args: momentsScript && momentsConfig ? [momentsScript, '--config', momentsConfig] : [],
+        cwd: momentsScript ? dirname(momentsScript) : root,
+        env: node.env,
+        host: momentsHost,
+        port: Number.isFinite(momentsPort) && momentsPort > 0 ? momentsPort : 8790,
+        healthUrl: undefined,
+        logFile: logFile(world, 'moments'),
+        pidFile: runFile(world, 'moments'),
+    });
+
+    // services.json 里声明的额外命令（QQ 网关之类以后挂这里）
+    for (const item of config.commands) {
+        if (!item || typeof item !== 'object' || !validId(item.id))
+            continue;
+        const command = String(item.command ?? '').trim();
+        const port = Number(item.port);
+        services.push({
+            id: item.id,
+            name: typeof item.name === 'string' && item.name ? item.name : item.id,
+            kind: 'command',
+            available: Boolean(command),
+            enabled: item.enabled === true,
+            reason: !command
+                ? '缺少 command'
+                : (item.enabled === true ? undefined : '未启用：把这条命令的 enabled 设为 true 才随世界启停'),
+            command,
+            args: Array.isArray(item.args) ? item.args.map((arg) => String(arg)) : [],
+            cwd: resolveMaybe(item.cwd) ?? root,
+            env: { ...node.env, ...(item.env && typeof item.env === 'object' ? item.env : {}) },
+            host: typeof item.host === 'string' ? item.host : undefined,
+            port: Number.isFinite(port) && port > 0 ? port : undefined,
+            healthUrl: typeof item.healthUrl === 'string' ? item.healthUrl : undefined,
+            logFile: logFile(world, item.id),
+            pidFile: runFile(world, item.id),
+        });
+    }
+
+    return services;
+}
+
+/** 一个服务现在的样子：不启动任何东西，只探测 */
+async function describeService(world, service) {
+    const record = readPidRecord(world, service.id);
+    const owned = Boolean(record) && pidAlive(record.pid);
+    let reachable = false;
+    if (service.port)
+        reachable = await tcpOpen(service.host, service.port);
+    else if (service.healthUrl)
+        reachable = await httpAlive(service.healthUrl);
+    const running = owned || reachable;
+    const external = !owned && reachable;
+    let status = 'stopped';
+    if (!service.available)
+        status = 'unavailable';
+    else if (owned && service.port && !reachable)
+        status = 'starting';
+    else if (external)
+        status = 'external';
+    else if (running)
+        status = 'running';
+    return {
+        id: service.id,
+        name: service.name,
+        kind: service.kind,
+        available: service.available,
+        enabled: service.enabled,
+        reason: service.reason,
+        host: service.host,
+        port: service.port,
+        healthUrl: service.healthUrl,
+        log: service.logFile,
+        running,
+        external,
+        pid: owned ? record.pid : undefined,
+        startedAt: owned ? record.at : undefined,
+        status,
+    };
+}
+
+function logTail(service, max = 600) {
+    try {
+        return readFileSync(service.logFile, 'utf8').slice(-max).trim();
+    }
+    catch {
+        return '';
+    }
+}
+
+/**
+ * 等我们刚起的那个进程就绪：它还活着 + 端口/health 能连上。
+ * 它先死了而端口却是通的，说明端口被别人占了，不能算启动成功。
+ */
+async function waitServiceReady(world, service, pid, timeout) {
+    const probe = service.port
+        ? () => tcpOpen(service.host, service.port)
+        : (service.healthUrl ? () => httpAlive(service.healthUrl) : async () => true);
+    const deadline = Date.now() + timeout;
+    while (Date.now() < deadline) {
+        if (!pidAlive(pid))
+            return { ready: false, conflict: Boolean(service.port || service.healthUrl) && await probe() };
+        if (await probe())
+            return { ready: true, conflict: false };
+        await new Promise((wake) => setTimeout(wake, 300));
+    }
+    return { ready: false, conflict: false };
+}
+
+async function startService(world, service) {
+    const before = await describeService(world, service);
+    if (before.running)
+        return { ...before, ok: true, already: true };
+    if (!service.available)
+        return { ...before, ok: false, error: service.reason || '服务不可用' };
+
+    mkdirSync(dirname(service.logFile), { recursive: true });
+    mkdirSync(dirname(service.pidFile), { recursive: true });
+    let descriptor;
+    try {
+        descriptor = openSync(service.logFile, 'a');
+    }
+    catch (error) {
+        return { ...before, ok: false, status: 'failed', error: `打不开日志文件：${String(error && error.message || error)}` };
+    }
+
+    let spawnedPid;
+    let spawnError;
+    try {
+        const child = spawn(service.command, service.args, {
+            cwd: service.cwd,
+            env: { ...process.env, ...service.env },
+            detached: true,
+            windowsHide: true,
+            stdio: ['ignore', descriptor, descriptor],
+        });
+        child.on('error', (error) => { spawnError = error; });
+        child.unref();
+        spawnedPid = child.pid;
+        writeFileSync(service.pidFile, JSON.stringify({
+            pid: spawnedPid,
+            at: new Date().toISOString(),
+            command: service.command,
+            args: service.args,
+        }, null, 2) + '\n', 'utf8');
+    }
+    catch (error) {
+        return { ...before, ok: false, status: 'failed', error: String(error && error.message || error) };
+    }
+    finally {
+        try {
+            closeSync(descriptor);
+        }
+        catch { /* 已经关过 */ }
+    }
+
+    const waited = Number.isInteger(spawnedPid)
+        ? await waitServiceReady(world, service, spawnedPid, SERVICE_READY_MS)
+        : { ready: false, conflict: false };
+    const after = await describeService(world, service);
+    if (waited.ready)
+        return { ...after, ok: true };
+
+    // 进程还活着只是没就绪：留着 pid，才能停得掉
+    const spawnedAlive = Number.isInteger(spawnedPid) && pidAlive(spawnedPid);
+    if (!spawnedAlive) {
+        try {
+            rmSync(service.pidFile, { force: true });
+        }
+        catch { /* ignore */ }
+    }
+    return {
+        ...after,
+        ok: false,
+        status: waited.conflict ? 'occupied' : (spawnedAlive ? 'starting' : 'failed'),
+        error: waited.conflict
+            ? `端口 ${service.port} 被别的进程占用了`
+            : (spawnedAlive
+                ? '启动超时：进程还活着，但端口还没就绪'
+                : ((spawnError && String(spawnError.message || spawnError)) || logTail(service) || '启动后没有就绪')),
+    };
+}
+
+async function killProcessTree(pid) {
+    if (!pidAlive(pid))
+        return true;
+    if (process.platform === 'win32') {
+        // 先试整棵树（服务可能自己再开子进程）；受限环境里 taskkill 可能起不来，
+        // 所以无论它成不成，下面都还要直接 terminate 一次
+        await new Promise((resolveKill) => {
+            let settled = false;
+            const done = () => {
+                if (!settled) {
+                    settled = true;
+                    resolveKill();
+                }
+            };
+            try {
+                const killer = spawn('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' });
+                killer.on('error', done);
+                killer.on('exit', done);
+                setTimeout(done, 3000);
+            }
+            catch {
+                done();
+            }
+        });
+        if (!pidAlive(pid))
+            return true;
+        try {
+            process.kill(pid);
+        }
+        catch { /* 已经没了 */ }
+        await new Promise((wake) => setTimeout(wake, 600));
+        if (!pidAlive(pid))
+            return true;
+        try {
+            process.kill(pid, 'SIGKILL');
+        }
+        catch { /* 已经没了 */ }
+    }
+    else {
+        try {
+            process.kill(-pid, 'SIGTERM');
+        }
+        catch {
+            try {
+                process.kill(pid, 'SIGTERM');
+            }
+            catch { /* 已经没了 */ }
+        }
+        await new Promise((wake) => setTimeout(wake, 1200));
+        if (pidAlive(pid)) {
+            try {
+                process.kill(-pid, 'SIGKILL');
+            }
+            catch {
+                try {
+                    process.kill(pid, 'SIGKILL');
+                }
+                catch { /* 已经没了 */ }
+            }
+        }
+    }
+    return !pidAlive(pid);
+}
+
+async function stopService(world, service) {
+    const before = await describeService(world, service);
+    if (!before.running) {
+        try {
+            rmSync(service.pidFile, { force: true });
+        }
+        catch { /* ignore */ }
+        return { ...before, ok: true, already: true, status: 'stopped' };
+    }
+    if (!before.pid) {
+        return {
+            ...before,
+            ok: false,
+            status: 'external',
+            error: `${service.port ? `端口 ${service.port} ` : ''}上的${service.name}不是这个控制台启动的，请手动停`,
+        };
+    }
+
+    await killProcessTree(before.pid);
+    const deadline = Date.now() + SERVICE_STOP_MS;
+    while (Date.now() < deadline) {
+        const state = await describeService(world, service);
+        if (!state.running)
+            break;
+        await new Promise((wake) => setTimeout(wake, 250));
+    }
+    try {
+        rmSync(service.pidFile, { force: true });
+    }
+    catch { /* ignore */ }
+    const after = await describeService(world, service);
+    return {
+        ...after,
+        ok: !after.running,
+        status: after.running ? 'stopping' : 'stopped',
+        error: after.running ? '进程还没退干净' : undefined,
+    };
+}
+
+async function serviceStates(world) {
+    const states = [];
+    for (const service of detectServices(world))
+        states.push(await describeService(world, service));
+    return states;
+}
+
+/** 启停都串行化：同一个世界同时只允许一次操作 */
+async function startServicesLocked(world) {
+    if (worldOps.has(world))
+        return { busy: true, results: [] };
+    worldOps.add(world);
+    try {
+        const results = [];
+        for (const service of detectServices(world).filter((item) => item.enabled))
+            results.push(await startService(world, service));
+        return { busy: false, results };
+    }
+    finally {
+        worldOps.delete(world);
+    }
+}
+
+async function stopServicesLocked(world) {
+    if (worldOps.has(world))
+        return { busy: true, results: [] };
+    worldOps.add(world);
+    try {
+        const results = [];
+        for (const service of detectServices(world)) {
+            const state = await describeService(world, service);
+            if (!state.running)
+                continue;
+            // 不是我们起的进程：留在那儿，只记一笔，不当成失败
+            if (!state.pid) {
+                results.push({ ...state, ok: true, skipped: 'external', reason: '外部启动的进程，未处理' });
+                continue;
+            }
+            results.push(await stopService(world, service));
+        }
+        return { busy: false, results };
+    }
+    finally {
+        worldOps.delete(world);
+    }
+}
+
 // ---------- 文件 ----------
 
 function safeJoin(rootReal, relPath) {
@@ -195,6 +757,15 @@ function safeJoin(rootReal, relPath) {
     if (target !== base && !target.startsWith(base + sep))
         return undefined;
     return target;
+}
+
+/** 控制台不伺候的路径：点开头的（.dsh/、.gateway-token…）和 workspace/ */
+function isHiddenPath(relPath) {
+    if (typeof relPath !== 'string' || !relPath)
+        return true;
+    if (relPath === 'workspace' || relPath.startsWith('workspace/'))
+        return true;
+    return relPath.split('/').some((part) => part.startsWith('.'));
 }
 
 function scopeRoot(world, scope, agent) {
@@ -275,12 +846,98 @@ function writeText(file, text) {
     }
 }
 
+/** 房间里的角色身份文件：属于角色，不属于世界；世界层不展示 */
+const ROOM_IDENTITY_FILES = new Set(['我是谁.md', 'who.md', 'persona.md', 'prompt.md']);
+
+/** 世界层的内容：设定（lore）、房间（room 顶层 md），并把身份文件挑出来 */
+function worldFileList(world) {
+    const lore = [];
+    listMarkdown(join(worldDir(world), 'shared', 'lore'), 'lore', 0, lore, 'lore');
+    const room = [];
+    listMarkdown(join(worldDir(world), 'shared', 'room'), 'room', 0, room, 'room', 0);
+    const roomDocs = [];
+    const roomIgnored = [];
+    for (const item of room) {
+        if (ROOM_IDENTITY_FILES.has(item.name))
+            roomIgnored.push(item.name);
+        else
+            roomDocs.push(item);
+    }
+    return { lore, roomDocs, roomIgnored };
+}
+
+/** 世界主文件（shared/world.md）：可能还没写 */
+function worldDocInfo(world) {
+    const file = join(worldDir(world), 'shared', 'world.md');
+    let bytes = 0;
+    try {
+        if (existsSync(file))
+            bytes = statSync(file).size;
+    }
+    catch { /* ignore */ }
+    return { path: 'world.md', exists: existsSync(file), bytes };
+}
+
+// ---------- 编年史（世界大事记，按天一个文件） ----------
+
+const CHRONICLE_DAY = /^\d{4}-\d{2}-\d{2}$/;
+
+function chronicleDir(world) {
+    return join(worldDir(world), 'chronicle');
+}
+function chronicleFile(world, day) {
+    return join(chronicleDir(world), `${day}.md`);
+}
+/** 有编年史的日子，新的在前。 */
+function chronicleDays(world) {
+    try {
+        return readdirSync(chronicleDir(world))
+            .filter((name) => name.endsWith('.md') && CHRONICLE_DAY.test(name.slice(0, -3)))
+            .map((name) => name.slice(0, -3))
+            .sort()
+            .reverse();
+    }
+    catch {
+        return [];
+    }
+}
+function readChronicle(world, day) {
+    if (!CHRONICLE_DAY.test(String(day ?? '')))
+        return undefined;
+    return readTextSafe(chronicleFile(world, day));
+}
+/**
+ * 追加一条。格式固定成「时间段 · 参与者 + 起因/经过/结果/证据」，
+ * 证据是 memory ref（m1.…），方便点回原文。
+ */
+function appendChronicle(world, entry) {
+    const dir = chronicleDir(world);
+    mkdirSync(dir, { recursive: true });
+    const file = chronicleFile(world, entry.day);
+    const head = existsSync(file) ? readFileSync(file, 'utf8') : `# ${entry.day}\n`;
+    const lines = [`\n## ${entry.period ? entry.period + ' · ' : ''}${entry.who}`];
+    for (const [label, value] of [['起因', entry.cause], ['经过', entry.middle], ['结果', entry.result]]) {
+        if (value)
+            lines.push(`- ${label}：${value}`);
+    }
+    if (entry.refs)
+        lines.push(`- 证据：${entry.refs}`);
+    writeFileSync(file, head + lines.join('\n') + '\n', 'utf8');
+    writeFileSync(join(dir, '.state.json'), JSON.stringify({ lastDay: entry.day, updatedAt: new Date().toISOString() }, null, 2) + '\n', 'utf8');
+    return file;
+}
+
+/** 允许控制台新建的设定文件：lore/ 下的一级 .md */function isNewLorePath(relPath) {
+    if (typeof relPath !== 'string' || !relPath.startsWith('lore/') || !relPath.endsWith('.md'))
+        return false;
+    const name = relPath.slice('lore/'.length);
+    return name.length > 3 && !name.includes('/') && !/[\\:*?"<>|]/.test(name);
+}
+
 function fileList(world, scope, agent) {
     if (scope === 'world') {
-        const out = [];
-        listMarkdown(join(worldDir(world), 'shared', 'lore'), 'lore', 0, out, 'lore');
-        listMarkdown(join(worldDir(world), 'shared', 'room'), 'room', 0, out, 'room', 0);
-        return out;
+        const { lore, roomDocs } = worldFileList(world);
+        return [...lore, ...roomDocs];
     }
     return listAgentFiles(world, agent);
 }
@@ -460,6 +1117,54 @@ function readBody(req) {
     });
 }
 
+/**
+ * 鉴权：不自己造一套，直接问 DSH 的 connection 服务。
+ *   - 浏览器：带着 DSH 自己的会话 cookie 来，admit() 认 cookie、也做 Host/Origin 同源检查；
+ *   - 脚本 / 远端：先 GET /connect?token=… 换一份 API cookie，再带着它请求；
+ *   - 拿不到 connection 服务就拒绝服务（宁可不给，也不裸奔）。
+ * /health 不在这里管：它只回一个 ok，不带任何数据。
+ */
+function authorizeRequest(ctx, req, res) {
+    const connection = ctx.get('connection');
+    if (!connection || typeof connection.admit !== 'function') {
+        sendJson(res, 503, {
+            error: 'AUTH_UNAVAILABLE',
+            message: '这个配置里没有 DSH connection 服务，控制台不会在没有鉴权的情况下提供服务',
+        });
+        return false;
+    }
+    let admission;
+    try {
+        admission = connection.admit(req);
+    }
+    catch (error) {
+        sendJson(res, 401, {
+            error: 'UNAUTHORIZED',
+            message: `鉴权失败：${String(error && error.message || error)}`,
+        });
+        return false;
+    }
+    const rejection = admission && admission.rejection;
+    if (rejection) {
+        sendJson(res, rejection === 403 ? 403 : 401, {
+            error: rejection === 403 ? 'FORBIDDEN' : 'UNAUTHORIZED',
+            message: rejection === 403
+                ? '请求没过 DSH 的同源检查（Host/Origin 对不上）'
+                : '需要 DSH 登录态：从 DSH 页面打开控制台，或先 GET /connect?token=… 换 API cookie',
+        });
+        return false;
+    }
+    const principal = admission && admission.peer && admission.peer.principal;
+    if (principal && principal.kind && principal.kind !== 'owner') {
+        sendJson(res, 403, {
+            error: 'FORBIDDEN',
+            message: '只有 owner 身份能操作世界控制台',
+        });
+        return false;
+    }
+    return true;
+}
+
 function servePhoto(req, res, world, scope, agent, relPath) {
     const root = scope === 'agent'
         ? join(agentDir(world, agent), 'public', 'album')
@@ -535,6 +1240,423 @@ function makeUserMessage(text) {
         return value;
     };
     return freeze(structuredClone(message));
+}
+
+// ---------- 钟（看门狗）与花费 ----------
+
+/** 默认让她记什么：只记事实，写完就停，别回话。 */
+const DEFAULT_CLOCK_PROMPT = '把今天发生的事记一记：今天做了什么、见了谁、有什么想留下的，写进日记（diary 下今天的日期.md），写完就停，不用回我。';
+const CLOCK_TIME = /^([01]\d|2[0-3]):[0-5]\d$/;
+/** DeepSeek 官方价（元 / 百万 token），[峰, 谷] 两档；按模型 id 子串匹配，认不出按 flash。 */
+const PRICE_TABLE = {
+    flash: { hit: [0.02, 0.04], miss: [1, 2], out: [4, 8] },
+    pro: { hit: [0.15, 0.3], miss: [4.5, 9], out: [13.5, 27] },
+};
+const PEAK_HOURS = [[9, 12], [14, 18]];
+const HOLIDAYS_2026 = new Set([
+    '2026-01-01', '2026-01-02', '2026-01-03',
+    '2026-02-15', '2026-02-16', '2026-02-17', '2026-02-18', '2026-02-19', '2026-02-20', '2026-02-21', '2026-02-22', '2026-02-23',
+    '2026-04-04', '2026-04-05', '2026-04-06',
+    '2026-05-01', '2026-05-02', '2026-05-03', '2026-05-04', '2026-05-05',
+    '2026-06-19', '2026-06-20', '2026-06-21',
+    '2026-09-25', '2026-09-26', '2026-09-27',
+    '2026-10-01', '2026-10-02', '2026-10-03', '2026-10-04', '2026-10-05', '2026-10-06', '2026-10-07',
+]);
+
+function systemZone() {
+    try { return Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'; }
+    catch { return 'UTC'; }
+}
+/** 本地日历日（YYYY-MM-DD）。 */
+function localDay(date = new Date()) {
+    try { return new Intl.DateTimeFormat('sv-SE', { timeZone: systemZone() }).format(date); }
+    catch { return date.toISOString().slice(0, 10); }
+}
+function settingsFile() {
+    return join(baseRoot(), 'settings.json');
+}
+function loadSettings() {
+    const raw = readJson(settingsFile()) ?? {};
+    const clock = raw.clock && typeof raw.clock === 'object' ? raw.clock : {};
+    return {
+        clock: {
+            enabled: clock.enabled !== false,
+            time: typeof clock.time === 'string' && CLOCK_TIME.test(clock.time) ? clock.time : '23:59',
+            prompt: typeof clock.prompt === 'string' && clock.prompt.trim() ? clock.prompt.trim() : DEFAULT_CLOCK_PROMPT,
+        },
+        dailyBudget: typeof raw.dailyBudget === 'number' && Number.isFinite(raw.dailyBudget) && raw.dailyBudget > 0 ? raw.dailyBudget : undefined,
+        lastClockDay: typeof raw.lastClockDay === 'string' ? raw.lastClockDay : undefined,
+        budgetRemindedDay: typeof raw.budgetRemindedDay === 'string' ? raw.budgetRemindedDay : undefined,
+    };
+}
+function saveSettings(patch) {
+    const root = baseRoot();
+    if (!root)
+        return false;
+    const next = { ...loadSettings(), ...patch };
+    if (next.dailyBudget === undefined)
+        delete next.dailyBudget;
+    writeFileSync(settingsFile(), JSON.stringify(next, null, 2) + '\n', 'utf8');
+    return true;
+}
+/** 北京时间按峰谷计价；周末和法定节假日全天谷。 */
+function isPeak(at) {
+    const beijing = new Date(at.getTime() + 8 * 3_600_000);
+    const day = beijing.getUTCDay();
+    if (day === 0 || day === 6 || HOLIDAYS_2026.has(beijing.toISOString().slice(0, 10)))
+        return false;
+    const hour = beijing.getUTCHours();
+    return PEAK_HOURS.some(([from, to]) => hour >= from && hour < to);
+}
+function stepCost(usage, model, at = new Date()) {
+    if (!usage || typeof usage !== 'object')
+        return 0;
+    const id = String(model ?? '').toLowerCase();
+    const price = id.includes('pro') ? PRICE_TABLE.pro : PRICE_TABLE.flash;
+    const peak = isPeak(at) ? 1 : 0;
+    const n = (v) => (typeof v === 'number' && Number.isFinite(v) ? v : 0);
+    return (n(usage.cacheReadTokens) * price.hit[peak] + n(usage.inputTokens) * price.miss[peak] + n(usage.outputTokens) * price.out[peak]) / 1e6;
+}
+function spendFile() {
+    return join(baseRoot(), 'data', 'spend.json');
+}
+function readSpend() {
+    const raw = readJson(spendFile()) ?? {};
+    return { day: typeof raw.day === 'string' ? raw.day : '', yuan: typeof raw.yuan === 'number' && Number.isFinite(raw.yuan) ? raw.yuan : 0 };
+}
+/** 只记这个世界里「角色家」会话的花费：工作区要在 <root>/worlds/.../homes/ 下面（观察者会话不算）。 */
+function isWorldSession(session) {
+    const cwd = session && session.header && session.header.cwd;
+    const root = baseRoot();
+    if (typeof cwd !== 'string' || !root)
+        return false;
+    try {
+        const base = resolve(join(root, 'worlds')).toLowerCase();
+        const path = resolve(cwd).toLowerCase();
+        return path.startsWith(base) && /[\\/]homes[\\/]/.test(path);
+    }
+    catch {
+        return false;
+    }
+}
+function addSpend(usage, model) {
+    if (!baseRoot())
+        return;
+    const day = localDay();
+    const now = readSpend();
+    const yuan = (now.day === day ? now.yuan : 0) + stepCost(usage, model);
+    mkdirSync(join(baseRoot(), 'data'), { recursive: true });
+    writeFileSync(spendFile(), JSON.stringify({ day, yuan: Math.round(yuan * 1e6) / 1e6 }, null, 2) + '\n', 'utf8');
+}
+/** 下一次 HH:MM 的本地时间点。 */
+function nextClockAt(time = '23:59', now = new Date()) {
+    const [hour, minute] = String(time).split(':').map(Number);
+    const next = new Date(now);
+    next.setHours(Number.isFinite(hour) ? hour : 23, Number.isFinite(minute) ? minute : 59, 0, 0);
+    if (next.getTime() <= now.getTime())
+        next.setDate(next.getDate() + 1);
+    return next.toISOString();
+}
+/**
+ * 钟响：让每个有会话的角色把今天记下来；额度超了就顺带提醒一次（当天只提醒一次）。
+ * force = 从控制台手动点一次，不写 lastClockDay（不算今天的定时已完成）。
+ */
+async function runClock(ctx, options = {}) {
+    if (!baseRoot())
+        return { ok: false, error: 'CONFIG_REQUIRED' };
+    const settings = loadSettings();
+    const day = localDay();
+    if (!options.force && settings.lastClockDay === day)
+        return { ok: true, skipped: 'already-ran', day };
+    const today = readSpend();
+    const spend = today.day === day ? today.yuan : 0;
+    const over = settings.dailyBudget !== undefined && spend >= settings.dailyBudget && settings.budgetRemindedDay !== day;
+    const lines = [settings.clock.prompt];
+    if (over)
+        lines.push(`今天一共花掉约 ¥${spend.toFixed(2)}，超过你定的每天 ¥${settings.dailyBudget}。后面省着点，不急的事留到明天。`);
+    const text = lines.join('\n\n');
+    const results = [];
+    for (const world of listWorlds()) {
+        for (const item of listAgents(world)) {
+            const home = agentDir(world, item.id);
+            const meta = readJson(join(home, 'agent.json')) ?? {};
+            let status;
+            try {
+                status = await sessionStatus(ctx, home, meta);
+            }
+            catch (error) {
+                status = { valid: false, reason: String(error && error.message || error) };
+            }
+            if (!status.valid) {
+                results.push({ world, agent: item.id, ok: false, error: status.reason || 'no-session' });
+                continue;
+            }
+            try {
+                const wake = await wakeAgent(ctx, status.id, text, 1500);
+                results.push({ world, agent: item.id, ok: Boolean(wake && wake.ok), error: wake && wake.error });
+            }
+            catch (error) {
+                results.push({ world, agent: item.id, ok: false, error: String(error && error.message || error) });
+            }
+        }
+    }
+    const next = loadSettings();
+    saveSettings({ ...next, ...(options.force ? {} : { lastClockDay: day }), ...(over ? { budgetRemindedDay: day } : {}) });
+    return { ok: true, day, spend, dailyBudget: settings.dailyBudget ?? null, budgetReminded: over, results };
+}
+/** 每天到点跑一次；时间或开关改了，下一轮循环自动生效。 */
+function armClock(ctx) {
+    try {
+        ctx.effect(() => {
+            let timer = null;
+            let stopped = false;
+            const schedule = () => {
+                if (stopped)
+                    return;
+                let delay = 60_000;
+                try {
+                    const settings = loadSettings();
+                    if (baseRoot() && settings.clock.enabled)
+                        delay = Math.max(1000, Date.parse(nextClockAt(settings.clock.time)) - Date.now());
+                }
+                catch { /* 配置没写好就一分钟后再看 */ }
+                timer = setTimeout(async () => {
+                    try {
+                        const settings = loadSettings();
+                        if (baseRoot() && settings.clock.enabled)
+                            await runClock(ctx);
+                    }
+                    catch (error) {
+                        try {
+                            ctx.logger?.warn?.(`dsh-zawaluduo: 钟没跑成：${String(error && error.message || error)}`);
+                        }
+                        catch { /* 日志也没有就算了 */ }
+                    }
+                    schedule();
+                }, delay);
+            };
+            schedule();
+            return () => {
+                stopped = true;
+                if (timer)
+                    clearTimeout(timer);
+            };
+        });
+    }
+    catch { /* 没有 effect 就不定时，手动按钮仍可用 */ }
+}
+
+// ---------- 节奏：每天几轮，串行 ----------
+
+const DEFAULT_SLOTS = ['08:00', '12:30', '19:00'];
+const TURN_TIMEOUT_MS = 180000;
+
+function slotsFile() {
+    return join(baseRoot(), 'data', 'slots.json');
+}
+function worldOf(id) {
+    return 'default';
+}
+function readJsonSafe(file) {
+    try { return JSON.parse(readFileSync(file, 'utf8')); } catch { return undefined; }
+}
+function loadSchedule() {
+    const raw = readJsonSafe(settingsFile()) ?? {};
+    const schedule = raw.schedule && typeof raw.schedule === 'object' ? raw.schedule : {};
+    const times = Array.isArray(schedule.times)
+        ? schedule.times.filter((t) => typeof t === 'string' && CLOCK_TIME.test(t)).slice(0, 6)
+        : DEFAULT_SLOTS;
+    return {
+        enabled: schedule.enabled !== false,
+        times: times.length ? [...times].sort() : DEFAULT_SLOTS,
+        dailyBudget: raw.dailyBudget,
+    };
+}
+function saveSchedule(patch) {
+    const raw = readJsonSafe(settingsFile()) ?? {};
+    const schedule = { ...(raw.schedule ?? {}), ...patch };
+    writeFileSync(settingsFile(), JSON.stringify({ ...raw, schedule }, null, 2) + '\n', 'utf8');
+}
+function slotRuns() {
+    return readJsonSafe(slotsFile()) ?? {};
+}
+function markSlot(day, time, agent) {
+    const all = slotRuns();
+    const key = `${day}@${time}`;
+    const list = new Set(all[key] ?? []);
+    list.add(agent);
+    all[key] = [...list];
+    mkdirSync(join(baseRoot(), 'data'), { recursive: true });
+    writeFileSync(slotsFile(), JSON.stringify(all, null, 2) + '\n', 'utf8');
+}
+function worldPath(world, rel) {
+    return join(worldDir(world), rel);
+}
+/** 拼回合提示词：位置、AP、米钱邮票、看到谁、几封信。 */
+function turnPrompt(world, agent, slot, turn) {
+    const map = readJsonSafe(worldPath(world, 'map.json')) ?? { places: [], roads: [] };
+    const presence = readJsonSafe(worldPath(world, 'presence.json')) ?? {};
+    const status = readJsonSafe(join(agentDir(world, agent), 'status.json')) ?? {};
+    const meta = readJsonSafe(join(agentDir(world, agent), 'agent.json')) ?? {};
+    const here = presence[agent]?.place ?? turn.place;
+    const place = (map.places ?? []).find((p) => p.id === here) ?? { id: here, name: here };
+    const others = Object.entries(presence).filter(([id, p]) => id !== agent && p.place === here).map(([id]) => id);
+    const unread = (() => {
+        const file = join(agentDir(world, agent), 'inbox.jsonl');
+        if (!existsSync(file)) return [];
+        try {
+            return readFileSync(file, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)).filter((m) => !m.read);
+        } catch { return []; }
+    })();
+    const lines = [];
+    lines.push(`现在：${localDay()} ${slot}（第 ${turn.slotIndex ?? 1} 轮）。你是 ${meta.name || agent}。`);
+    lines.push(`位置：${place.name}。行动值：${turn.ap}。`);
+    lines.push(`你现在：米 ${status.rice ?? 0} 袋，钱 ¥${status.money ?? 0}，邮票 ${status.stamps ?? 0} 张。`);
+    lines.push(others.length ? `你看到：${others.join('、')}。` : '你看到：没有人。');
+    if (unread.length) {
+        lines.push(`你有 ${unread.length} 条没看：`);
+        for (const message of unread.slice(-3))
+            lines.push(`- ${message.from}（${message.kind === 'letter' ? '信' : '当面'}）：${String(message.text ?? '').slice(0, 40)}`);
+    }
+    lines.push('用 world 工具行动：state 看状态、look 看这里、go 移动、buy 买东西、talk 当面说话、letter 寄信、mail 收信、wait 用掉行动值、end 结束回合。');
+    lines.push('只做这一回合该做的事；行动值用完就结束，不用汇报。');
+    return lines.join('\n');
+}
+/** 等回合结束（模型调 end/wait 或超时）。 */
+async function waitTurnClosed(world, agent, timeoutMs) {
+    const file = worldPath(world, join('turns', `${agent}.json`));
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, 1500));
+        const turn = readJsonSafe(file);
+        if (!turn || turn.closedAt)
+            return Boolean(turn && turn.closedAt);
+    }
+    const turn = readJsonSafe(file);
+    if (turn && !turn.closedAt) {
+        turn.closedAt = new Date().toISOString();
+        turn.closeReason = 'timeout';
+        writeFileSync(file, JSON.stringify(turn, null, 2) + '\n', 'utf8');
+    }
+    return false;
+}
+/**
+ * 跑一个时间点：按 id 顺序，逐个开回合、叫醒、等结束。
+ * 已经有回合记录的跳过；没有可用会话的跳过并记下原因。
+ */
+async function runSlot(ctx, slot, options = {}) {
+    if (!baseRoot())
+        return { ok: false, error: 'CONFIG_REQUIRED' };
+    const day = localDay();
+    const runs = slotRuns();
+    const done = new Set(runs[`${day}@${slot}`] ?? []);
+    const schedule = loadSchedule();
+    const spend = readSpend();
+    const over = schedule.dailyBudget !== undefined && spend.day === day && spend.yuan >= schedule.dailyBudget;
+    const results = [];
+    for (const world of listWorlds()) {
+        const agents = listAgents(world).slice().sort((a, b) => (a.id < b.id ? -1 : 1));
+        for (const item of agents) {
+            if (!options.force && done.has(item.id))
+                continue;
+            const home = agentDir(world, item.id);
+            const meta = readJsonSafe(join(home, 'agent.json')) ?? {};
+            let session;
+            try {
+                session = await sessionStatus(ctx, home, meta);
+            }
+            catch (error) {
+                results.push({ world, agent: item.id, ok: false, error: String(error.message || error) });
+                continue;
+            }
+            if (!session.valid) {
+                results.push({ world, agent: item.id, ok: false, error: session.reason || 'no-session' });
+                markSlot(day, slot, item.id);
+                continue;
+            }
+            const map = readJsonSafe(worldPath(world, 'map.json')) ?? { start: 'home' };
+            const presence = readJsonSafe(worldPath(world, 'presence.json')) ?? {};
+            const turn = {
+                id: item.id,
+                day,
+                slot,
+                slotIndex: Math.max(1, schedule.times.indexOf(slot) + 1),
+                ap: 10,
+                place: presence[item.id]?.place ?? map.start,
+                openedAt: new Date().toISOString(),
+            };
+            const file = worldPath(world, join('turns', `${item.id}.json`));
+            mkdirSync(dirname(file), { recursive: true });
+            writeFileSync(file, JSON.stringify(turn, null, 2) + '\n', 'utf8');
+            const lines = [turnPrompt(world, item.id, slot, turn)];
+            if (over && slot === schedule.times[schedule.times.length - 1])
+                lines.push(`今天一共花掉约 ¥${spend.yuan.toFixed(2)}，超过额度，后面省着点。`);
+            const text = lines.join('\n\n');
+            try {
+                const wake = await wakeAgent(ctx, session.id, text, 0);
+                const closed = await waitTurnClosed(world, item.id, TURN_TIMEOUT_MS);
+                results.push({ world, agent: item.id, ok: Boolean(wake && wake.ok), closed, ap: readJsonSafe(file)?.ap });
+            }
+            catch (error) {
+                results.push({ world, agent: item.id, ok: false, error: String(error.message || error) });
+            }
+            markSlot(day, slot, item.id);
+        }
+    }
+    return { ok: true, day, slot, results };
+}
+/** 到点跑一轮；时间或开关改了，下一轮循环自动生效。 */
+function armSchedule(ctx) {
+    try {
+        ctx.effect(() => {
+            let timer = null;
+            let stopped = false;
+            const schedule = () => {
+                if (stopped)
+                    return;
+                let delay = 30000;
+                try {
+                    const config = loadSchedule();
+                    if (baseRoot() && config.enabled) {
+                        const now = new Date();
+                        const next = config.times
+                            .map((time) => Date.parse(nextClockAt(time, now)))
+                            .sort((a, b) => a - b)[0];
+                        if (next)
+                            delay = Math.max(5000, next - now.getTime());
+                    }
+                }
+                catch { /* 配置没写好就稍后再看 */ }
+                timer = setTimeout(async () => {
+                    try {
+                        const config = loadSchedule();
+                        if (!baseRoot() || !config.enabled)
+                            return;
+                        const now = new Date();
+                        // 触发前后两分钟内的都算「到点了」，避免 setTimeout 抖动错过整分钟
+                        const due = config.times.filter((time) => {
+                            const [h, m] = time.split(':').map(Number);
+                            const at = new Date(now);
+                            at.setHours(h, m, 0, 0);
+                            const delta = now.getTime() - at.getTime();
+                            return delta >= 0 && delta < 120000;
+                        });
+                        for (const time of due)
+                            await runSlot(ctx, time);
+                    }
+                    catch (error) {
+                        try { ctx.logger?.warn?.(`dsh-zawaluduo: 节奏没跑成：${String(error.message || error)}`); } catch { }
+                    }
+                    finally {
+                        schedule();
+                    }
+                }, delay);
+            };
+            schedule();
+            return () => { stopped = true; if (timer) clearTimeout(timer); };
+        });
+    }
+    catch { /* 没有 effect 就不定时 */ }
 }
 
 /** 唤醒一次：发消息并观察这个会话接下来 8 秒内的事件，把真相记下来 */
@@ -682,6 +1804,19 @@ const WAKE_START_TEXT = '你睡醒了。慢慢睁眼，屋里还是你睡着前�
 const injectedSections = new Map();
 /** sessionId → 'running' | 'idle'，用于控制台的启停按钮 */
 const sessionStates = new Map();
+/** 这两个 Map 跟着插件活，但会话和 agent 会不断换；超过上限就丢最久没动的 */
+const MAX_TRACKED = 500;
+
+function trackState(id, state) {
+    sessionStates.delete(id);
+    sessionStates.set(id, state);
+    while (sessionStates.size > MAX_TRACKED) {
+        const oldest = sessionStates.keys().next().value;
+        if (oldest === undefined)
+            break;
+        sessionStates.delete(oldest);
+    }
+}
 
 function readTextSafe(file) {
     try {
@@ -723,7 +1858,9 @@ function renderIdentity(home) {
 
 /** 给这个 agent 挂一次 section；身份、人设、世界每次请求都从文件重读 */
 function installIdentitySection(agent, home) {
-    if (!agent || !agent.ctx || !agent.ctx.systemPrompt || injectedSections.has(agent.id))
+    if (!agent || !agent.id || !agent.ctx || !agent.ctx.systemPrompt || !home)
+        return;
+    if (injectedSections.has(agent.id))
         return;
     try {
         const dispose = agent.ctx.systemPrompt.section({
@@ -735,6 +1872,35 @@ function installIdentitySection(agent, home) {
         injectedSections.set(agent.id, dispose);
     }
     catch { /* 挂不上就只靠工具读，不影响会话 */ }
+}
+
+/** agent 一建好（新建或恢复）就补挂身份段：这样从 DSH 界面直接说话也有身份 */
+async function attachIdentity(ctx, agent) {
+    if (!agent || !agent.id || injectedSections.has(agent.id))
+        return;
+    try {
+        const cwd = await ctx.get('workingDirectory')?.ensure(agent, undefined);
+        if (!cwd || agent.status === 'disposed')
+            return;
+        const home = dirname(cwd);
+        // 只认 THE WORLD 的家（有 agent.json 才算），别人的会话不插手
+        if (!existsSync(join(home, 'agent.json')))
+            return;
+        installIdentitySection(agent, home);
+    }
+    catch { /* 工作区还没准备好，等下一次机会 */ }
+}
+
+/** agent 销毁：忘掉它的 section；否则同 id 重建时会被误判成“已经挂过” */
+function forgetIdentity(agent) {
+    if (!agent || !agent.id)
+        return;
+    const dispose = injectedSections.get(agent.id);
+    injectedSections.delete(agent.id);
+    try {
+        dispose?.();
+    }
+    catch { /* 已经随 agent.ctx 一起销毁了 */ }
 }
 
 /** 会话是否真的存在，而且工作区就是这个角色的家 */
@@ -755,20 +1921,28 @@ async function sessionStatus(ctx, home, meta) {
         catch {
             cwd = undefined;
         }
+        // 状态查询顺手保证身份段在（幂等）；从 DSH 界面直接说话也不会丢人设
+        if (cwd)
+            installIdentitySection(agent, home);
         const valid = Boolean(cwd) && resolve(cwd) === expected;
         let attached = undefined;
         try {
             const registry = ctx.get('workspaceRegistry');
-            const record = registry?.create ? await registry.create(join(home, 'workspace'), (meta && meta.name) || 'agent') : undefined;
-            if (record && Array.isArray(record.sessionIds)) {
+            // 只读：按目录找已有记录，查询状态不创建、不挂载
+            const record = typeof registry?.list === 'function'
+                ? registry.list().find((item) => {
+                    try {
+                        return resolve(item.path) === expected;
+                    }
+                    catch {
+                        return false;
+                    }
+                })
+                : undefined;
+            if (record && Array.isArray(record.sessionIds))
                 attached = record.sessionIds.includes(meta.sessionId);
-                if (!attached && typeof record.attachSession === 'function') {
-                    await record.attachSession(meta.sessionId);
-                    attached = true;
-                }
-            }
         }
-        catch { /* 修不好就报原状 */ }
+        catch { /* 读不到就报原状 */ }
         return {
             id: meta.sessionId,
             valid,
@@ -792,12 +1966,46 @@ export function apply(ctx) {
             if (!id || !event)
                 return;
             if (event.type === 'turn/start' || event.type === 'step/start')
-                sessionStates.set(id, 'running');
+                trackState(id, 'running');
             else if (event.type === 'turn/end' || event.type === 'error')
-                sessionStates.set(id, 'idle');
+                trackState(id, 'idle');
         });
     }
     catch { /* 事件不可用就不显示运行中 */ }
+    // agent 一建好就补挂身份段；销毁时忘掉，避免同 id 重建时拿不到人设
+    try {
+        ctx.on?.('agent/created', (payload) => { void attachIdentity(ctx, payload && payload.agent); });
+        ctx.on?.('agent/disposed', (payload) => { forgetIdentity(payload && payload.agent); });
+    }
+    catch { /* 没有 agent 服务就只靠唤醒时挂 */ }
+    // 花费：只记这个世界里会话的模型步（assistant/message 上带 usage）
+    try {
+        ctx.on?.('session/event', (session, event) => {
+            if (!event || event.type !== 'assistant/message' || !event.data || !event.data.usage)
+                return;
+            if (!isWorldSession(session))
+                return;
+            try {
+                const source = event.data.message && event.data.message.source;
+                addSpend(event.data.usage, source && source.model);
+            }
+            catch { /* 记不下就算了，别影响会话 */ }
+        });
+    }
+    catch { /* 没有事件服务就只靠面板看 */ }
+    // 节奏：每天按设定的时间点，按 id 顺序给每个角色一个回合
+    armSchedule(ctx);
+    // 插件卸载时清掉两本账；agent 自己那份 section 会随 agent.ctx 一起销毁
+    ctx.effect(() => () => {
+        for (const dispose of injectedSections.values()) {
+            try {
+                dispose();
+            }
+            catch { /* 已经随 agent 销毁 */ }
+        }
+        injectedSections.clear();
+        sessionStates.clear();
+    });
     ctx.inject(['webServer'], (injected) => {
         injected.webServer.register({
             kind: 'prefix',
@@ -812,9 +2020,13 @@ export function apply(ctx) {
                 const scope = url.searchParams.get('scope') ?? 'world';
 
                 if (path === '/health') {
-                    sendJson(res, 200, { ok: true, root: baseRoot() ?? null, worlds: listWorlds() });
+                    // 只报活：不带根目录、不带世界列表，也不需要登录
+                    sendJson(res, 200, { ok: true });
                     return;
                 }
+                // 除 /health 外一律要 DSH 会话（浏览器 cookie 或 API cookie）
+                if (!authorizeRequest(ctx, req, res))
+                    return;
                 if (path === '/browse/mkdir' && method === 'POST') {
                     let body;
                     try {
@@ -989,6 +2201,262 @@ export function apply(ctx) {
                     sendJson(res, 200, { ok: true, allowedRoots: config.allowedRoots });
                     return;
                 }
+                if (path === '/clock' && method === 'GET') {
+                    const settings = loadSettings();
+                    const day = localDay();
+                    const spend = readSpend();
+                    sendJson(res, 200, {
+                        enabled: settings.clock.enabled,
+                        time: settings.clock.time,
+                        prompt: settings.clock.prompt,
+                        dailyBudget: settings.dailyBudget ?? null,
+                        today: day,
+                        spend: Math.round((spend.day === day ? spend.yuan : 0) * 1e6) / 1e6,
+                        lastClockDay: settings.lastClockDay ?? null,
+                        budgetRemindedDay: settings.budgetRemindedDay ?? null,
+                        nextRunAt: nextClockAt(settings.clock.time),
+                    });
+                    return;
+                }
+                if (path === '/clock' && method === 'POST') {
+                    let body;
+                    try {
+                        body = await readBody(req);
+                    }
+                    catch {
+                        sendJson(res, 400, { error: 'BAD_JSON' });
+                        return;
+                    }
+                    const patch = {};
+                    if (body.enabled !== undefined) {
+                        if (typeof body.enabled !== 'boolean') {
+                            sendJson(res, 400, { error: 'BAD_CLOCK', message: 'enabled 必须是布尔值' });
+                            return;
+                        }
+                        patch.clock = { ...loadSettings().clock, enabled: body.enabled };
+                    }
+                    if (body.time !== undefined) {
+                        const time = String(body.time ?? '').trim();
+                        if (!CLOCK_TIME.test(time)) {
+                            sendJson(res, 400, { error: 'BAD_CLOCK', message: '时间要写成 HH:MM（00:00–23:59）' });
+                            return;
+                        }
+                        patch.clock = { ...(patch.clock || loadSettings().clock), time };
+                    }
+                    if (body.prompt !== undefined) {
+                        const prompt = String(body.prompt ?? '').trim();
+                        if (!prompt) {
+                            sendJson(res, 400, { error: 'BAD_CLOCK', message: '记什么不能为空' });
+                            return;
+                        }
+                        patch.clock = { ...(patch.clock || loadSettings().clock), prompt };
+                    }
+                    if (body.dailyBudget !== undefined) {
+                        if (body.dailyBudget === null || body.dailyBudget === '') {
+                            patch.dailyBudget = undefined;
+                        }
+                        else {
+                            const budget = Number(body.dailyBudget);
+                            if (!Number.isFinite(budget) || budget < 0) {
+                                sendJson(res, 400, { error: 'BAD_BUDGET', message: '额度要是正数，留空表示不限' });
+                                return;
+                            }
+                            patch.dailyBudget = budget;
+                        }
+                    }
+                    saveSettings(patch);
+                    sendJson(res, 200, { ok: true });
+                    return;
+                }
+                if (path === '/clock/run' && method === 'POST') {
+                    const result = await runClock(ctx, { force: true });
+                    sendJson(res, result.ok === false ? 409 : 200, result);
+                    return;
+                }
+                if (path === '/schedule' && method === 'GET') {
+                    const schedule = loadSchedule();
+                    const day = localDay();
+                    const runs = slotRuns();
+                    const spend = readSpend();
+                    sendJson(res, 200, {
+                        enabled: schedule.enabled,
+                        times: schedule.times,
+                        dailyBudget: schedule.dailyBudget ?? null,
+                        today: day,
+                        spend: spend.day === day ? spend.yuan : 0,
+                        runs: Object.fromEntries(schedule.times.map((time) => [time, runs[`${day}@${time}`] ?? []])),
+                        nextRunAt: schedule.times.map((time) => nextClockAt(time)).sort()[0],
+                    });
+                    return;
+                }
+                if (path === '/schedule' && method === 'POST') {
+                    let body;
+                    try {
+                        body = await readBody(req);
+                    }
+                    catch {
+                        sendJson(res, 400, { error: 'BAD_JSON' });
+                        return;
+                    }
+                    const patch = {};
+                    if (body.enabled !== undefined) {
+                        if (typeof body.enabled !== 'boolean') {
+                            sendJson(res, 400, { error: 'BAD_SCHEDULE', message: 'enabled 必须是布尔值' });
+                            return;
+                        }
+                        patch.enabled = body.enabled;
+                    }
+                    if (body.times !== undefined) {
+                        if (!Array.isArray(body.times) || !body.times.length || body.times.length > 6
+                            || body.times.some((t) => typeof t !== 'string' || !CLOCK_TIME.test(t))) {
+                            sendJson(res, 400, { error: 'BAD_SCHEDULE', message: 'times 是 1–6 个 HH:MM' });
+                            return;
+                        }
+                        patch.times = body.times;
+                    }
+                    if (body.dailyBudget !== undefined) {
+                        const raw = readJsonSafe(settingsFile()) ?? {};
+                        if (body.dailyBudget === null || body.dailyBudget === '')
+                            delete raw.dailyBudget;
+                        else
+                            raw.dailyBudget = Number(body.dailyBudget);
+                        writeFileSync(settingsFile(), JSON.stringify(raw, null, 2) + '\n', 'utf8');
+                    }
+                    if (Object.keys(patch).length)
+                        saveSchedule(patch);
+                    sendJson(res, 200, { ok: true });
+                    return;
+                }
+                if (path === '/schedule/run' && method === 'POST') {
+                    // 手动跑一轮用 'manual' 这个槽位，不占用今天定时的名额
+                    const result = await runSlot(ctx, 'manual', { force: true });
+                    sendJson(res, 200, result);
+                    return;
+                }
+                if (path === '/agent-world' && method === 'GET') {
+                    const target = String(url.searchParams.get('agent') ?? '');
+                    if (!validId(target)) {
+                        sendJson(res, 400, { error: 'agent required' });
+                        return;
+                    }
+                    const world = String(url.searchParams.get('world') ?? 'default');
+                    const home = agentDir(world, target);
+                    const turn = readJsonSafe(worldPath(world, join('turns', `${target}.json`))) ?? {};
+                    const presence = readJsonSafe(worldPath(world, 'presence.json')) ?? {};
+                    const map = readJsonSafe(worldPath(world, 'map.json')) ?? { places: [] };
+                    const status = readJsonSafe(join(home, 'status.json')) ?? {};
+                    const placeId = presence[target]?.place ?? turn.place;
+                    const place = (map.places ?? []).find((p) => p.id === placeId);
+                    sendJson(res, 200, {
+                        agent: target,
+                        place: place ? { id: place.id, name: place.name } : null,
+                        ap: typeof turn.ap === 'number' ? turn.ap : null,
+                        turnOpen: Boolean(turn.openedAt && !turn.closedAt),
+                        rice: status.rice ?? null,
+                        money: status.money ?? null,
+                        stamps: status.stamps ?? null,
+                    });
+                    return;
+                }
+                if (path === '/map' && method === 'GET') {
+                    sendJson(res, 200, { map: readJsonSafe(worldPath(world, 'map.json')) ?? null });
+                    return;
+                }
+                if (path === '/map' && method === 'POST') {
+                    let body;
+                    try {
+                        body = await readBody(req);
+                    }
+                    catch {
+                        sendJson(res, 400, { error: 'BAD_JSON' });
+                        return;
+                    }
+                    const places = Array.isArray(body.places) ? body.places : null;
+                    const roads = Array.isArray(body.roads) ? body.roads : null;
+                    if (!places || !roads) {
+                        sendJson(res, 400, { error: 'BAD_MAP', message: 'places 和 roads 都必须是数组' });
+                        return;
+                    }
+                    const ids = new Set();
+                    for (const place of places) {
+                        if (!validId(place?.id) || typeof place?.name !== 'string' || !place.name.trim()) {
+                            sendJson(res, 400, { error: 'BAD_PLACE', message: '地点要有 id（小写字母/数字/-/_）和名字' });
+                            return;
+                        }
+                        if (ids.has(place.id)) {
+                            sendJson(res, 400, { error: 'DUP_PLACE', message: `地点 id 重复：${place.id}` });
+                            return;
+                        }
+                        ids.add(place.id);
+                    }
+                    const seen = new Set();
+                    for (const road of roads) {
+                        const from = String(road?.from ?? '');
+                        const to = String(road?.to ?? '');
+                        const ap = Number(road?.ap);
+                        if (!ids.has(from) || !ids.has(to) || from === to || !Number.isInteger(ap) || ap < 1 || ap > 9) {
+                            sendJson(res, 400, { error: 'BAD_ROAD', message: `道路不合法：${from} → ${to}` });
+                            return;
+                        }
+                        const key = [from, to].sort().join('|');
+                        if (seen.has(key)) {
+                            sendJson(res, 400, { error: 'DUP_ROAD', message: `道路重复：${from} ↔ ${to}` });
+                            return;
+                        }
+                        seen.add(key);
+                    }
+                    writeFileSync(worldPath(world, 'map.json'), JSON.stringify({ start: body.start ?? places[0]?.id, places, roads }, null, 2) + '\n', 'utf8');
+                    sendJson(res, 200, { ok: true, places: places.length, roads: roads.length });
+                    return;
+                }
+                if (path === '/economy' && method === 'GET') {
+                    const shops = readJsonSafe(worldPath(world, 'shops.json')) ?? {};
+                    const worldSettings = readJsonSafe(worldPath(world, 'settings.json')) ?? {};
+                    sendJson(res, 200, {
+                        rice: shops['rice-shop']?.items?.rice ?? null,
+                        stamp: shops['rice-shop']?.items?.stamp ?? null,
+                        allowance: worldSettings.allowance ?? null,
+                    });
+                    return;
+                }
+                if (path === '/economy' && method === 'POST') {
+                    let body;
+                    try {
+                        body = await readBody(req);
+                    }
+                    catch {
+                        sendJson(res, 400, { error: 'BAD_JSON' });
+                        return;
+                    }
+                    const number = (value, min, max, label) => {
+                        const n = Number(value);
+                        if (!Number.isFinite(n) || n < min || n > max)
+                            throw new Error(`${label} 要在 ${min}–${max} 之间`);
+                        return n;
+                    };
+                    try {
+                        const shops = readJsonSafe(worldPath(world, 'shops.json')) ?? { 'rice-shop': { items: {} } };
+                        shops['rice-shop'] = shops['rice-shop'] ?? { items: {} };
+                        shops['rice-shop'].items = shops['rice-shop'].items ?? {};
+                        if (body.ricePrice !== undefined)
+                            shops['rice-shop'].items.rice = { ...(shops['rice-shop'].items.rice ?? { name: '米', stock: 30 }), price: number(body.ricePrice, 1, 100, '米价') };
+                        if (body.riceStock !== undefined)
+                            shops['rice-shop'].items.rice = { ...(shops['rice-shop'].items.rice ?? { name: '米', price: 5 }), stock: number(body.riceStock, 0, 999, '米的库存') };
+                        if (body.stampPrice !== undefined)
+                            shops['rice-shop'].items.stamp = { ...(shops['rice-shop'].items.stamp ?? { name: '邮票', stock: 50 }), price: number(body.stampPrice, 1, 100, '邮票价') };
+                        const worldSettings = readJsonSafe(worldPath(world, 'settings.json')) ?? {};
+                        if (body.allowance !== undefined)
+                            worldSettings.allowance = number(body.allowance, 0, 999, '零花钱');
+                        writeFileSync(worldPath(world, 'shops.json'), JSON.stringify(shops, null, 2) + '\n', 'utf8');
+                        writeFileSync(worldPath(world, 'settings.json'), JSON.stringify(worldSettings, null, 2) + '\n', 'utf8');
+                    }
+                    catch (error) {
+                        sendJson(res, 400, { error: 'BAD_ECONOMY', message: String(error.message || error) });
+                        return;
+                    }
+                    sendJson(res, 200, { ok: true });
+                    return;
+                }
                 if (path === '/agent-wake' && method === 'POST') {
                     if (!baseRoot()) {
                         sendJson(res, 409, { error: 'CONFIG_REQUIRED' });
@@ -1016,7 +2484,8 @@ export function apply(ctx) {
                         return;
                     }
                     const wake = await wakeAgent(ctx, status.id, WAKE_TEXT);
-                    sendJson(res, wake.ok ? 200 : 500, { ok: wake.ok, sessionId: status.id, woke: wake.ok, error: wake.error });
+                    // 请求本身是成功的：唤醒失败的原因放在 body 里，别让前端只剩 "HTTP 500"
+                    sendJson(res, 200, { ok: wake.ok, sessionId: status.id, woke: wake.ok, error: wake.error });
                     return;
                 }
                 if (path === '/persona' && (method === 'GET' || method === 'POST')) {
@@ -1107,9 +2576,18 @@ export function apply(ctx) {
                         sendJson(res, 400, { error: 'world required' });
                         return;
                     }
+                    // 先把世界自己的服务拉起来（网关/朋友圈等）
+                    const started = await startServicesLocked(targetWorld);
+                    if (started.busy) {
+                        sendJson(res, 409, { error: 'BUSY', message: '这个世界正在启停，稍等一下' });
+                        return;
+                    }
+                    // 唤醒角色会真的产生模型请求（烧 token），所以默认不叫醒：
+                    // 只有显式 body.wake === true 才走下面那段。
+                    const shouldWake = body.wake === true;
                     const results = [];
                     const registry = ctx.get('workspaceRegistry');
-                    for (const item of listAgents(targetWorld)) {
+                    for (const item of (shouldWake ? listAgents(targetWorld) : [])) {
                         const home = agentDir(targetWorld, item.id);
                         const meta = readJson(join(home, 'agent.json')) ?? { id: item.id, name: item.name };
                         // 已关联的会话：优先取工作区记录里的；没有就建一个
@@ -1157,7 +2635,7 @@ export function apply(ctx) {
                         });
                     }
                     setWorldState(targetWorld, 'running');
-                    sendJson(res, 200, { ok: true, state: 'running', results });
+                    sendJson(res, 200, { ok: true, state: 'running', services: started.results, wake: shouldWake, results });
                     return;
                 }
                 if (path === '/world-stop' && method === 'POST') {
@@ -1169,6 +2647,12 @@ export function apply(ctx) {
                     const targetWorld = String(stopBody.world ?? world ?? '');
                     if (!validId(targetWorld)) {
                         sendJson(res, 400, { error: 'world required' });
+                        return;
+                    }
+                    // 先停世界自己的服务，再取消角色回合
+                    const stopped = await stopServicesLocked(targetWorld);
+                    if (stopped.busy) {
+                        sendJson(res, 409, { error: 'BUSY', message: '这个世界正在启停，稍等一下' });
                         return;
                     }
                     const results = [];
@@ -1192,7 +2676,7 @@ export function apply(ctx) {
                             const target = found && !found.error ? found.agent : undefined;
                             if (target && typeof target.cancel === 'function') {
                                 target.cancel({ kind: 'user' });
-                                sessionStates.set(status.id, 'idle');
+                                trackState(status.id, 'idle');
                                 results.push({ agent: item.id, stopped: true });
                             }
                             else {
@@ -1204,7 +2688,48 @@ export function apply(ctx) {
                         }
                     }
                     setWorldState(targetWorld, 'stopped');
-                    sendJson(res, 200, { ok: true, state: 'stopped', results });
+                    sendJson(res, 200, { ok: true, state: 'stopped', services: stopped.results, results });
+                    return;
+                }
+                if ((path === '/service-start' || path === '/service-stop') && method === 'POST') {
+                    if (!baseRoot()) {
+                        sendJson(res, 409, { error: 'CONFIG_REQUIRED', message: '请先指定世界根目录' });
+                        return;
+                    }
+                    let body;
+                    try {
+                        body = await readBody(req);
+                    }
+                    catch {
+                        sendJson(res, 400, { error: 'BAD_JSON' });
+                        return;
+                    }
+                    const targetWorld = String(body.world ?? world ?? '').trim();
+                    const id = String(body.id ?? '').trim();
+                    if (!validId(targetWorld) || !validId(id)) {
+                        sendJson(res, 400, { error: 'BAD_ID' });
+                        return;
+                    }
+                    // 只认检测出来的服务 id：不接受请求里自带命令
+                    const service = detectServices(targetWorld).find((item) => item.id === id);
+                    if (!service) {
+                        sendJson(res, 404, { error: 'NO_SERVICE', message: '没有这个服务' });
+                        return;
+                    }
+                    if (worldOps.has(targetWorld)) {
+                        sendJson(res, 409, { error: 'BUSY', message: '这个世界正在启停，稍等一下' });
+                        return;
+                    }
+                    worldOps.add(targetWorld);
+                    try {
+                        const result = path === '/service-start'
+                            ? await startService(targetWorld, service)
+                            : await stopService(targetWorld, service);
+                        sendJson(res, result.ok ? 200 : 500, result);
+                    }
+                    finally {
+                        worldOps.delete(targetWorld);
+                    }
                     return;
                 }
                 if (path === '/agent' && method === 'DELETE') {
@@ -1252,7 +2777,7 @@ export function apply(ctx) {
                             return;
                         }
                         target.cancel({ kind: 'user' });
-                        sessionStates.set(status.id, 'idle');
+                        trackState(status.id, 'idle');
                         sendJson(res, 200, { ok: true, sessionId: status.id });
                     }
                     catch (error) {
@@ -1286,6 +2811,23 @@ export function apply(ctx) {
                     }
                     const metaFile = join(home, 'agent.json');
                     const meta = readJson(metaFile) ?? { id: targetAgent, name: targetAgent };
+                    // 已经有能用会话：只叫醒她，不再开新会话（否则每点一次「再唤醒」就多一个）
+                    const existing = await sessionStatus(ctx, home, meta);
+                    if (existing.valid && existing.id) {
+                        const wake = await wakeAgent(ctx, existing.id, WAKE_TEXT);
+                        sendJson(res, 200, {
+                            ok: wake.ok,
+                            agent: targetAgent,
+                            workspace: join(home, 'workspace'),
+                            workspaceId: meta.workspaceId,
+                            sessionId: existing.id,
+                            reused: true,
+                            woke: wake.ok,
+                            wakeEvents: wake.events,
+                            error: wake.ok ? undefined : wake.error,
+                        });
+                        return;
+                    }
                     let workspaceId = meta.workspaceId;
                     let sessionId;
                     let woke = false;
@@ -1359,13 +2901,17 @@ export function apply(ctx) {
                     }
                     let workspaceId;
                     let sessionId;
+                    let sessionError;
                     try {
                         const agentMeta = readJson(join(created.home, 'agent.json')) ?? {};
                         const createdSession = await createAgentSession(ctx, created.home, created.name, 'zawaluduo', agentMeta.model);
                         workspaceId = createdSession.workspaceId;
                         sessionId = createdSession.sessionId;
                     }
-                    catch { /* DSH 侧失败不影响数据创建 */ }
+                    catch (error) {
+                        // 数据建好了但 DSH 侧没建成：把原因带回去，别静默失败
+                        sessionError = String(error && error.message || error);
+                    }
                     let woke = false;
                     let wakeError;
                     let wakeEvents;
@@ -1389,6 +2935,7 @@ export function apply(ctx) {
                         woke,
                         wakeEvents,
                         wakeError,
+                        sessionError,
                     });
                     return;
                 }
@@ -1454,7 +3001,10 @@ export function apply(ctx) {
                             }, null, 2) + '\n');
                             createdAgent = { ...createdAgent, workspaceId: first.workspaceId, sessionId: first.sessionId, woke, wakeError: wake.ok ? undefined : wake.error };
                         }
-                        catch { /* DSH 侧失败不影响数据创建 */ }
+                        catch (error) {
+                            // 世界和家都建好了，只是 DSH 侧没接上；把原因带回去
+                            createdAgent = { ...createdAgent, sessionError: String(error && error.message || error) };
+                        }
                     }
                     sendJson(res, 201, {
                         ok: true,
@@ -1463,15 +3013,18 @@ export function apply(ctx) {
                             id: createdAgent.id, name: createdAgent.name, token: createdAgent.token,
                             home: createdAgent.home, workspace: createdAgent.workspace,
                             workspaceId: createdAgent.workspaceId, sessionId: createdAgent.sessionId, woke: createdAgent.woke,
+                            wakeError: createdAgent.wakeError, sessionError: createdAgent.sessionError,
                         } : undefined,
                     });
                     return;
                 }
                 if (path === '/worlds' && method === 'GET') {
-                    sendJson(res, 200, {
-                        root: baseRoot(),
-                        worlds: listWorlds().map((id) => ({ ...worldMeta(id), agents: listAgents(id).length })),
-                    });
+                    // 世界列表只回元信息 + 成员数；服务是运行层的事，不在这里查
+                    const worlds = listWorlds().map((id) => ({
+                        ...worldMeta(id),
+                        agents: listAgents(id).length,
+                    }));
+                    sendJson(res, 200, { root: baseRoot(), worlds });
                     return;
                 }
                 if (!validId(world)) {
@@ -1479,15 +3032,42 @@ export function apply(ctx) {
                     return;
                 }
                 if (path === '/world' && method === 'GET') {
-                    const sharedRoot = join(worldDir(world), 'shared');
+                    // 世界层只回世界内容：元信息、成员、设定、房间、主文件。
+                    // 服务走 /services，相册走 /album，模型走 /config。
+                    const agents = listAgents(world);
+                    const files = worldFileList(world);
                     sendJson(res, 200, {
                         ...worldMeta(world),
-                        agents: listAgents(world),
-                        lore: fileList(world, 'world', '').filter((f) => f.group === 'lore'),
-                        roomDocs: fileList(world, 'world', '').filter((f) => f.group === 'room'),
-                        photos: photoList(world, 'world', '').length,
-                        album: photoList(world, 'world', ''),
+                        agents,
+                        lore: files.lore,
+                        roomDocs: files.roomDocs,
+                        worldDoc: worldDocInfo(world),
                     });
+                    return;
+                }
+                if (path === '/services' && method === 'GET') {
+                    sendJson(res, 200, { services: await serviceStates(world) });
+                    return;
+                }
+                if (path === '/album' && method === 'GET') {
+                    const scope = url.searchParams.get('scope') === 'agent' ? 'agent' : 'world';
+                    if (scope === 'agent' && !validId(agent)) {
+                        sendJson(res, 400, { error: 'agent required' });
+                        return;
+                    }
+                    sendJson(res, 200, { scope, photos: photoList(world, scope, agent) });
+                    return;
+                }
+                if (path === '/chronicle' && method === 'GET') {
+                    const days = chronicleDays(world);
+                    const wanted = url.searchParams.get('day');
+                    const day = wanted && CHRONICLE_DAY.test(wanted) ? wanted : (days[0] ?? null);
+                    sendJson(res, 200, { days, day, text: day ? (readChronicle(world, day) ?? '') : '' });
+                    return;
+                }
+                if (path === '/chronicle' && method === 'POST') {
+                    // 编年史只读：控制台不提供写入。观察者会话接上后由插件内部 appendChronicle 写。
+                    sendJson(res, 403, { error: 'READ_ONLY', message: '编年史只能读；写入由观察者负责' });
                     return;
                 }
                 if (path === '/agent' && method === 'GET') {
@@ -1498,6 +3078,7 @@ export function apply(ctx) {
                     const home = agentDir(world, agent);
                     const meta = readJson(join(home, 'agent.json')) ?? { id: agent, name: agent };
                     const session = await sessionStatus(ctx, home, meta);
+                    const album = photoList(world, 'agent', agent);
                     sendJson(res, 200, {
                         id: agent,
                         meta,
@@ -1505,16 +3086,34 @@ export function apply(ctx) {
                         files: listAgentFiles(world, agent),
                         posts: readPosts(world, agent),
                         diary: listDiary(world, agent),
-                        photos: photoList(world, 'agent', agent).length,
-                        album: photoList(world, 'agent', agent),
+                        photos: album.length,
+                        album,
                     });
+                    return;
+                }
+                // 轻量轮询用：只回会话状态和 agent.json，不读日记/说说/相册
+                if (path === '/agent-status' && method === 'GET') {
+                    if (!validId(agent)) {
+                        sendJson(res, 400, { error: 'agent required' });
+                        return;
+                    }
+                    const home = agentDir(world, agent);
+                    const meta = readJson(join(home, 'agent.json')) ?? { id: agent, name: agent };
+                    sendJson(res, 200, { id: agent, meta, session: await sessionStatus(ctx, home, meta) });
                     return;
                 }
                 if (path === '/file' && method === 'GET') {
                     const root = scopeRoot(world, scope, agent);
                     const relPath = url.searchParams.get('path');
+                    // 会话、记忆、token、工作区都不给控制台看
+                    if (isHiddenPath(relPath)) {
+                        sendJson(res, 404, { error: 'no such file' });
+                        return;
+                    }
                     const target = root ? safeJoin(resolve(root), relPath) : undefined;
-                    if (target && relPath === 'who.md' && !existsSync(target)) {
+                    // 还没写过的、控制台可以新建的文件，返回空文本而不是 404
+                    if (target && !existsSync(target) && (relPath === 'who.md'
+                        || (scope === 'world' && (relPath === 'world.md' || isNewLorePath(relPath))))) {
                         sendJson(res, 200, { path: relPath, text: '', missing: true });
                         return;
                     }
@@ -1536,15 +3135,17 @@ export function apply(ctx) {
                     const target = root ? safeJoin(resolve(root), relPath) : undefined;
                     const editable = typeof relPath === 'string'
                         && relPath.endsWith('.md')
+                        && !isHiddenPath(relPath)
                         && !relPath.startsWith('diary/')
-                        && !relPath.startsWith('space/')
-                        && !relPath.startsWith('.dsh/')
-                        && !relPath.startsWith('workspace/');
-                    const creatable = relPath === 'who.md';
+                        && !relPath.startsWith('space/');
+                    const creatable = relPath === 'who.md'
+                        || (scope === 'world' && (relPath === 'world.md' || isNewLorePath(relPath)));
                     if (!target || !editable || (!existsSync(target) && !creatable)) {
                         sendJson(res, 404, { error: 'not editable' });
                         return;
                     }
+                    if (!existsSync(target))
+                        mkdirSync(dirname(target), { recursive: true });
                     let body;
                     try {
                         body = await readBody(req);

@@ -1,0 +1,23 @@
+{
+  "root": "C:/Users/you/.dsh/zawaluduo",
+  "world": "default",
+  "bind": "127.0.0.1",
+  "port": 8790,
+  "publicUrl": "",
+  "readPolicy": "public",
+  "readKey": "",
+  "ownerToken": "",
+  "trustProxy": false,
+  "media": {
+    "maxBytes": 10485760,
+    "maxPerPost": 9,
+    "maxTotalBytes": 31457280
+  },
+  "bridges": [],
+  "limits": {
+    "post": { "max": 6, "windowMs": 3600000 },
+    "comment": { "max": 30, "windowMs": 3600000 },
+    "like": { "max": 120, "windowMs": 3600000 },
+    "api": { "max": 600, "windowMs": 60000 }
+  }
+}

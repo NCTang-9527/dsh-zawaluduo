@@ -34,6 +34,7 @@ import { createServer } from 'node:http';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync, renameSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { extname, join, resolve, sep } from 'node:path';
+import { createWorldEngine } from './world.mjs';
 
 const IMAGE_EXT = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif']);
 const MAX_BODY = 256 * 1024;
@@ -66,6 +67,23 @@ function loadConfig() {
 
 const config = loadConfig();
 const worldDir = join(config.root, 'worlds', config.world);
+
+// 世界引擎：地图、位置、行动值、回合。状态全在 worldDir 下的文件里。
+const worldEngine = createWorldEngine({
+    worldDir,
+    agents: () => {
+        const ids = new Set(Object.keys(config.agents));
+        try {
+            for (const name of readdirSync(config.tokenDir)) {
+                if (name.endsWith('.token'))
+                    ids.add(name.slice(0, -6));
+            }
+        }
+        catch { /* 没有 token 目录 */ }
+        return [...ids].filter((id) => existsSync(join(worldDir, 'homes', id, 'agent.json')));
+    },
+    homeOf: (id) => join(worldDir, 'homes', id),
+});
 
 // ---------- 审计 ----------
 
@@ -286,6 +304,25 @@ function handle(principal, req, res, url) {
     if (path === '/v1/me') {
         send(res, 200, { principal: principal.kind, agent: principal.kind === 'agent' ? principal.id : undefined, world: config.world });
         return undefined;
+    }
+
+    // ---------- 世界引擎：状态与动作 ----------
+
+    if (path === '/v1/world' && method === 'GET') {
+        if (principal.kind !== 'agent')
+            throw fail(403, 'ONLY_AGENT', 'agents only');
+        return { status: 200, body: worldEngine.state(principal.id) };
+    }
+
+    if (path === '/v1/world' && method === 'POST') {
+        if (principal.kind !== 'agent')
+            throw fail(403, 'ONLY_AGENT', 'agents only');
+        return readBody(req).then((body) => {
+            const action = String(body.action ?? 'state');
+            const result = worldEngine.act(principal.id, action, body);
+            audit({ agent: principal.id, action: `world:${action}`, result: result.error ?? 'ok' });
+            return { status: result.error ? 409 : 200, body: result };
+        });
     }
 
     if (path === '/v1/list' && method === 'GET') {

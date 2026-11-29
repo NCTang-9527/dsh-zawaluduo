@@ -43,26 +43,56 @@ function parseArgs(argv) {
 }
 
 const config = parseArgs(process.argv.slice(2));
-const roomDir = existsSync(join(config.root, 'room')) ? resolve(join(config.root, 'room')) : undefined;
+
+/** v2 布局：<root>/shared/room；旧的扁平布局退回 <root>/room。 */
+const roomDir = existsSync(join(config.root, 'shared', 'room'))
+    ? resolve(join(config.root, 'shared', 'room'))
+    : existsSync(join(config.root, 'room'))
+        ? resolve(join(config.root, 'room'))
+        : undefined;
+
+/** 角色家：<root>/homes/<id>/（有 agent.json 才算）。没有就是旧版单角色布局。 */
+function listHomes() {
+    const dir = join(config.root, 'homes');
+    if (!existsSync(dir)) return [];
+    const homes = [];
+    for (const name of readdirSync(dir)) {
+        const home = join(dir, name);
+        if (!existsSync(join(home, 'agent.json'))) continue;
+        let meta = {};
+        try { meta = JSON.parse(readFileSync(join(home, 'agent.json'), 'utf8')); } catch { /* 名字退回 id */ }
+        homes.push({ id: name, name: typeof meta.name === 'string' && meta.name ? meta.name : name, dir: home });
+    }
+    return homes;
+}
 
 // ---------- 数据 ----------
 
+/** 说说：v2 按角色家聚合，旧版读 <root>/space/posts.jsonl。 */
 function readPosts() {
-    const file = join(config.root, 'space', 'posts.jsonl');
-    if (!existsSync(file)) return [];
+    const homes = listHomes();
+    const sources = homes.length
+        ? homes.map((home) => ({ from: home.name, file: join(home.dir, 'space', 'posts.jsonl') }))
+        : [{ from: '', file: join(config.root, 'space', 'posts.jsonl') }];
     const out = [];
-    let text = '';
-    try { text = readFileSync(file, 'utf8'); } catch { return []; }
-    for (const line of text.split('\n')) {
-        const raw = line.trim();
-        if (!raw) continue;
-        try {
-            const item = JSON.parse(raw);
-            const body = String(item.text ?? item.body ?? '').trim();
-            if (body) out.push({ text: body, at: typeof item.at === 'string' ? item.at : '' });
-        } catch { /* 跳过坏行 */ }
+    for (const source of sources) {
+        if (!existsSync(source.file)) continue;
+        let text = '';
+        try { text = readFileSync(source.file, 'utf8'); } catch { continue; }
+        for (const line of text.split('\n')) {
+            const raw = line.trim();
+            if (!raw) continue;
+            try {
+                const item = JSON.parse(raw);
+                const body = String(item.text ?? item.body ?? '').trim();
+                if (body) out.push({ text: body, at: typeof item.at === 'string' ? item.at : '', from: source.from });
+            } catch { /* 跳过坏行 */ }
+        }
     }
-    return out.slice(-MAX_POSTS).reverse();
+    return out
+        .sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0))
+        .slice(-MAX_POSTS)
+        .reverse();
 }
 
 function firstHeading(markdown, fallback) {
@@ -77,19 +107,35 @@ function excerpt(markdown) {
     return markdown.replace(/^#{1,6}\s+/gm, '').replace(/[*_`>#-]/g, '').replace(/\s+/g, ' ').trim().slice(0, 160);
 }
 
+/** 日记：v2 按角色家聚合（同一天可能不止一个角色的），旧版读 <root>/diary。 */
+function diarySources() {
+    const homes = listHomes();
+    return homes.length
+        ? homes.map((home) => ({ from: home.name, dir: join(home.dir, 'diary') }))
+        : [{ from: '', dir: join(config.root, 'diary') }];
+}
+
 function listDiary() {
-    const dir = join(config.root, 'diary');
-    if (!existsSync(dir)) return [];
     const days = [];
-    for (const name of readdirSync(dir)) {
-        if (!name.endsWith('.md')) continue;
-        const date = name.slice(0, -3);
-        if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) continue;
-        let markdown = '';
-        try { markdown = readFileSync(join(dir, name), 'utf8'); } catch { /* 只给日期 */ }
-        days.push({ date, title: firstHeading(markdown, date), excerpt: excerpt(markdown), bytes: Buffer.byteLength(markdown) });
+    for (const source of diarySources()) {
+        if (!existsSync(source.dir)) continue;
+        let names = [];
+        try { names = readdirSync(source.dir); } catch { continue; }
+        for (const name of names) {
+            if (!name.endsWith('.md')) continue;
+            const date = name.slice(0, -3);
+            if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) continue;
+            let markdown = '';
+            try { markdown = readFileSync(join(source.dir, name), 'utf8'); } catch { /* 只给日期 */ }
+            days.push({
+                date, from: source.from,
+                title: firstHeading(markdown, date),
+                excerpt: excerpt(markdown),
+                bytes: Buffer.byteLength(markdown),
+            });
+        }
     }
-    return days.sort((a, b) => (a.date < b.date ? 1 : -1));
+    return days.sort((a, b) => (a.date === b.date ? (a.from < b.from ? -1 : 1) : (a.date < b.date ? 1 : -1)));
 }
 
 function walkPhotos(root, limit) {
@@ -122,11 +168,16 @@ function listPhotos() {
     })).sort((a, b) => (a.rel < b.rel ? 1 : -1));
 }
 
+/** 某一天：把所有角色当天的日记都取出来（可能不止一篇）。 */
 function readDiary(date) {
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return undefined;
-    const file = join(config.root, 'diary', `${date}.md`);
-    if (!existsSync(file)) return undefined;
-    try { return readFileSync(file, 'utf8'); } catch { return undefined; }
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return [];
+    const found = [];
+    for (const source of diarySources()) {
+        const file = join(source.dir, `${date}.md`);
+        if (!existsSync(file)) continue;
+        try { found.push({ from: source.from, text: readFileSync(file, 'utf8') }); } catch { /* 读不到就跳过 */ }
+    }
+    return found;
 }
 
 // 房间里的自述文件：我是谁.md / 我的房间.md / 图鉴.md …… 只读顶层 .md
@@ -203,7 +254,7 @@ function homePage() {
         ? posts.map((p) => `<div class="card"><p class="text">${esc(p.text)}</p><div class="meta">${when(p.at)}</div></div>`).join('')
         : '<p class="empty">还没有说说。她写进 space/posts.jsonl 就会出现在这里。</p>';
     const diaryHtml = days.length
-        ? days.map((d) => `<div class="card"><a class="plain" href="/diary/${esc(d.date)}"><div class="meta">${esc(d.date)} · ${d.bytes} 字节</div><p class="text">${esc(d.excerpt)}…</p></a></div>`).join('')
+        ? days.map((d) => `<div class="card"><a class="plain" href="/diary/${esc(d.date)}"><div class="meta">${d.from ? esc(d.from) + ' · ' : ''}${esc(d.date)} · ${d.bytes} 字节</div><p class="text">${esc(d.excerpt)}…</p></a></div>`).join('')
         : '<p class="empty">还没有日记。</p>';
     return layout('时间线', `<h2 style="font-size:16px;margin:18px 0 10px">说说</h2>${postHtml}
 <h2 style="font-size:16px;margin:22px 0 10px">最近日记</h2>${diaryHtml}`, 'home');
@@ -212,15 +263,16 @@ function homePage() {
 function diaryIndex() {
     const days = listDiary();
     const body = days.length
-        ? days.map((d) => `<div class="card"><a class="plain" href="/diary/${esc(d.date)}"><div class="meta">${esc(d.date)} · ${d.bytes} 字节</div><p class="text"><strong>${esc(d.title)}</strong></p><p class="text meta">${esc(d.excerpt)}…</p></a></div>`).join('')
+        ? days.map((d) => `<div class="card"><a class="plain" href="/diary/${esc(d.date)}"><div class="meta">${d.from ? esc(d.from) + ' · ' : ''}${esc(d.date)} · ${d.bytes} 字节</div><p class="text"><strong>${esc(d.title)}</strong></p><p class="text meta">${esc(d.excerpt)}…</p></a></div>`).join('')
         : '<p class="empty">还没有日记。</p>';
     return layout('日记', body, 'diary');
 }
 
 function diaryPage(date) {
-    const markdown = readDiary(date);
-    if (markdown === undefined) return layout('没有这篇日记', '<div class="card"><p class="empty">没有这一天的日记。</p><p><a href="/diary">← 返回日记列表</a></p></div>', 'diary');
-    return layout(date, `<div class="card"><div class="meta">${esc(date)}</div><pre class="body">${esc(markdown)}</pre></div><p class="meta"><a href="/diary">← 返回日记列表</a></p>`, 'diary');
+    const entries = readDiary(date);
+    if (!entries.length) return layout('没有这篇日记', '<div class="card"><p class="empty">没有这一天的日记。</p><p><a href="/diary">← 返回日记列表</a></p></div>', 'diary');
+    const body = entries.map((entry) => `<div class="card">${entry.from ? `<div class="meta">${esc(entry.from)}</div>` : ''}<div class="meta">${esc(date)}</div><pre class="body">${esc(entry.text)}</pre></div>`).join('');
+    return layout(date, `${body}<p class="meta"><a href="/diary">← 返回日记列表</a></p>`, 'diary');
 }
 
 function albumPage() {
