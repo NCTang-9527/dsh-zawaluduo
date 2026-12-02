@@ -44,7 +44,9 @@
 ```
 
 ```json
-// shops.json
+// shops.json —— ⚠️ 这是「商店 + 工作场所」的**未来设计结构**，当前 V1 没这么写。
+// 现在真实的结构是 { "rice-shop": { "items": { "rice": {price,stock}, "stamp": {...} } } }，
+// 见 world.mjs 的 ensure()；places/jobs/keeper 都还没实现。
 {
   "places": [
     {
