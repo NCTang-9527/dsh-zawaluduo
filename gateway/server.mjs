@@ -33,8 +33,9 @@
 import { createServer } from 'node:http';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync, renameSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { extname, join, resolve, sep } from 'node:path';
+import { extname, join, resolve } from 'node:path';
 import { createWorldEngine } from './world.mjs';
+import { fail, safeResolve, resolveScope as resolveScopeIn, makePrincipal } from './paths.mjs';
 
 const IMAGE_EXT = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif']);
 const MAX_BODY = 256 * 1024;
@@ -131,55 +132,12 @@ function agentHome(agent) {
     return join(worldDir, 'homes', agent);
 }
 
-function fail(status, code, message) {
-    const error = new Error(message);
-    error.status = status;
-    error.code = code;
-    return error;
-}
-
-function safeResolve(base, rel) {
-    if (typeof rel !== 'string' || rel.includes('\\') || rel.includes('\0'))
-        throw fail(400, 'BAD_PATH', 'path must not contain backslash');
-    const trimmed = rel.replace(/^\/+/, '');
-    if (trimmed.split('/').some((part) => part === '..'))
-        throw fail(403, 'TRAVERSAL', 'path traversal is not allowed');
-    const target = resolve(join(base, trimmed));
-    const baseResolved = resolve(base);
-    if (target !== baseResolved && !target.startsWith(baseResolved + sep))
-        throw fail(403, 'TRAVERSAL', 'path escapes its scope');
-    return target;
-}
-
-/** 把逻辑路径解析成真实目录 + 是否可写 */
+/**
+ * 路径策略本体在 `paths.mjs`（为了能单测）；这里只把「世界目录长什么样」注入进去。
+ * 以前这份逻辑和 `paths.mjs` 各有一份，改一处忘一处就会漂移。
+ */
 function resolveScope(principal, logical) {
-    if (typeof logical !== 'string' || !logical)
-        throw fail(400, 'BAD_PATH', 'path required');
-
-    const my = /^my:(.*)$/.exec(logical);
-    if (my) {
-        if (principal.kind !== 'agent')
-            throw fail(403, 'ONLY_AGENT', 'my: is only for agents');
-        const rel = my[1] ?? '';
-        if (rel.startsWith('.dsh') || rel.startsWith('workspace'))
-            throw fail(403, 'PRIVATE_INTERNAL', 'reserved area');
-        return { base: agentHome(principal.id), rel, writable: true, kind: 'my' };
-    }
-
-    const world = /^world:(.*)$/.exec(logical);
-    if (world) {
-        return { base: join(worldDir, 'shared'), rel: world[1] ?? '', writable: principal.kind === 'owner', kind: 'world' };
-    }
-
-    const town = /^town:([\w.-]+):(.*)$/.exec(logical);
-    if (town) {
-        const [, other, rest = ''] = town;
-        if (!rest.startsWith('public'))
-            throw fail(403, 'NOT_PUBLIC', `only public areas are visible (asked for ${rest || 'root'})`);
-        return { base: join(worldDir, 'homes', other), rel: rest, writable: false, kind: 'town' };
-    }
-
-    throw fail(400, 'BAD_SCOPE', 'path must start with my:, world: or town:<agent>:');
+    return resolveScopeIn(principal, logical, { worldDir, agentHome });
 }
 
 // ---------- 数据 ----------

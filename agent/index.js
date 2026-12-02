@@ -182,7 +182,31 @@ function tool(name, description, parameters, run) {    return defineTool({
 
 let ctxRef;
 
+/**
+ * 身份变量名。预设的 persona 段是 `complete: true`，它会把宿主默认设定和
+ * **所有其它 section** 一起压掉——控制台插件挂的 section 也进不来。
+ * 但 `{{变量}}` 插值发生在 section 之内，complete 压不掉，所以身份走变量：
+ *   - 这里注册默认值（空串），保证没有控制台插件时也不会因为变量缺失而报错；
+ *   - 控制台插件按 agent 覆盖成 who.md / persona.md / prompt.md 的真实内容。
+ */
+const IDENTITY_VARIABLE = 'zawaluduo_identity';
+
 export function apply(ctx) {
+    // 默认身份变量：空串。必须注册，否则 complete 段里的 {{zawaluduo_identity}}
+    // 会以 "unknown prompt variable" 抛错、整个 system prompt 组装失败。
+    // 单独 inject，避免 systemPrompt 不可用时把工具注册一起拖下水。
+    try {
+        ctx.inject(['systemPrompt'], (scoped) => {
+            try {
+                scoped.effect(() => scoped.systemPrompt.variable(IDENTITY_VARIABLE, () => ''), 'zawaluduo.identity-default');
+            }
+            catch (error) {
+                ctx.logger?.warn?.(`dsh-zawaluduo-agent: 身份变量默认值注册失败：${String(error && error.message || error)}`);
+            }
+        });
+    }
+    catch { /* 没有 systemPrompt 服务时，控制台插件会补注册 */ }
+
     ctx.inject(['tools', 'workingDirectory'], (scoped) => {
         // 工具执行时要用这个 scoped 上下文取工作目录，外层 ctx 上没有注入的服务
         ctxRef = scoped;

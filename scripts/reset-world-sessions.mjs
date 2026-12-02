@@ -7,18 +7,39 @@
  *   3. 打印被孤立的 DSH 会话 id（插件删不掉 DSH 的会话记录）。
  *
  * 用法：
- *   node scripts/reset-world-sessions.mjs            # 预演
- *   node scripts/reset-world-sessions.mjs --apply    # 执行
+ *   node scripts/reset-world-sessions.mjs                          # 预演（用默认根）
+ *   node scripts/reset-world-sessions.mjs --apply                  # 执行
+ *   node scripts/reset-world-sessions.mjs --root ~/.dsh/zawaluduo --world default
+ *   node scripts/reset-world-sessions.mjs --root … --apply --dry-run
+ *
+ * 根目录默认取 DSH_ZAWALUDUO_HOME，否则 <DSH_HOME>/zawaluduo（DSH_HOME 默认 ~/.dsh）。
+ * 以前这里写死成宿主路径，在 VM 上跑会读错目录——改成参数后两边都能用。
  */
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { homedir } from 'node:os';
+import { join, resolve } from 'node:path';
 
-const APPLY = process.argv.includes('--apply');
-const ROOT = 'C:/Users/JQGS/.dsh/zawaluduo';
-const WORLD = 'default';
+function arg(name, fallback) {
+    const i = process.argv.indexOf('--' + name);
+    return i >= 0 && process.argv[i + 1] ? process.argv[i + 1] : fallback;
+}
+function expandHome(value) {
+    return value.startsWith('~') ? join(homedir(), value.slice(1)) : value;
+}
+
+const APPLY = process.argv.includes('--apply') && !process.argv.includes('--dry-run');
+const dshHome = expandHome(process.env.DSH_HOME?.trim() || join(homedir(), '.dsh'));
+const ROOT = resolve(expandHome(arg('root', process.env.DSH_ZAWALUDUO_HOME?.trim() || join(dshHome, 'zawaluduo'))));
+const WORLD = arg('world', 'default');
 const stamp = new Date().toISOString().replace(/[-:T]/g, '').slice(0, 14);
 const backup = join(ROOT, 'backup', `reset-${stamp}`);
 const homesDir = join(ROOT, 'worlds', WORLD, 'homes');
+
+if (!existsSync(homesDir)) {
+    console.error(`找不到 ${homesDir}`);
+    console.error('用 --root <世界根> --world <世界 id> 指定，或设 DSH_ZAWALUDUO_HOME。');
+    process.exit(2);
+}
 
 const CLEAR_KEYS = ['sessionId', 'workspaceId', 'woke', 'wokeAt', 'wakeError'];
 const plan = [];

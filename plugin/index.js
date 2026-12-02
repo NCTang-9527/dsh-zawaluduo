@@ -128,6 +128,10 @@ function createAgentLayout(world, id, name, model) {
         writeFileSync(join(home, 'persona.md'), `# ${name || id}\n\n（在这里写她是谁。）\n`);
     if (!existsSync(join(home, 'who.md')))
         writeFileSync(join(home, 'who.md'), `# ${name || id}\n\n名字：${name || id}\n称呼：\n一句话：\n`);
+    // prompt.md 必须先落地：控制台的「提示词」页 GET/PUT 都按文件存在判断，
+    // 少了这个文件那一页会 404（和当初漏写 token 是同一类同源 bug）。
+    if (!existsSync(join(home, 'prompt.md')))
+        writeFileSync(join(home, 'prompt.md'), `# 你眼里的世界\n\n（她自己的视角：规则、地名、人物。会写进系统提示。）\n`);
     const token = randomBytes(24).toString('hex');
     mkdirSync(join(root, 'tokens'), { recursive: true });
     writeFileSync(join(root, 'tokens', `${id}.token`), token + '\n', { mode: 0o600 });
@@ -1247,11 +1251,42 @@ function makeUserMessage(text) {
 /** 默认让她记什么：只记事实，写完就停，别回话。 */
 const DEFAULT_CLOCK_PROMPT = '把今天发生的事记一记：今天做了什么、见了谁、有什么想留下的，写进日记（diary 下今天的日期.md），写完就停，不用回我。';
 const CLOCK_TIME = /^([01]\d|2[0-3]):[0-5]\d$/;
-/** DeepSeek 官方价（元 / 百万 token），[峰, 谷] 两档；按模型 id 子串匹配，认不出按 flash。 */
+/** DeepSeek 官方价（元 / 百万 token），[峰, 谷] 两档。 */
 const PRICE_TABLE = {
     flash: { hit: [0.02, 0.04], miss: [1, 2], out: [4, 8] },
     pro: { hit: [0.15, 0.3], miss: [4.5, 9], out: [13.5, 27] },
 };
+/**
+ * 模型 id → 价目键。按顺序匹配，第一个命中生效。
+ *
+ * 以前这里是 `id.includes('pro') ? pro : flash`：新模型（比如某个不带 pro 字样、
+ * 实际比 flash 贵的）会被静默按 flash 记账，账本看着没问题、其实是错的。
+ * 现在改成显式规则表 + 未识别告警，加模型只改这张表。
+ */
+const PRICE_RULES = [
+    [/pro/i, 'pro'],
+    [/flash/i, 'flash'],
+];
+/** 见过但价目表里没有的模型 id；/clock 会把它带出来，方便发现漏配。 */
+const unknownPricedModels = new Set();
+/** 取价目键；不认识的模型按 flash 计价，但会记下来并告警一次。 */
+function priceKeyOf(model) {
+    const id = String(model ?? '').trim();
+    if (!id)
+        return 'flash';
+    for (const [pattern, key] of PRICE_RULES) {
+        if (pattern.test(id))
+            return key;
+    }
+    if (!unknownPricedModels.has(id)) {
+        unknownPricedModels.add(id);
+        try {
+            ctxRefForLog?.logger?.warn?.(`dsh-zawaluduo: 模型 ${id} 不在价目表里，暂按 flash 记账；请补 PRICE_RULES`);
+        }
+        catch { /* 日志都没有就算了 */ }
+    }
+    return 'flash';
+}
 const PEAK_HOURS = [[9, 12], [14, 18]];
 const HOLIDAYS_2026 = new Set([
     '2026-01-01', '2026-01-02', '2026-01-03',
@@ -1311,8 +1346,7 @@ function isPeak(at) {
 function stepCost(usage, model, at = new Date()) {
     if (!usage || typeof usage !== 'object')
         return 0;
-    const id = String(model ?? '').toLowerCase();
-    const price = id.includes('pro') ? PRICE_TABLE.pro : PRICE_TABLE.flash;
+    const price = PRICE_TABLE[priceKeyOf(model)];
     const peak = isPeak(at) ? 1 : 0;
     const n = (v) => (typeof v === 'number' && Number.isFinite(v) ? v : 0);
     return (n(usage.cacheReadTokens) * price.hit[peak] + n(usage.inputTokens) * price.miss[peak] + n(usage.outputTokens) * price.out[peak]) / 1e6;
@@ -1453,9 +1487,6 @@ const TURN_TIMEOUT_MS = 180000;
 
 function slotsFile() {
     return join(baseRoot(), 'data', 'slots.json');
-}
-function worldOf(id) {
-    return 'default';
 }
 function readJsonSafe(file) {
     try { return JSON.parse(readFileSync(file, 'utf8')); } catch { return undefined; }
@@ -1801,7 +1832,6 @@ const WAKE_TEXT = '你醒了。看看你自己的家：人设、房间、日记�
 /** 世界「开始」时用的唤醒词：睡醒那种，不是任务 */
 const WAKE_START_TEXT = '你睡醒了。慢慢睁眼，屋里还是你睡着前的样子；今天想做什么，就去做点什么。';
 
-const injectedSections = new Map();
 /** sessionId → 'running' | 'idle'，用于控制台的启停按钮 */
 const sessionStates = new Map();
 /** 这两个 Map 跟着插件活，但会话和 agent 会不断换；超过上限就丢最久没动的 */
@@ -1856,23 +1886,47 @@ function renderIdentity(home) {
     return text.length > 16000 ? text.slice(0, 16000) + '\n\n（内容过长，已截断）' : text;
 }
 
-/** 给这个 agent 挂一次 section；身份、人设、世界每次请求都从文件重读 */
+/**
+ * 身份变量名，必须与 agent/cordis.patch.yml 里 persona 段的
+ * `{{zawaluduo_identity}}` 一致。
+ *
+ * 为什么是变量不是 section：预设的 persona 段设了 `complete: true`，
+ * DSH 的 SystemPrompt.assemble() 会把这一段的文本恢复成**唯一的** section，
+ * 其它所有 section（包括这里挂的 dsh-zawaluduo:identity）都被丢掉。
+ * 变量插值发生在 section 内部，complete 压不掉它，所以身份走变量。
+ */
+const IDENTITY_VARIABLE = 'zawaluduo_identity';
+/** 挂在 agent 上的变量 dispose；按 agent.id 记，agent 销毁时记得摘 */
+const injectedSections = new Map();
+/** 注入失败的原因，按 agent.id 记；控制台 /prompt 会把它显示出来 */
+const identityErrors = new Map();
+
+/** 给这个 agent 挂一次身份变量；每次请求都从文件重读 */
 function installIdentitySection(agent, home) {
     if (!agent || !agent.id || !agent.ctx || !agent.ctx.systemPrompt || !home)
-        return;
+        return false;
     if (injectedSections.has(agent.id))
-        return;
+        return true;
     try {
-        const dispose = agent.ctx.systemPrompt.section({
-            name: 'dsh-zawaluduo:identity',
-            order: 50,
-            interpolate: false,
-            text: () => renderIdentity(home),
-        });
+        const dispose = agent.ctx.systemPrompt.variable(IDENTITY_VARIABLE, () => renderIdentity(home));
         injectedSections.set(agent.id, dispose);
+        identityErrors.delete(agent.id);
+        return true;
     }
-    catch { /* 挂不上就只靠工具读，不影响会话 */ }
+    catch (error) {
+        // 以前这里是静默 catch，导致「身份没注入」在界面上完全看不出来。
+        // 现在记下来，控制台能查，日志也有。
+        const reason = String(error && error.message || error);
+        identityErrors.set(agent.id, reason);
+        try {
+            ctxRefForLog?.logger?.warn?.(`dsh-zawaluduo: 身份注入失败（${agent.id}）：${reason}`);
+        }
+        catch { /* 日志都没有就算了 */ }
+        return false;
+    }
 }
+/** installIdentitySection 需要一个 logger；apply() 里赋值 */
+let ctxRefForLog;
 
 /** agent 一建好（新建或恢复）就补挂身份段：这样从 DSH 界面直接说话也有身份 */
 async function attachIdentity(ctx, agent) {
@@ -1891,16 +1945,46 @@ async function attachIdentity(ctx, agent) {
     catch { /* 工作区还没准备好，等下一次机会 */ }
 }
 
-/** agent 销毁：忘掉它的 section；否则同 id 重建时会被误判成“已经挂过” */
+/** agent 销毁：忘掉它的身份变量；否则同 id 重建时会被误判成“已经挂过” */
 function forgetIdentity(agent) {
     if (!agent || !agent.id)
         return;
     const dispose = injectedSections.get(agent.id);
     injectedSections.delete(agent.id);
+    identityErrors.delete(agent.id);
     try {
         dispose?.();
     }
     catch { /* 已经随 agent.ctx 一起销毁了 */ }
+}
+
+/**
+ * 本地版 renderPrompt：插件是 link 安装、不在 profile 的依赖里，
+ * `import '@deepseek-ai/dsh-system-prompt'` 解析不到，所以这里照官方语义实现一份
+ * （packages/core/system-prompt/src/index.ts 的 renderPrompt）：
+ *   - interpolate === false 的段保留字面量；
+ *   - 其它段把 {{name}} 换成 assembly.variables[name]；
+ *   - 空文本段丢弃，其余用空行连接。
+ * 只用于诊断接口，不参与真正的模型请求。
+ */
+function renderPromptText(assembly) {
+    if (!assembly || !Array.isArray(assembly.sections))
+        return '';
+    const variables = assembly.variables ?? {};
+    const rendered = [];
+    for (const section of assembly.sections) {
+        let text = typeof section.text === 'string' ? section.text : '';
+        if (section.interpolate !== false) {
+            text = text.replace(/\{\{([^{}]*)\}\}/g, (whole, name) => {
+                if (!/^[a-z][a-z0-9_]*$/.test(name))
+                    return whole;
+                return Object.hasOwn(variables, name) ? String(variables[name] ?? '') : whole;
+            });
+        }
+        if (text.length)
+            rendered.push(text);
+    }
+    return rendered.join('\n\n');
 }
 
 /** 会话是否真的存在，而且工作区就是这个角色的家 */
@@ -1959,6 +2043,7 @@ async function sessionStatus(ctx, home, meta) {
 }
 
 export function apply(ctx) {
+    ctxRefForLog = ctx;
     // 跟踪会话运行状态，给控制台的启停按钮用
     try {
         ctx.on?.('session/event', (session, event) => {
@@ -1995,6 +2080,8 @@ export function apply(ctx) {
     catch { /* 没有事件服务就只靠面板看 */ }
     // 节奏：每天按设定的时间点，按 id 顺序给每个角色一个回合
     armSchedule(ctx);
+    // 钟：每天到点让每个角色记一笔日记（和上面的回合节奏是两件事，别混）
+    armClock(ctx);
     // 插件卸载时清掉两本账；agent 自己那份 section 会随 agent.ctx 一起销毁
     ctx.effect(() => () => {
         for (const dispose of injectedSections.values()) {
@@ -2215,6 +2302,8 @@ export function apply(ctx) {
                         lastClockDay: settings.lastClockDay ?? null,
                         budgetRemindedDay: settings.budgetRemindedDay ?? null,
                         nextRunAt: nextClockAt(settings.clock.time),
+                        // 价目表里没有的模型：记账仍按 flash，但要让界面能看见，别静默算错账
+                        unpricedModels: [...unknownPricedModels],
                     });
                     return;
                 }
@@ -3102,6 +3191,78 @@ export function apply(ctx) {
                     sendJson(res, 200, { id: agent, meta, session: await sessionStatus(ctx, home, meta) });
                     return;
                 }
+                /**
+                 * 身份注入诊断：把「这一刻真正会发出去的 system prompt」拼出来给人看。
+                 *
+                 * 这个接口存在的理由是一个真实缺陷：预设的 persona 段 `complete: true`
+                 * 会把所有 section 压掉，身份段根本进不了提示词，而错误又被 catch 吞了，
+                 * 从界面上完全看不出来。冒烟脚本靠它断言，人也靠它排查。
+                 *
+                 * 返回：
+                 *   identityVariable  变量名
+                 *   identity          renderIdentity() 现在算出来的文本（空 = 人设文件是空的）
+                 *   expectedFirstLine who.md 的第一行（非空行），冒烟断言用
+                 *   injection         attached / error
+                 *   systemPrompt      真正渲染出来的提示词（assemble 一遍，尽力而为）
+                 */
+                if (path === '/prompt' && method === 'GET') {
+                    if (!validId(agent)) {
+                        sendJson(res, 400, { error: 'agent required' });
+                        return;
+                    }
+                    const home = agentDir(world, agent);
+                    if (!existsSync(join(home, 'agent.json'))) {
+                        sendJson(res, 404, { error: 'NOT_FOUND' });
+                        return;
+                    }
+                    const meta = readJson(join(home, 'agent.json')) ?? { id: agent, name: agent };
+                    const identity = renderIdentity(home);
+                    const firstLine = readTextSafe(join(home, 'who.md'))
+                        .split('\n').map((line) => line.replace(/^#+\s*/, '').trim()).find(Boolean) ?? '';
+                    let attached = false;
+                    let injectionError = identityErrors.get(meta.sessionId) ?? identityErrors.get(agent);
+                    let systemPrompt;
+                    let assembleError;
+                    try {
+                        const sessions = ctx.get('sessionController');
+                        const found = meta.sessionId ? await sessions.resolveAgent(meta.sessionId) : undefined;
+                        const liveAgent = found && !found.error ? found.agent : undefined;
+                        if (!liveAgent) {
+                            injectionError = injectionError ?? 'no-live-agent';
+                        }
+                        else {
+                            // 查询即幂等挂载：状态页刷新一下也能把漏掉的注入补上
+                            attached = installIdentitySection(liveAgent, home);
+                            injectionError = attached ? undefined : (identityErrors.get(liveAgent.id) ?? 'install-failed');
+                            if (liveAgent.ctx && liveAgent.ctx.systemPrompt) {
+                                try {
+                                    const assembly = await liveAgent.ctx.systemPrompt.assemble({ agent: liveAgent, scope: liveAgent });
+                                    systemPrompt = renderPromptText(assembly);
+                                }
+                                catch (error) {
+                                    assembleError = String(error && error.message || error);
+                                }
+                            }
+                        }
+                    }
+                    catch (error) {
+                        injectionError = injectionError ?? String(error && error.message || error);
+                    }
+                    sendJson(res, 200, {
+                        world, agent,
+                        sessionId: meta.sessionId ?? null,
+                        identityVariable: IDENTITY_VARIABLE,
+                        identity,
+                        identityLength: identity.length,
+                        expectedFirstLine: firstLine,
+                        identityInPrompt: Boolean(systemPrompt) && firstLine !== '' && systemPrompt.includes(firstLine),
+                        injection: { attached, error: injectionError ?? null },
+                        assembleError: assembleError ?? null,
+                        systemPrompt: systemPrompt ?? null,
+                        systemPromptLength: systemPrompt ? systemPrompt.length : null,
+                    });
+                    return;
+                }
                 if (path === '/file' && method === 'GET') {
                     const root = scopeRoot(world, scope, agent);
                     const relPath = url.searchParams.get('path');
@@ -3111,8 +3272,11 @@ export function apply(ctx) {
                         return;
                     }
                     const target = root ? safeJoin(resolve(root), relPath) : undefined;
-                    // 还没写过的、控制台可以新建的文件，返回空文本而不是 404
+                    // 还没写过的、控制台可以新建的文件，返回空文本而不是 404。
+                    // prompt.md 也要算进来：老世界（控制台建居民不写 prompt.md 那版）
+                    // 里的居民没有这个文件，不补的话「提示词」页永远打不开。
                     if (target && !existsSync(target) && (relPath === 'who.md'
+                        || (scope === 'agent' && relPath === 'prompt.md')
                         || (scope === 'world' && (relPath === 'world.md' || isNewLorePath(relPath))))) {
                         sendJson(res, 200, { path: relPath, text: '', missing: true });
                         return;
@@ -3139,6 +3303,7 @@ export function apply(ctx) {
                         && !relPath.startsWith('diary/')
                         && !relPath.startsWith('space/');
                     const creatable = relPath === 'who.md'
+                        || (scope === 'agent' && relPath === 'prompt.md')
                         || (scope === 'world' && (relPath === 'world.md' || isNewLorePath(relPath)));
                     if (!target || !editable || (!existsSync(target) && !creatable)) {
                         sendJson(res, 404, { error: 'not editable' });

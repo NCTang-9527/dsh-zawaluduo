@@ -21,6 +21,16 @@ window.__ModuleLoader__.load({
 --serif:"Noto Serif SC","Source Han Serif SC","Songti SC",STSong,SimSun,serif;
 --ui:system-ui,-apple-system,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
 max-width:820px;margin:0 auto;display:flex;flex-direction:column;gap:18px;font:13px/1.65 var(--ui);color:var(--ink)}
+.zw.zw-wide{max-width:1180px;padding:20px 22px 28px}
+/* 主列页自己滚动：AppFrame 的 mainPanel 只给 flex:1，不滚也不给内边距；
+   顶部留出 macOS/Windows 窗口 chrome 的净空。 */
+.zw-studio-scroll{height:100%;overflow:auto;padding-top:var(--dsh-frame-top-clearance,0px);padding-bottom:24px}
+.zw-wide .zw-text{min-height:420px}
+.zw-studio-head{display:flex;flex-wrap:wrap;gap:10px;align-items:center;padding:14px 16px;border:1px solid var(--line);border-radius:14px;background:var(--paper)}
+.zw-chip{display:inline-flex;align-items:center;gap:6px;font:500 12.5px var(--ui);padding:5px 11px;border-radius:999px;border:1px solid var(--line);background:transparent;color:var(--soft);cursor:pointer}
+.zw-chip[aria-pressed="true"]{border-color:var(--accent);background:var(--accent-soft);color:var(--ink)}
+.zw-split{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:14px;align-items:start}
+@media (max-width:900px){.zw-split{grid-template-columns:minmax(0,1fr)}}
 .zw *{box-sizing:border-box}
 .zw button{font:inherit;color:inherit}
 .zw :focus-visible{outline:2px solid var(--accent);outline-offset:2px;border-radius:6px}
@@ -95,6 +105,11 @@ display:flex;flex-direction:column;overflow:hidden;box-shadow:0 24px 64px rgba(0
 `;
 
         let confirmHost = null;
+        /** apply 拿到的客户端 ctx；设置页要它取 layout 服务跳工作室。 */
+        let ctxRef = null;
+        /** 主列页的 key，必须和 `slots.register({ name: 'main', key })` 一致。 */
+        const STUDIO_PANEL_ID = 'zawaluduo-studio';
+
         function askConfirm(options) {
             if (!confirmHost)
                 return Promise.resolve(false);
@@ -173,6 +188,28 @@ display:flex;flex-direction:column;overflow:hidden;box-shadow:0 24px 64px rgba(0
             const lum = 0.2126 * lin(ch[0]) + 0.7152 * lin(ch[1]) + 0.0722 * lin(ch[2]);
             return lum > 0.18 ? '#171512' : '#fffaf0';
         }
+
+        /**
+         * 角色工作室的共享目标：设置里的「THE WORLD」和侧栏的「角色工作室」
+         * 是两个插槽、两棵 React 树，靠这份模块级状态对接——
+         * 设置里点某个角色的「提示词」，把 world/agent/tab 写进这里再切主列。
+         */
+        const studioTarget = (() => {
+            let state = { world: '', agent: '', tab: 'who' };
+            const listeners = new Set();
+            return {
+                get: () => state,
+                open(next) {
+                    state = { ...state, ...next };
+                    for (const listener of listeners)
+                        listener(state);
+                },
+                subscribe(listener) {
+                    listeners.add(listener);
+                    return () => { listeners.delete(listener); };
+                },
+            };
+        })();
 
         function Modal({ title, onClose, children, width }) {
             const ref = React.useRef(null);
@@ -791,7 +828,7 @@ display:flex;flex-direction:column;overflow:hidden;box-shadow:0 24px 64px rgba(0
                         }))));
         }
 
-        function AgentView({ world, agent, agentData, models, tab, onRefresh, setNotice, onOpenFile, onDelete }) {
+        function AgentView({ world, agent, agentData, models, tab, onRefresh, setNotice, onOpenFile, onDelete, onOpenStudio }) {
             const [diaryText, setDiaryText] = React.useState(null);
             React.useEffect(() => { setDiaryText(null); }, [tab, agent]);
 
@@ -813,6 +850,19 @@ display:flex;flex-direction:column;overflow:hidden;box-shadow:0 24px 64px rgba(0
                             h(Kv, { k: '说说', v: (agentData.posts || []).length }),
                             h(Kv, { k: '日记', v: (agentData.diary || []).length }),
                             h(Kv, { k: '笔记 & 投稿', v: files.length }))),
+                    onOpenStudio
+                        ? h('div', { className: 'zw-card' },
+                            h('div', { className: 'zw-label' }, '编辑她的内容'),
+                            h('div', { className: 'zw-meta' }, '人设、提示词、日记、相册、说说、笔记都在「角色工作室」里改；这里只管会话与模型。'),
+                            h('div', { className: 'zw-bar' },
+                                [['who', '她是谁'], ['prompt', '提示词'], ['diary', '记录'], ['album', '相册'], ['posts', '说说'], ['files', '笔记']].map(([key, label]) => h('button', {
+                                    key,
+                                    className: 'zw-btn',
+                                    onClick: () => onOpenStudio(key),
+                                }, label)),
+                                h('span', { className: 'zw-spacer' }),
+                                h('button', { className: 'zw-btn primary', onClick: () => onOpenStudio('who') }, '打开工作室 →')))
+                        : null,
                     h(WorldStateLine, { world, agent }),
                     h('div', { className: 'zw-card' },
                         h('div', { className: 'zw-label' }, '模型'),
@@ -827,11 +877,13 @@ display:flex;flex-direction:column;overflow:hidden;box-shadow:0 24px 64px rgba(0
                                 h('li', null, h('span', { className: 'zw-step-no' }, '1'), '建会话，并挂进她的工作区'),
                                 h('li', null, h('span', { className: 'zw-step-no' }, '2'), '她会在会话里第一次开口'),
                                 h('li', null, h('span', { className: 'zw-step-no' }, '3'), '之后在「她是谁」里补全人设'))),
-                    h('div', { className: 'zw-card' },
-                        h('div', { className: 'zw-label' }, '删除'),
-                        h('div', { className: 'zw-meta' }, '家目录会移到 trash（可恢复），token 会被删掉；DSH 里的会话记录不动。'),
-                        h('div', { className: 'zw-bar' },
-                            h('button', { className: 'zw-btn danger', onClick: () => onDelete(agent) }, '删除角色'))));
+                    onDelete
+                        ? h('div', { className: 'zw-card' },
+                            h('div', { className: 'zw-label' }, '删除'),
+                            h('div', { className: 'zw-meta' }, '家目录会移到 trash（可恢复），token 会被删掉；DSH 里的会话记录不动。'),
+                            h('div', { className: 'zw-bar' },
+                                h('button', { className: 'zw-btn danger', onClick: () => onDelete(agent) }, '删除角色')))
+                        : null);
             }
 
             if (tab === 'who') {
@@ -1347,6 +1399,12 @@ display:flex;flex-direction:column;overflow:hidden;box-shadow:0 24px 64px rgba(0
             const [scheduleOn, setScheduleOn] = React.useState(true);
             const [budgetText, setBudgetText] = React.useState('');
             const [economy, setEconomy] = React.useState({ ricePrice: '', riceStock: '', stampPrice: '', allowance: '' });
+            const [clock, setClock] = React.useState(null);
+            const [clockOn, setClockOn] = React.useState(true);
+            const [clockTime, setClockTime] = React.useState('23:59');
+            const [clockPrompt, setClockPrompt] = React.useState('');
+            const [clockBusy, setClockBusy] = React.useState(false);
+            const [clockNote, setClockNote] = React.useState('');
             const [tickBusy, setTickBusy] = React.useState(false);
             const [tickNote, setTickNote] = React.useState('');
 
@@ -1373,6 +1431,57 @@ display:flex;flex-direction:column;overflow:hidden;box-shadow:0 24px 64px rgba(0
                 catch { /* 还没种下商店也正常 */ }
             }, []);
             React.useEffect(() => { loadSchedule(); }, [loadSchedule]);
+
+            /** 钟：每天到点让每个角色写日记。和「节奏」是两件事，别混。 */
+            const loadClock = React.useCallback(async () => {
+                try {
+                    const json = await api('/clock');
+                    setClock(json);
+                    setClockOn(json.enabled !== false);
+                    setClockTime(json.time || '23:59');
+                    setClockPrompt(json.prompt || '');
+                }
+                catch (e) {
+                    setClockNote(String(e.message || e));
+                }
+            }, []);
+            React.useEffect(() => { loadClock(); }, [loadClock]);
+
+            const saveClock = async () => {
+                if (clockBusy) return;
+                setClockBusy(true); setClockNote('');
+                try {
+                    await post('/clock', { enabled: clockOn, time: clockTime.trim(), prompt: clockPrompt.trim() });
+                    await loadClock();
+                    setClockNote('已保存');
+                }
+                catch (e) {
+                    setClockNote(String(e.message || e));
+                }
+                finally {
+                    setClockBusy(false);
+                }
+            };
+
+            const runClockNow = async () => {
+                if (clockBusy) return;
+                setClockBusy(true); setClockNote('');
+                try {
+                    const json = await post('/clock/run', {});
+                    const list = json.results || [];
+                    const ok = list.filter((item) => item.ok).length;
+                    const failed = list.find((item) => !item.ok);
+                    setClockNote(`${ok}/${list.length} 个角色记下了`
+                        + (failed ? `（${failed.agent}: ${failed.error}）` : ''));
+                    await loadClock();
+                }
+                catch (e) {
+                    setClockNote(String(e.message || e));
+                }
+                finally {
+                    setClockBusy(false);
+                }
+            };
 
             const saveSchedule = async () => {
                 if (tickBusy) return;
@@ -1502,9 +1611,262 @@ display:flex;flex-direction:column;overflow:hidden;box-shadow:0 24px 64px rgba(0
                             schedule.nextRunAt ? ` · 下次 ${fmt(schedule.nextRunAt)}` : '')
                         : null,
                     tickNote ? h('p', { className: 'zw-meta', role: 'status' }, tickNote) : null),
+                h('div', { className: 'zw-card' },
+                    h('div', { className: 'zw-label' }, '钟'),
+                    h('div', { className: 'zw-meta' }, '每天到点，让每个角色把当天记进日记（只记事实、写完就停）。和上面的「节奏」不是一回事：节奏跑回合，钟写日记。'),
+                    h('div', { className: 'zw-bar' },
+                        h('label', { className: 'zw-meta', style: { display: 'flex', gap: 6, alignItems: 'center', cursor: 'pointer' } },
+                            h('input', { type: 'checkbox', checked: clockOn, onChange: (e) => setClockOn(e.target.checked) }),
+                            '开启'),
+                        h('input', {
+                            className: 'zw-input', style: { flex: '0 0 110px' }, placeholder: '23:59',
+                            'aria-label': '钟的时间', value: clockTime,
+                            onChange: (e) => setClockTime(e.target.value),
+                        }),
+                        h('button', { className: 'zw-btn', onClick: saveClock, disabled: clockBusy }, clockBusy ? '保存中…' : '保存'),
+                        h('button', { className: 'zw-btn', onClick: runClockNow, disabled: clockBusy }, '立刻跑一次')),
+                    h('input', {
+                        className: 'zw-input', style: { marginTop: 6 }, placeholder: '让她记什么（留空用默认）',
+                        'aria-label': '钟的提示词', value: clockPrompt,
+                        onChange: (e) => setClockPrompt(e.target.value),
+                    }),
+                    clock
+                        ? h('div', { className: 'zw-meta' },
+                            clock.enabled === false ? '已关闭' : `每天 ${clock.time}`,
+                            clock.today ? ` · 今天 ${clock.today} 已花约 ¥${Number(clock.spend || 0).toFixed(2)}` : '',
+                            clock.dailyBudget ? ` / ¥${clock.dailyBudget}` : ' · 不限额',
+                            clock.lastClockDay ? ` · 上次记 ${clock.lastClockDay}` : '',
+                            clock.nextRunAt ? ` · 下次 ${fmt(clock.nextRunAt)}` : '',
+                            clock.unpricedModels && clock.unpricedModels.length
+                                ? ` · 价目表里没有：${clock.unpricedModels.join('、')}（暂按 flash 记账）`
+                                : '')
+                        : null,
+                    clockNote ? h('p', { className: 'zw-meta', role: 'status' }, clockNote) : null),
                 browsing
                     ? h(DirBrowser, { onPick: (p) => { setRoot(p); setBrowsing(false); }, onClose: () => setBrowsing(false) })
                     : null);
+        }
+
+        /**
+         * 角色工作室：全宽主列页面，只编辑角色内容（人设 / 提示词 / 日记 / 相册 / 说说 / 笔记）。
+         *
+         * 为什么单独一页而不是塞回设置：设置面板宽度是阅读宽度，长文编辑、大相册、
+         * 多栏对比都嫌挤。这里走 `main` 插槽（官方 Plugins 页、任务页都是这么做的），
+         * 仍然是 DSH 同源页面、同一套 cookie 鉴权、同一套主题 token，没有新增鉴权面。
+         * 会话控制（唤醒 / 停止 / 模型 / 删除）不搬过来：那些要走 sessionController
+         * 与 workspaceRegistry，留在一个 bundle 的 apply 闭包里最稳。
+         */
+        function Studio({ onLeave }) {
+            const [config, setConfig] = React.useState(null);
+            const [worlds, setWorlds] = React.useState([]);
+            const [world, setWorld] = React.useState('');
+            const [worldData, setWorldData] = React.useState(null);
+            const [agent, setAgent] = React.useState('');
+            const [agentData, setAgentData] = React.useState(null);
+            const [tab, setTab] = React.useState('who');
+            const [error, setError] = React.useState('');
+            const [notice, setNotice] = React.useState('');
+            const [loading, setLoading] = React.useState(true);
+            const [openFile, setOpenFile] = React.useState(null);
+            const [ask, setAsk] = React.useState(null);
+            const worldRef = React.useRef('');
+            const agentRef = React.useRef('');
+            const targetRef = React.useRef(studioTarget.get());
+
+            React.useEffect(() => { worldRef.current = world; }, [world]);
+            React.useEffect(() => { agentRef.current = agent; }, [agent]);
+            // 设置页和工作室可能同时挂着（主列切到工作室、设置面板还开着），
+            // 谁后挂谁接管确认框；卸载时只还自己那一份，不能把对方的清掉。
+            React.useEffect(() => {
+                const mine = (options) => new Promise((resolve) => setAsk({ ...options, resolve }));
+                confirmHost = mine;
+                return () => { if (confirmHost === mine) confirmHost = null; };
+            }, []);
+
+            const loadAgent = React.useCallback(async (targetWorld, targetAgent) => {
+                setError('');
+                try {
+                    setAgentData(await api('/agent', { world: targetWorld, agent: targetAgent }));
+                }
+                catch (e) {
+                    setError(String(e.message || e));
+                }
+            }, []);
+
+            const loadAll = React.useCallback(async (prefer) => {
+                setError('');
+                try {
+                    const cfg = await api('/config');
+                    setConfig(cfg);
+                    if (!cfg.configured) {
+                        setLoading(false);
+                        return;
+                    }
+                    const json = await api('/worlds');
+                    const list = json.worlds || [];
+                    setWorlds(list);
+                    const wanted = prefer && prefer.world;
+                    const target = list.find((w) => w.id === (wanted || worldRef.current)) || list[0];
+                    if (!target) {
+                        setWorld(''); setWorldData(null); setLoading(false);
+                        return;
+                    }
+                    const data = await api('/world', { world: target.id });
+                    setWorld(target.id);
+                    setWorldData(data);
+                    const agents = data.agents || [];
+                    const wantedAgent = (prefer && prefer.agent) || agentRef.current;
+                    const picked = agents.find((a) => a.id === wantedAgent) || agents[0];
+                    if (picked) {
+                        setAgent(picked.id);
+                        if (prefer && prefer.tab) setTab(prefer.tab);
+                        await loadAgent(target.id, picked.id);
+                    }
+                    else {
+                        setAgent(''); setAgentData(null);
+                    }
+                }
+                catch (e) {
+                    setError(String(e.message || e));
+                }
+                finally {
+                    setLoading(false);
+                }
+            }, [loadAgent]);
+
+            React.useEffect(() => { loadAll(targetRef.current); }, [loadAll]);
+
+            // 从设置页点进来时可能已经开着工作室：跟着模块级目标走，不重新挂载。
+            React.useEffect(() => studioTarget.subscribe((next) => {
+                const current = { world: worldRef.current, agent: agentRef.current };
+                if (next.tab) setTab(next.tab);
+                if ((next.world && next.world !== current.world) || (next.agent && next.agent !== current.agent)) {
+                    setOpenFile(null);
+                    loadAll({ world: next.world || current.world, agent: next.agent || current.agent, tab: next.tab });
+                }
+            }), [loadAll]);
+
+            const pickAgent = async (id) => {
+                setAgent(id); setAgentData(null); setError(''); setNotice(''); setOpenFile(null);
+                await loadAgent(worldRef.current, id);
+            };
+
+            const refreshAgent = async (patch) => {
+                if (!agentRef.current) return;
+                try {
+                    const data = await api('/agent', { world: worldRef.current, agent: agentRef.current });
+                    setAgentData(patch ? { ...data, ...patch } : data);
+                }
+                catch (e) {
+                    setNotice(String(e.message || e));
+                }
+            };
+
+            const confirmEl = ask
+                ? h(Modal, { title: ask.title || '确认', onClose: () => { ask.resolve(false); setAsk(null); } },
+                    h('div', { className: 'zw-modal-body', style: { padding: 16 } },
+                        h('p', { style: { margin: 0 } }, ask.message)),
+                    h('div', { className: 'zw-bar', style: { padding: '12px 16px', borderTop: '1px solid var(--line)' } },
+                        h('span', { className: 'zw-spacer' }),
+                        h('button', { className: 'zw-btn', onClick: () => { ask.resolve(false); setAsk(null); } }, '取消'),
+                        h('button', {
+                            className: ask.danger ? 'zw-btn danger' : 'zw-btn primary',
+                            onClick: () => { ask.resolve(true); setAsk(null); },
+                        }, ask.confirmLabel || '确定')))
+                : null;
+
+            // 主列页不归任何滚动容器管，自己滚；窗口 chrome 的净空也自己留。
+            // children 要展开：当成一个数组塞进 h() 会触发 React 的 key 警告。
+            const page = (...children) => h('div', { className: 'zw-studio-scroll' }, h('div', { className: 'zw zw-wide' }, h('style', null, CSS), ...children));
+
+            if (loading) return page(h('p', { className: 'zw-meta' }, '读取中…'));
+
+            if (!config || !config.configured) {
+                return page(h('div', { className: 'zw-empty' },
+                    h('h3', null, '还没有世界根目录'),
+                    h('div', null, '先去设置里的「THE WORLD」指定根目录。')));
+            }
+
+            if (error && !worldData) {
+                return page(h('p', { className: 'zw-error', role: 'alert' }, '出错了：' + error),
+                    h('div', { className: 'zw-bar' },
+                        h('button', { className: 'zw-btn', onClick: () => { setError(''); setLoading(true); loadAll(targetRef.current); } }, '重试')));
+            }
+
+            if (!worldData || !(worldData.agents || []).length) {
+                return page(h('div', { className: 'zw-empty' },
+                    h('h3', null, '这个世界还没有角色'),
+                    h('div', null, '去设置里的「THE WORLD」新建一个角色，再回来编辑她的内容。'),
+                    h('div', { className: 'zw-bar', style: { justifyContent: 'center', marginTop: 12 } },
+                        h('button', { className: 'zw-btn', onClick: () => { setLoading(true); loadAll(targetRef.current); } }, '刷新'))));
+            }
+
+            const agentMeta = (worldData.agents || []).find((a) => a.id === agent);
+            const accent = (agentMeta && agentMeta.color) || '#c49a52';
+            const studioTabs = [['who', '她是谁'], ['prompt', '提示词'], ['diary', '记录'], ['album', '相册'], ['posts', '说说'], ['files', '笔记']];
+
+            return h('div', { className: 'zw-studio-scroll', style: { '--accent': accent, '--on-accent': inkOn(accent) } },
+                h('div', { className: 'zw zw-wide' },
+                h('style', null, CSS),
+                h('div', { className: 'zw-studio-head' },
+                    h('div', { className: 'zw-hero-main' },
+                        h('div', { className: 'zw-eyebrow' }, 'STUDIO'),
+                        h('h2', { className: 'zw-title' }, agentMeta ? agentMeta.name : agent),
+                        h('div', { className: 'zw-state' },
+                            h('span', { className: 'zw-dot on' }),
+                            `${worldData.name} · ${(worldData.agents || []).length} 个成员`)),
+                    h('span', { className: 'zw-spacer' }),
+                    worlds.length > 1
+                        ? h('select', {
+                            className: 'zw-input', style: { width: 'auto', flex: '0 0 auto' },
+                            value: world, title: '切换世界', 'aria-label': '切换世界',
+                            // 切世界要连角色一起重选：只换 worldData 会留下上一个世界的
+                            // agent，agentData 被清空后整页空着。
+                            onChange: (e) => { setOpenFile(null); setLoading(true); loadAll({ world: e.target.value, tab }); },
+                        }, worlds.map((w) => h('option', { key: w.id, value: w.id }, w.name || w.id)))
+                        : null,
+                    h('button', { className: 'zw-btn', onClick: () => { setLoading(true); loadAll({ world, agent, tab }); } }, '刷新'),
+                    onLeave ? h('button', { className: 'zw-btn', onClick: onLeave }, '回到对话') : null),
+                (worldData.agents || []).length > 1
+                    ? h('div', { className: 'zw-bar' }, (worldData.agents || []).map((a) => h('button', {
+                        key: a.id,
+                        className: 'zw-chip',
+                        'aria-pressed': a.id === agent ? 'true' : 'false',
+                        style: { borderColor: a.id === agent ? a.color : undefined },
+                        onClick: () => pickAgent(a.id),
+                    }, a.name)))
+                    : null,
+                (error || notice)
+                    ? h(Banner, {
+                        tone: error ? 'error' : 'info',
+                        text: error || notice,
+                        onDismiss: () => { setError(''); setNotice(''); },
+                    })
+                    : null,
+                h('div', { className: 'zw-tabs', role: 'tablist', 'aria-label': '角色内容标签' },
+                    studioTabs.map(([id, label]) => h('button', {
+                        key: id,
+                        role: 'tab',
+                        'aria-selected': tab === id ? 'true' : 'false',
+                        className: 'zw-tab',
+                        onClick: () => setTab(id),
+                    }, label))),
+                agentData
+                    ? h(AgentView, {
+                        world, agent, agentData, models: [], tab, setNotice,
+                        onRefresh: refreshAgent,
+                        onOpenFile: setOpenFile,
+                        onDelete: null,
+                    })
+                    : h('p', { className: 'zw-meta' }, error ? '' : '读取中…'),
+                openFile
+                    ? h(ModalFile, {
+                        world, scope: openFile.scope, agent: openFile.agent || agent,
+                        path: openFile.path, readOnly: openFile.readOnly,
+                        onClose: () => setOpenFile(null),
+                    })
+                    : null,
+                confirmEl));
         }
 
         function Page() {
@@ -1531,8 +1893,9 @@ display:flex;flex-direction:column;overflow:hidden;box-shadow:0 24px 64px rgba(0
             React.useEffect(() => { worldRef.current = world; }, [world]);
             React.useEffect(() => { agentRef.current = agent; }, [agent]);
             React.useEffect(() => {
-                confirmHost = (options) => new Promise((resolve) => setAsk({ ...options, resolve }));
-                return () => { confirmHost = null; };
+                const mine = (options) => new Promise((resolve) => setAsk({ ...options, resolve }));
+                confirmHost = mine;
+                return () => { if (confirmHost === mine) confirmHost = null; };
             }, []);
 
             const loadAll = React.useCallback(async (preferId) => {
@@ -1690,8 +2053,7 @@ display:flex;flex-direction:column;overflow:hidden;box-shadow:0 24px 64px rgba(0
                 }
             };
 
-            const deleteAgent = async (id) => {
-                const ok = await askConfirm({
+            const deleteAgent = async (id) => {                const ok = await askConfirm({
                     title: '删除角色',
                     message: `删除「${id}」？家目录会移到 trash（可恢复），token 会删掉，DSH 会话不动。`,
                     confirmLabel: '删除',
@@ -1706,6 +2068,27 @@ display:flex;flex-direction:column;overflow:hidden;box-shadow:0 24px 64px rgba(0
                 catch (e) {
                     setError(String(e.message || e));
                 }
+            };
+
+            /**
+             * 跳到角色工作室（另一个插槽里的页面）。
+             * 先把目标写进模块级状态，再切主列；主列页没挂载时由它挂载后读取。
+             * 没有 layout 服务（自定义客户端组合）就退化成提示，不抛错。
+             */
+            const openStudio = (nextTab) => {
+                studioTarget.open({ world: worldRef.current, agent: agentRef.current, tab: nextTab || 'who' });
+                const layout = ctxRef && ctxRef.get && ctxRef.get('layout');
+                if (layout && typeof layout.selectPanel === 'function') {
+                    try {
+                        layout.selectPanel(STUDIO_PANEL_ID);
+                        return;
+                    }
+                    catch (e) {
+                        setNotice('打不开工作室：' + String(e.message || e));
+                        return;
+                    }
+                }
+                setNotice('这个客户端没有主列导航服务，工作室打不开；用侧栏入口试试。');
             };
 
             const confirmEl = ask
@@ -1762,7 +2145,8 @@ display:flex;flex-direction:column;overflow:hidden;box-shadow:0 24px 64px rgba(0
             const agentMeta = (worldData.agents || []).find((a) => a.id === agent);
             const accent = (agentMeta && agentMeta.color) || '#c49a52';
             const session = agentData && agentData.session;
-            const agentTabs = [['overview', '概览'], ['who', '她是谁'], ['prompt', '提示词'], ['diary', '记录'], ['album', '相册'], ['posts', '说说'], ['files', '笔记']];
+            // 设置里只留会话相关的「概览」；内容编辑搬到侧栏的「角色工作室」。
+            const agentTabs = [['overview', '概览']];
 
             const eyebrow = agent ? `AGENT · ${String(agent).toUpperCase()}` : `WORLD · ${String(worldData.id).toUpperCase()}`;
             const title = agent ? (agentMeta ? agentMeta.name : agent) : worldData.name;
@@ -1892,7 +2276,7 @@ display:flex;flex-direction:column;overflow:hidden;box-shadow:0 24px 64px rgba(0
                         : h('button', { className: 'zw-btn', onClick: () => setWorldScreen('runtime') }, '运行'),
                     !agent ? h('button', { className: 'zw-btn', onClick: () => setWorldScreen('config') }, '设置') : null,
                     h('button', { className: 'zw-btn', onClick: () => { setLoading(true); loadAll(); } }, '刷新')),
-                agent
+                agent && agentTabs.length > 1
                     ? h('div', { className: 'zw-tabs', role: 'tablist', 'aria-label': '角色标签' },
                         agentTabs.map(([id, label]) => h('button', {
                             key: id,
@@ -1908,6 +2292,7 @@ display:flex;flex-direction:column;overflow:hidden;box-shadow:0 24px 64px rgba(0
                         onRefresh: refreshAgent,
                         onOpenFile: setOpenFile,
                         onDelete: deleteAgent,
+                        onOpenStudio: openStudio,
                     })
                     : worldContent(),
                 openFile
@@ -1920,11 +2305,53 @@ display:flex;flex-direction:column;overflow:hidden;box-shadow:0 24px 64px rgba(0
                 confirmEl);
         }
 
+        /**
+         * 侧栏入口的图标。侧栏只给尺寸和选中态，标签由它自己从注册项里取，
+         * 所以这里只画一个 glyph——不能包一层 span，否则会变成行内基线、图标被顶高。
+         */
+        function StudioIcon({ size }) {
+            const edge = Number(size) || 16;
+            return h('svg', {
+                width: edge, height: edge, viewBox: '0 0 16 16',
+                fill: 'none', stroke: 'currentColor', strokeWidth: 1.4,
+                strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': 'true',
+            },
+                h('path', { d: 'M2.2 12.6V4.2a1 1 0 0 1 1-1h9.6a1 1 0 0 1 1 1v8.4' }),
+                h('path', { d: 'M2.2 12.6h11.6' }),
+                h('path', { d: 'M5 6.4h6M5 8.8h4' }));
+        }
+
         const exports = { inject: ['slots'] };
         Object.defineProperty(exports, Symbol.toStringTag, { value: 'Module' });
         exports.apply = function (ctx) {
+            ctxRef = ctx;
+            ctx.effect(() => () => { if (ctxRef === ctx) ctxRef = null; });
             ctx.slots.inject('settings.section', function () {
                 return ctx.slots.register({ name: 'settings.section', id: 'zawaluduo', order: 29, label: 'THE WORLD' }, function () { return h(Page); });
+            });
+            // 角色工作室：主列整页 + 侧栏一行入口。
+            // 和官方 Plugins / 任务页同一套做法：同一个 key 同时进 `main` 与
+            // `sidebar.panellist`，点侧栏那行由 layout 服务选主列。
+            // 两个 inject 都是可选的（`ctx.slots.inject` 只在插槽存在时回调），
+            // 自定义客户端组合里没有 layout 时设置页照常工作，只是跳不过去。
+            ctx.slots.inject('main', function () {
+                return ctx.slots.register({ name: 'main', key: STUDIO_PANEL_ID }, function () {
+                    return h(Studio, {
+                        onLeave: () => {
+                            const layout = ctx.get && ctx.get('layout');
+                            if (layout && typeof layout.selectPanel === 'function')
+                                layout.selectPanel(null);
+                        },
+                    });
+                });
+            });
+            ctx.slots.inject('sidebar.panellist', function () {
+                return ctx.slots.register({
+                    name: 'sidebar.panellist',
+                    id: STUDIO_PANEL_ID,
+                    order: 29,
+                    label: 'THE WORLD · 角色',
+                }, function () { return h(StudioIcon); });
             });
         };
         return exports;

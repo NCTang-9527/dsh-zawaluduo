@@ -1,0 +1,437 @@
+#!/usr/bin/env node
+/**
+ * THE WORLD · 冒烟测试
+ *
+ * 一条命令回答一个问题：**这套东西现在是活的吗？**
+ *
+ *   node scripts/smoke-test.mjs --root ~/.dsh/zawaluduo --world default \
+ *        --base http://127.0.0.1:5617 --token <DSH 页面 token>
+ *
+ * 只读为主：不建角色、不删数据、不改配置。`--turn` 才会真跑一个回合（会花钱）。
+ *
+ * 检查分四层，任何一层挂了都能独立看出问题在哪：
+ *
+ *   1. 磁盘  世界结构、人设文件、两处 token 是否一致
+ *   2. 服务  gateway / moments / reader 三个端口活不活
+ *   3. 鉴权  每个居民拿自己的 token 能不能通过网关（GET /v1/me）
+ *   4. 身份  **system prompt 里到底有没有人设**（控制台 /prompt 接口）
+ *
+ * 第 4 层是重点：2026-12-01 那次 VM 部署发现，预设的 persona 段
+ * `complete: true` 会把所有 section 压掉，控制台挂的身份段根本进不了提示词，
+ * 而注入失败又被静默 catch 掉。界面上一切正常、agent 却在「无记忆」地说话。
+ * 这个断言就是为了让那种缺陷再也藏不住。
+ *
+ * 退出码：0 全过；1 有失败；2 用法错误。
+ */
+import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join, resolve } from 'node:path';
+
+// ---------- 参数 ----------
+
+function arg(name, fallback) {
+    const i = process.argv.indexOf('--' + name);
+    return i >= 0 && process.argv[i + 1] && !process.argv[i + 1].startsWith('--') ? process.argv[i + 1] : fallback;
+}
+
+function flag(name) {
+    return process.argv.includes('--' + name);
+}
+
+if (flag('help') || flag('h')) {
+    console.log(`用法: node scripts/smoke-test.mjs [选项]
+
+  --root <dir>      世界根目录（默认 $DSH_ZAWALUDUO_HOME 或 ~/.dsh/zawaluduo）
+  --world <id>      世界 id（默认 default）
+  --agent <id>      只测某个居民（默认全部）
+  --base <url>      DSH Web 地址（默认 http://127.0.0.1:5617）
+  --token <token>   DSH 页面 token，用于控制台接口（没有就跳过第 4 层）
+  --gateway <url>   网关地址（默认 http://127.0.0.1:8787）
+  --moments <url>   朋友圈地址（默认 http://127.0.0.1:8790）
+  --reader <url>    世界窗户地址（默认 http://127.0.0.1:8080）
+  --turn            额外跑一个回合（会花真钱，默认不做）。
+                    注意：它调的是控制台的 POST /schedule/run，会跑**所有**居民，
+                    不受 --agent 限制。
+  --json            以 JSON 输出结果
+  -h, --help        显示本帮助
+
+token 从 DSH 启动日志里取：
+  grep -o 'token=[A-Za-z0-9_-]*' ~/logs/dsh-web.log | head -1 | cut -d= -f2`);
+    process.exit(0);
+}
+
+const dshHome = process.env.DSH_HOME?.trim() || join(homedir(), '.dsh');
+const root = resolve(arg('root', process.env.DSH_ZAWALUDUO_HOME?.trim() || join(dshHome, 'zawaluduo')));
+const worldId = arg('world', 'default');
+const onlyAgent = arg('agent', '');
+const base = arg('base', 'http://127.0.0.1:5617').replace(/\/+$/, '');
+const gateway = arg('gateway', 'http://127.0.0.1:8787').replace(/\/+$/, '');
+const moments = arg('moments', 'http://127.0.0.1:8790').replace(/\/+$/, '');
+const reader = arg('reader', 'http://127.0.0.1:8080').replace(/\/+$/, '');
+const token = arg('token', process.env.DSH_TOKEN?.trim() || '');
+const wantTurn = flag('turn');
+const asJson = flag('json');
+
+const CONSOLE = `${base}/dsh-zawaluduo`;
+const worldDir = join(root, 'worlds', worldId);
+const homesDir = join(worldDir, 'homes');
+
+// ---------- 小工具 ----------
+
+const results = [];
+let currentGroup = '';
+
+function group(name) {
+    currentGroup = name;
+    if (!asJson)
+        console.log(`\n${name}`);
+}
+
+function record(ok, name, detail) {
+    results.push({ group: currentGroup, name, ok, detail: detail ?? '' });
+    if (!asJson)
+        console.log(`  ${ok ? 'PASS' : 'FAIL'}  ${name}${detail ? `  —  ${detail}` : ''}`);
+    return ok;
+}
+
+function info(name, detail) {
+    if (!asJson)
+        console.log(`  ..    ${name}${detail ? `  —  ${detail}` : ''}`);
+}
+
+/** 只读文件；读不到返回 undefined，不抛 */
+function readText(file) {
+    try {
+        return readFileSync(file, 'utf8');
+    }
+    catch {
+        return undefined;
+    }
+}
+
+function readJson(file) {
+    const text = readText(file);
+    if (text === undefined)
+        return undefined;
+    try {
+        return JSON.parse(text);
+    }
+    catch {
+        return undefined;
+    }
+}
+
+/** fetch 带超时；网络错误归一成 { ok:false, error } 而不是抛 */
+async function tryFetch(url, options = {}, timeoutMs = 8000) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+        const res = await fetch(url, { ...options, signal: controller.signal });
+        const text = await res.text();
+        let json;
+        try {
+            json = JSON.parse(text);
+        }
+        catch {
+            json = undefined;
+        }
+        return { ok: true, status: res.status, text, json, headers: res.headers };
+    }
+    catch (error) {
+        return { ok: false, error: String(error && error.message || error) };
+    }
+    finally {
+        clearTimeout(timer);
+    }
+}
+
+function validId(value) {
+    return typeof value === 'string' && /^[\w.-]+$/.test(value) && value !== '.' && value !== '..';
+}
+
+// ---------- 1. 磁盘 ----------
+
+function checkLayout() {
+    group('1. 世界结构');
+    if (!existsSync(root)) {
+        record(false, '世界根目录存在', root);
+        return false;
+    }
+    record(true, '世界根目录存在', root);
+
+    const worldFile = join(worldDir, 'world.json');
+    const worldMeta = readJson(worldFile);
+    if (!worldMeta) {
+        record(false, 'world.json 可读', worldFile);
+        return false;
+    }
+    record(true, 'world.json 可读', `id=${worldMeta.id ?? '?'} state=${worldMeta.state ?? 'stopped'}`);
+
+    if (!existsSync(homesDir)) {
+        record(false, 'homes/ 存在', homesDir);
+        return false;
+    }
+    const agents = readdirSync(homesDir, { withFileTypes: true })
+        .filter((entry) => entry.isDirectory() || entry.isSymbolicLink())
+        .map((entry) => entry.name)
+        .filter(validId)
+        .sort();
+    if (!agents.length) {
+        record(false, '至少有一个居民', 'homes/ 是空的');
+        return false;
+    }
+    record(true, '至少有一个居民', agents.join(', '));
+
+    const wanted = onlyAgent ? agents.filter((id) => id === onlyAgent) : agents;
+    if (onlyAgent && !wanted.length) {
+        record(false, `居民 ${onlyAgent} 存在`, `只有 ${agents.join(', ')}`);
+        return false;
+    }
+    for (const id of wanted) {
+        const home = join(homesDir, id);
+        const meta = readJson(join(home, 'agent.json'));
+        record(Boolean(meta), `${id}: agent.json 可读`, meta ? `name=${meta.name ?? id}` : '缺失');
+
+        // 人设文件：三个都要在，而且至少要有一个非空、不是模板占位的内容。
+        // 三个都查是因为 2026-12-02 发现控制台建居民不写 prompt.md——
+        // 只查「任一非空」的话，有 persona.md 就蒙混过去了，注入会静默少一段。
+        const identityFiles = ['who.md', 'persona.md', 'prompt.md'];
+        const present = identityFiles.filter((name) => (readText(join(home, name)) ?? '').trim().length > 0);
+        const missingFiles = identityFiles.filter((name) => !existsSync(join(home, name)));
+        record(missingFiles.length === 0, `${id}: 人设文件齐全`, missingFiles.length ? `缺 ${missingFiles.join(', ')}` : 'who / persona / prompt');
+        const placeholderOnly = present.length > 0 && present.every((name) => {
+            const text = (readText(join(home, name)) ?? '').trim();
+            return /（在这里写/.test(text) || text.split('\n').filter((line) => line.trim() && !line.startsWith('#')).length === 0;
+        });
+        record(present.length > 0, `${id}: 人设有内容`, present.join(', ') || '三个文件都空');
+        if (present.length && placeholderOnly)
+            record(false, `${id}: 人设不是模板占位`, '还是「（在这里写她是谁。）」——agent 会没有身份');
+
+        // token 两处必须同值：网关认 tokens/<id>.token，agent 工具读 homes/<id>/.gateway-token
+        const tokenA = (readText(join(root, 'tokens', `${id}.token`)) ?? '').trim();
+        const tokenB = (readText(join(home, '.gateway-token')) ?? '').trim();
+        if (!tokenA && !tokenB) {
+            record(false, `${id}: 有网关凭据`, '两处 token 都不存在——这个居民所有工具都会 401');
+        }
+        else if (!tokenA) {
+            record(false, `${id}: 有网关凭据`, '缺 tokens/<id>.token（网关认不出它）');
+        }
+        else if (!tokenB) {
+            record(false, `${id}: 有网关凭据`, '缺 homes/<id>/.gateway-token（agent 工具读不到）');
+        }
+        else {
+            record(tokenA === tokenB, `${id}: 两处 token 一致`, tokenA === tokenB ? `长度 ${tokenA.length}` : '不一致——先同步再谈别的');
+        }
+
+        record(existsSync(join(home, 'workspace')), `${id}: 工作区存在`, join(home, 'workspace'));
+    }
+    return true;
+}
+
+// ---------- 2. 服务 ----------
+
+async function checkServices() {
+    group('2. 服务端口');
+    // 只要端口能给出一个 HTTP 响应就算活着：网关没有 /health，匿名请求会回 401，
+    // 那同样证明进程在监听——比强求 200 更贴近「活没活」这个问题。
+    for (const [name, url] of [['网关', `${gateway}/v1/me`], ['朋友圈', `${moments}/health`], ['世界窗户', `${reader}/health`]]) {
+        const res = await tryFetch(url, {}, 4000);
+        if (!res.ok) {
+            record(false, `${name} 活着`, `${url} → ${res.error}（端口没人监听？）`);
+            continue;
+        }
+        const hint = res.status === 401 ? '（匿名 401 是正常的）' : '';
+        record(res.status < 500, `${name} 活着`, `${url} → HTTP ${res.status}${hint}`);
+    }
+}
+
+// ---------- 3. 网关鉴权 ----------
+
+async function checkGatewayAuth(agents) {
+    group('3. 网关鉴权');
+    for (const id of agents) {
+        const agentToken = (readText(join(homesDir, id, '.gateway-token')) ?? '').trim()
+            || (readText(join(root, 'tokens', `${id}.token`)) ?? '').trim();
+        if (!agentToken) {
+            record(false, `${id}: 能通过网关认证`, '没有 token');
+            continue;
+        }
+        const res = await tryFetch(`${gateway}/v1/me`, { headers: { authorization: `Bearer ${agentToken}` } });
+        if (!res.ok) {
+            record(false, `${id}: 能通过网关认证`, res.error);
+            continue;
+        }
+        if (res.status !== 200) {
+            record(false, `${id}: 能通过网关认证`, `HTTP ${res.status} ${res.text.slice(0, 120)}`);
+            continue;
+        }
+        const principal = res.json?.principal;
+        const reported = res.json?.agent;
+        record(principal === 'agent' && reported === id, `${id}: 能通过网关认证`,
+            `principal=${principal ?? '?'} agent=${reported ?? '?'}`);
+    }
+    // 越权：随便一个假 token 必须被拒
+    const bogus = await tryFetch(`${gateway}/v1/me`, { headers: { authorization: 'Bearer not-a-real-token' } });
+    record(bogus.ok && bogus.status === 401, '假 token 被拒', bogus.ok ? `HTTP ${bogus.status}` : bogus.error);
+}
+
+// ---------- 4. 身份注入（重点） ----------
+
+/** 拿 DSH 页面 token 换一份控制台 cookie */
+async function consoleLogin() {
+    if (!token) {
+        info('跳过控制台检查', '没给 --token；从 DSH 启动日志取：grep -o \'token=[A-Za-z0-9_-]*\' ~/logs/dsh-web.log | head -1');
+        return undefined;
+    }
+    const res = await tryFetch(`${base}/?token=${encodeURIComponent(token)}`, { redirect: 'manual' }, 8000);
+    if (!res.ok) {
+        record(false, '控制台登录', `${base}/?token=… → ${res.error}`);
+        return undefined;
+    }
+    const setCookies = typeof res.headers.getSetCookie === 'function' ? res.headers.getSetCookie() : [];
+    const cookie = setCookies.map((line) => line.split(';')[0]).filter(Boolean).join('; ');
+    if (!cookie) {
+        record(false, '控制台登录', `HTTP ${res.status} 但没拿到 cookie——token 可能已经过期（重启后 token 会变）`);
+        return undefined;
+    }
+    record(true, '控制台登录', `cookie ${setCookies.length} 条`);
+    return cookie;
+}
+
+async function checkIdentity(cookie, agents) {
+    group('4. 身份注入（system prompt）');
+    if (!cookie) {
+        info('跳过身份注入检查', '需要 --token 才能调控制台 /prompt');
+        return;
+    }
+    for (const id of agents) {
+        const res = await tryFetch(`${CONSOLE}/prompt?world=${encodeURIComponent(worldId)}&agent=${encodeURIComponent(id)}`, {
+            headers: { cookie },
+        }, 20000);
+        if (!res.ok) {
+            record(false, `${id}: /prompt 可读`, res.error);
+            continue;
+        }
+        if (res.status !== 200 || !res.json) {
+            record(false, `${id}: /prompt 可读`, `HTTP ${res.status} ${res.text.slice(0, 160)}`);
+            continue;
+        }
+        const data = res.json;
+        const firstLine = String(data.expectedFirstLine ?? '').trim();
+        const identityLength = Number(data.identityLength ?? 0);
+
+        record(identityLength > 0, `${id}: 身份文本非空`, `${identityLength} 字符`);
+        if (!firstLine) {
+            record(false, `${id}: who.md 有首行`, 'who.md 没有可断言的正文行');
+            continue;
+        }
+        if (!data.injection?.attached) {
+            record(false, `${id}: 身份变量挂上了`, data.injection?.error || '未挂载（agent 未运行？）');
+        }
+        else {
+            record(true, `${id}: 身份变量挂上了`, 'zawaluduo_identity');
+        }
+        if (data.assembleError) {
+            record(false, `${id}: system prompt 能组装`, data.assembleError);
+            continue;
+        }
+        if (typeof data.systemPrompt !== 'string') {
+            info(`${id}: 跳过提示词内容断言`, '拿不到 live agent，无法 assemble');
+            continue;
+        }
+        // 这一条就是 2026-12-01 那个缺陷的回归断言
+        record(data.identityInPrompt === true, `${id}: 人设真的进了 system prompt`,
+            data.identityInPrompt ? `首行「${firstLine.slice(0, 24)}」命中` : `提示词 ${data.systemPromptLength ?? 0} 字符里找不到「${firstLine.slice(0, 24)}」`);
+        // 变量没插值时提示词里会留下字面量 {{name}}
+        const leftover = /\{\{[a-z][a-z0-9_]*\}\}/.test(String(data.systemPrompt));
+        record(!leftover, `${id}: 没有残留未替换的变量`,
+            leftover ? '提示词里还有 {{…}}，变量没插值' : '干净');
+    }
+}
+
+// ---------- 5. 可选：真跑一个回合 ----------
+
+async function checkTurn(cookie) {
+    group('5. 回合（--turn）');
+    if (!cookie) {
+        info('跳过回合检查', '需要 --token');
+        return;
+    }
+    if (!wantTurn) {
+        info('跳过回合检查', '没给 --turn（跑一轮会花真钱）');
+        return;
+    }
+    const res = await tryFetch(`${CONSOLE}/schedule/run`, {
+        method: 'POST',
+        headers: { cookie, 'content-type': 'application/json' },
+        body: '{}',
+    }, 600000);
+    if (!res.ok) {
+        record(false, '回合跑完', res.error);
+        return;
+    }
+    if (res.status !== 200 || !res.json) {
+        record(false, '回合跑完', `HTTP ${res.status} ${res.text.slice(0, 200)}`);
+        return;
+    }
+    const list = Array.isArray(res.json.results) ? res.json.results : [];
+    record(list.length > 0, '回合有结果', `${list.length} 个居民`);
+    // 控制台的 /schedule/run 没有「只跑某一个居民」的参数，它按 id 串行跑全部。
+    // 所以 --agent 在这一层只能缩小断言范围，缩不小实际花费。
+    if (onlyAgent)
+        info('注意', `--turn 跑的是全部居民，--agent ${onlyAgent} 只影响断言`);
+    const wanted = onlyAgent ? list.filter((item) => item.agent === onlyAgent) : list;
+    if (onlyAgent && !wanted.length) {
+        record(false, `${onlyAgent}: 出现在回合结果里`, `结果里只有 ${list.map((item) => item.agent).join(', ')}`);
+        return;
+    }
+    for (const item of wanted) {
+        record(Boolean(item.ok), `${item.agent}: 被唤醒`, item.ok ? 'ok' : (item.error || 'no-events'));
+    }
+}
+
+// ---------- 主流程 ----------
+
+async function main() {
+    if (!asJson)
+        console.log(`THE WORLD 冒烟测试\n  世界根 ${root}\n  世界   ${worldId}\n  DSH    ${base}\n  网关   ${gateway}`);
+
+    const layoutOk = checkLayout();
+    const agents = layoutOk
+        ? readdirSync(homesDir, { withFileTypes: true })
+            .filter((entry) => entry.isDirectory() || entry.isSymbolicLink())
+            .map((entry) => entry.name)
+            .filter(validId)
+            .sort()
+            .filter((id) => !onlyAgent || id === onlyAgent)
+        : [];
+
+    await checkServices();
+    if (agents.length)
+        await checkGatewayAuth(agents);
+
+    const cookie = await consoleLogin();
+    await checkIdentity(cookie, agents);
+    await checkTurn(cookie);
+
+    const failed = results.filter((item) => !item.ok);
+    const passed = results.length - failed.length;
+
+    if (asJson) {
+        console.log(JSON.stringify({ ok: failed.length === 0, passed, failed: failed.length, results }, null, 2));
+    }
+    else {
+        console.log(`\n${failed.length === 0 ? '全部通过' : '有失败'}：${passed} 通过，${failed.length} 失败`);
+        if (failed.length) {
+            console.log('\n失败项：');
+            for (const item of failed)
+                console.log(`  [${item.group}] ${item.name} — ${item.detail}`);
+        }
+    }
+    process.exit(failed.length === 0 ? 0 : 1);
+}
+
+main().catch((error) => {
+    console.error(`冒烟测试自己崩了：${String(error && error.stack || error)}`);
+    process.exit(2);
+});

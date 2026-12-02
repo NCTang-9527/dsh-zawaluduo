@@ -3,3 +3,9 @@ node_modules/
 *.log
 .tmp/
 backup/
+
+# 运行时产物：世界数据、凭据、日志都不进仓库
+gateway/config.json
+moments/moments.json
+*.token
+.gateway-token

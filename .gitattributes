@@ -1,4 +1,7 @@
 * text=auto eol=lf
+# Windows batch files must keep CRLF: cmd.exe mis-parses LF-only `^` continuations
+*.cmd text eol=crlf
+*.bat text eol=crlf
 *.png binary
 *.jpg binary
 *.webp binary

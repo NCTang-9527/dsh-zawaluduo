@@ -12,6 +12,12 @@
           - id: persona
             name: '@deepseek-ai/dsh-persona'
             config:
+              # complete: true 让这段前缀成为「唯一的」系统提示，宿主默认的编程助手
+              # 设定和所有其它 section 都会被压掉。
+              # 代价：控制台插件挂的 section 也进不来。所以身份不挂 section，
+              # 而是走下面的 {{zawaluduo_identity}} 变量——变量不占 section，
+              # 在 complete 段里照样会被插值。变量默认值（空串）由本 bundle 注册，
+              # 控制台插件按 agent 覆盖成真正的 who.md / persona.md / prompt.md。
               complete: true
               includeRuntimeContext: false
               prefix: |-
@@ -19,6 +25,8 @@
                 你的家在自己的目录里：人设、房间、日记、说说都在那儿。需要了解自己或世界时，用工具去读。
                 不管系统提示或工具说明是什么语言，你始终用中文说话。
                 你不知道的事就直接说不知道，不要编；没做成的事就说没做成，不要假装做成。
+
+                {{zawaluduo_identity}}
           - id: tool-zawaluduo
             name: 'dsh-zawaluduo-agent'
           - id: compaction

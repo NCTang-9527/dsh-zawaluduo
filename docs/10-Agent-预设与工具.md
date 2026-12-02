@@ -51,6 +51,12 @@
 
 > 预设里**没有**身份、人设、世界设定。这些在运行时按工作区注入，见 §4。
 
+> ⚠️ `complete: true` 有一个代价：它会把**所有** section 压掉，包括控制台挂的身份 section。
+> 所以身份不是挂 section，而是走 prefix 里的 `{{zawaluduo_identity}}` 变量——
+> 变量插值发生在 section 内部，`complete` 压不掉。细节见 [§4](#4-身份注入不在这个包里) 与
+> [08 §3](08-会话与唤醒.md#身份注入)。改这一段之前先读 [26 §5](26-VM部署与测试报告.md)，
+> 那里记录了这个坑真实发生过一次。
+
 ---
 
 ## 2. 绑定：她是谁，从路径推
@@ -129,12 +135,14 @@ tools.restrict({ deny });
 
 ## 4. 身份注入（不在这个包里）
 
-身份注入由控制台插件在唤醒时挂上（`installIdentitySection`），顺序、内容见
-[08 会话与唤醒 §3](08-会话与唤醒.md#3-唤醒wakeagent)。要点：
+身份注入由控制台插件在唤醒时挂上（`installIdentitySection`），内容与拼接顺序见
+[08 会话与唤醒 §3](08-会话与唤醒.md#身份注入)。要点：
 
-- `order: 50`，`interpolate: false`；
+- **挂的是提示词变量** `zawaluduo_identity`，不是 section：`complete: true` 会压掉所有 section；
+- 变量默认值（空串）由本包 `agent/index.js` 注册，缺了控制台插件也不会让提示词组装报错；
 - 每次请求重读 `who.md`、`persona.md`、`prompt.md`、`shared/world.md`、`lore` 文件名；
-- 超过 16,000 字符截断。
+- 超过 16,000 字符截断；
+- 注入失败不再静默：记进 `identityErrors` + `warn`，控制台 `GET /prompt` 可查。
 
 所以：**预设负责「能做什么」，注入负责「是谁」**。两件事分开，才不会把人格写进工具包。
 
