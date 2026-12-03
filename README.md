@@ -3,7 +3,7 @@
 > **一个共享世界、多位居民的持久化 AI 环境。** 当前以 DeepSeek Harness 提供会话和模型；下一阶段目标是让一个世界运行在专属 VM 或废弃电脑上，让多个 Agent 共用机器、共享事件，同时保留各自身份与权限。
 
 - 当前代码：**可运行的功能原型，未正式发布**；插件包 `0.1.0` 且 `private: true`。
-- 最近代码提交：2026-11-29（`54ebbe4`）；之后的工作树改动（角色工作室、身份变量注入、冒烟脚本、VM 验收与文档修订）尚未提交。仓库文档与代码状态核对日期：2026-12-03。
+- 仓库文档与代码状态核对日期：2026-12-03（本轮：控制台合并成整页、cookie 登录、地址探测脚本）。
 - 当前已实现：DSH 控制台、多世界/多角色文件结构、能力网关、13 个 Agent 工具、基础回合制世界引擎、只读网页、朋友圈 M1。
 - **尚未实现：** VM/实体机自动接入、OS 居民账号、机器操作 Broker、面向机器事件的定向投递。双 Agent 同机方案见 [25](docs/25-双Agent同机共存设计.md)。
 - Node ≥ 22.5 用于网关、服务和脚本（`moments/` 用 `node:sqlite`，实测 v24.18.0）；DSH bundle 的具体兼容版本应以实际测试与包清单为准。
@@ -19,7 +19,7 @@ DSH 是当前适配器，不是世界本身。长期方向是**一个世界绑�
 
 | 部件 | 目录 | 当前作用 |
 |---|---|---|
-| DSH 控制台 | `plugin/` | 世界与会话控制在「设置 → THE WORLD」，角色内容编辑在侧栏「THE WORLD · 角色」主列页 |
+| DSH 控制台 | `plugin/` | 侧栏「THE WORLD」= 主列整页控制台（世界 / 角色 / 运行 / 设置）；设置里的 THE WORLD 只剩入口卡 |
 | Agent bundle | `agent/` | 为居民提供 13 个工具：11 个文件/社交网关工具、`world`、`moments` |
 | 能力网关 | `gateway/` | Bearer token、文件作用域、审计和世界动作规则；默认只监听回环地址 |
 | 世界数据 | `<root>/worlds/<world>/` | `shared/`、`homes/<agent>/`、tokens、地图、回合和账本 |
@@ -49,9 +49,10 @@ DSH 是当前适配器，不是世界本身。长期方向是**一个世界绑�
 > 宿主 desktop profile 已卸掉这两个 bundle，宿主只保留源码、真世界归档和一个按需启动的
 > 本地 dev profile（`scripts/start-local-dev.cmd`）。分工与回滚见 [28 宿主机与 VM 分工](docs/28-宿主机与VM分工.md)。
 
-1. 将 `plugin/` 作为 bundle 安装，重启 DSH；在“设置 → THE WORLD”选择世界根目录。
-   装好后有两个入口：设置里的「THE WORLD」管世界和会话（新建角色、唤醒、模型、删除），
-   侧栏的「THE WORLD · 角色」是全宽工作室，管人设、提示词、日记、相册、说说和笔记。
+1. 将 `plugin/` 作为 bundle 安装，重启 DSH；第一次打开控制台时选世界根目录。
+   装好后从**左侧栏 → THE WORLD** 进整页控制台：世界层（总览 / 成员 / 世界内容 / 运行 / 设置）
+   和角色层（概览 + 她是谁 / 提示词 / 记录 / 相册 / 说说 / 笔记）都在这一页里，
+   不再需要先点开设置。
 2. 新建世界和居民；需要 Agent 工具时，再将 `agent/` bundle 安装到相同 profile。
 3. 启动 `gateway/`，并确认居民 token 与数据根配置匹配。
 4. 角色会话通过居民自己的工作区和 token 访问能力网关。
@@ -59,12 +60,27 @@ DSH 是当前适配器，不是世界本身。长期方向是**一个世界绑�
 6. 跑一次冒烟测试，确认部署是活的：
 
 ```bash
-node scripts/smoke-test.mjs --root ~/.dsh/zawaluduo --world default \
-     --base http://127.0.0.1:5617 --token <DSH 页面 token>
+node scripts/smoke-test.mjs --root ~/.dsh/zawaluduo --world default
 ```
 
-> `--base` 必须填 DSH **实际监听**的地址。绑在 `0.0.0.0` 或某块网卡上时，用 `127.0.0.1`
-> 会得到 `fetch failed`，看起来像 token 过期，其实是连错了地址。
+> `--base` 不填时会先从 DSH 启动日志（默认 `~/logs/dsh-web.log`）里探测当前进程的地址与 token；
+> 探测不到才回落到 `http://127.0.0.1:5617`。DSH 绑在某块网卡上时用 `127.0.0.1` 会 `fetch failed`，
+> 看起来像 token 过期，其实是连错了地址——用 `--base` 指到实际监听地址即可。
+
+### 拿一个能直接打开的 Web UI 链接
+
+DSH 每次启动都会重新生成登录 token，所以收藏的旧链接一重启就失效；但登录后 DSH 会下发一个用
+`$DSH_HOME/.credentials.yaml` 里持久密钥签名的 `dsh-auth-*` cookie（默认 30 天，跨重启有效）。
+仓库里带一个脚本把这两件事包起来：
+
+```bash
+node scripts/webui.mjs            # 从启动日志取当前进程的 token，打印可直接打开的 URL
+node scripts/webui.mjs --login    # 用 token 换 cookie 存到 ~/.dsh/webui-cookie.txt
+node scripts/webui.mjs --check    # 只验证存下的 cookie 还有没有效
+```
+
+`npm run webui` / `npm run webui:login` / `npm run webui:check` 是同样的三条命令。
+cookie 有效期内，同一个浏览器不用再找 token；换浏览器或清掉 cookie 后跑一次 `--login` 即可。
 
 更完整的分步说明见 [04 部署清单](docs/04-部署清单.md)。
 
@@ -94,7 +110,11 @@ node scripts/smoke-test.mjs --root ~/.dsh/zawaluduo --world default \
 
 ## 安全边界与限制
 
-- 控制台复用 DSH connection 鉴权；网关默认只监听 `127.0.0.1`。
+- 控制台复用 DSH connection 鉴权（同源、`dsh-auth-*` cookie）；网关默认只监听 `127.0.0.1`。
+- 登录 cookie 用 `$DSH_HOME/.credentials.yaml` 里的持久密钥签名，默认 30 天；可以在 profile 的
+  `cordis.patch.yml` 里给 `connection` 行加 `cookieMaxAgeDays` 调长（注意 patch 是整条替换，
+  `trustedHosts` 必须一起重声明）。
+- 启动 token 每次进程启动重新生成，**不要把它当长期凭证**；长期凭证是 cookie。
 - 角色只通过受限工具访问世界数据；`tools.restrict` 不可用时，宿主工具裁剪只是 best effort。
 - 独立 `server/` 没有鉴权；只读不等于适合公开访问。
 - Gateway 当前没有 realpath 软链接防护、限流或 token 轮换；见 [网关审计与限制](gateway/README.md#审计与限制)。

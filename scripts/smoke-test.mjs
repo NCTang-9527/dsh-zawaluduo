@@ -44,8 +44,10 @@ if (flag('help') || flag('h')) {
   --root <dir>      世界根目录（默认 $DSH_ZAWALUDUO_HOME 或 ~/.dsh/zawaluduo）
   --world <id>      世界 id（默认 default）
   --agent <id>      只测某个居民（默认全部）
-  --base <url>      DSH Web 地址（默认 http://127.0.0.1:5617）
+  --base <url>      DSH Web 地址（默认从 DSH 启动日志里探测，探测不到用 http://127.0.0.1:5617）
   --token <token>   DSH 页面 token，用于控制台接口（没有就跳过第 4 层）
+  --cookie <str>    已登录的 dsh-auth-* cookie；给了就不用 token（cookie 跨重启有效，省得每次找 token）
+  --log <path>      从哪个启动日志里探测地址和 token（默认 ~/logs/dsh-web.log）
   --gateway <url>   网关地址（默认 http://127.0.0.1:8787）
   --moments <url>   朋友圈地址（默认 http://127.0.0.1:8790）
   --reader <url>    世界窗户地址（默认 http://127.0.0.1:8080）
@@ -55,8 +57,11 @@ if (flag('help') || flag('h')) {
   --json            以 JSON 输出结果
   -h, --help        显示本帮助
 
-token 从 DSH 启动日志里取：
-  grep -o 'token=[A-Za-z0-9_-]*' ~/logs/dsh-web.log | head -1 | cut -d= -f2`);
+登录凭据有三种给法，按优先级：
+  1. --cookie "dsh-auth-…=…"   最省事：cookie 用持久密钥签名，默认 30 天，重启不用重取
+  2. --token <token>            当前进程的启动 token；从日志里取：
+                                grep -o 'token=[A-Za-z0-9_-]*' ~/logs/dsh-web.log | tail -1 | cut -d= -f2
+  3. 都不给                      第 4 层跳过，前三层照常测`);
     process.exit(0);
 }
 
@@ -64,11 +69,34 @@ const dshHome = process.env.DSH_HOME?.trim() || join(homedir(), '.dsh');
 const root = resolve(arg('root', process.env.DSH_ZAWALUDUO_HOME?.trim() || join(dshHome, 'zawaluduo')));
 const worldId = arg('world', 'default');
 const onlyAgent = arg('agent', '');
-const base = arg('base', 'http://127.0.0.1:5617').replace(/\/+$/, '');
+const logPath = arg('log', join(homedir(), 'logs', 'dsh-web.log'));
+
+/**
+ * 从 DSH 启动日志里读出当前进程的基地址与 token。
+ * 日志里最后一条 `dsh web: http://…/?token=…` 才是活的那个进程——
+ * 用 head -1 取第一条会拿到上一个进程的旧 token（重启后立刻 401）。
+ */
+function probeFromLog() {
+    try {
+        if (!existsSync(logPath)) return null;
+        const text = readFileSync(logPath, 'utf8');
+        const matches = [...text.matchAll(/dsh web:\s+(https?:\/\/\S+)/g)];
+        if (!matches.length) return null;
+        const url = new URL(matches[matches.length - 1][1].trim());
+        return { base: `${url.protocol}//${url.host}`, token: url.searchParams.get('token') || '' };
+    }
+    catch {
+        return null;
+    }
+}
+const probed = probeFromLog();
+const base = arg('base', process.env.DSH_BASE?.trim() || (probed && probed.base) || 'http://127.0.0.1:5617').replace(/\/+$/, '');
 const gateway = arg('gateway', 'http://127.0.0.1:8787').replace(/\/+$/, '');
 const moments = arg('moments', 'http://127.0.0.1:8790').replace(/\/+$/, '');
 const reader = arg('reader', 'http://127.0.0.1:8080').replace(/\/+$/, '');
-const token = arg('token', process.env.DSH_TOKEN?.trim() || '');
+// --cookie 优先：cookie 用持久密钥签名，跨重启有效，不必每次重取 token。
+const cookieArg = arg('cookie', process.env.DSH_COOKIE?.trim() || '');
+const token = arg('token', process.env.DSH_TOKEN?.trim() || (probed && probed.base === base ? probed.token : '') || '');
 const wantTurn = flag('turn');
 const asJson = flag('json');
 
@@ -277,10 +305,20 @@ async function checkGatewayAuth(agents) {
 
 // ---------- 4. 身份注入（重点） ----------
 
-/** 拿 DSH 页面 token 换一份控制台 cookie */
+/** 拿 DSH 页面 token 换一份控制台 cookie；给了 --cookie 就直接用。 */
 async function consoleLogin() {
+    if (cookieArg) {
+        // 直接用现成 cookie 验一次：能过就说明它还有效，省掉一次 token 交换。
+        const res = await tryFetch(`${base}/`, { headers: { cookie: cookieArg } }, 8000);
+        if (res.ok && res.status === 200) {
+            record(true, '控制台登录', '用 --cookie（未过期，未重新取 token）');
+            return cookieArg;
+        }
+        record(false, '控制台登录', `--cookie 已失效（HTTP ${res.status}）；重取 token 或重新登录`);
+        return undefined;
+    }
     if (!token) {
-        info('跳过控制台检查', '没给 --token；从 DSH 启动日志取：grep -o \'token=[A-Za-z0-9_-]*\' ~/logs/dsh-web.log | head -1');
+        info('跳过控制台检查', '没给 --token / --cookie；地址从日志探测：' + logPath);
         return undefined;
     }
     const res = await tryFetch(`${base}/?token=${encodeURIComponent(token)}`, { redirect: 'manual' }, 8000);
@@ -305,9 +343,17 @@ async function checkIdentity(cookie, agents) {
         return;
     }
     for (const id of agents) {
-        const res = await tryFetch(`${CONSOLE}/prompt?world=${encodeURIComponent(worldId)}&agent=${encodeURIComponent(id)}`, {
+        // 刚重启 DSH 时第一次 assemble 可能要等 live agent 起来（实测有过一次 20 秒超时，
+        // 第二次就 0.02 秒）。这不是缺陷，所以重试一次再判失败，免得重启后的第一次冒烟误报。
+        let res = await tryFetch(`${CONSOLE}/prompt?world=${encodeURIComponent(worldId)}&agent=${encodeURIComponent(id)}`, {
             headers: { cookie },
-        }, 20000);
+        }, 45000);
+        if (!res.ok) {
+            info(`${id}: /prompt 第一次失败，重试`, res.error);
+            res = await tryFetch(`${CONSOLE}/prompt?world=${encodeURIComponent(worldId)}&agent=${encodeURIComponent(id)}`, {
+                headers: { cookie },
+            }, 45000);
+        }
         if (!res.ok) {
             record(false, `${id}: /prompt 可读`, res.error);
             continue;
