@@ -35,6 +35,8 @@ export const REASON = {
     BEAT_EXHAUSTED: 'beat-exhausted',
     /** 住进来越过当日额度。 */
     OVER_BUDGET: 'over-budget',
+    /** 越过 token 上限（世界总额或单居民），T2.7。 */
+    OVER_TOKEN: 'over-token',
 };
 
 /** 一拍最长多久（T2.5）。 */
@@ -201,6 +203,94 @@ export function isOverBudget({ spendYuan, dailyBudget }) {
         return false;
     const spend = Number(spendYuan);
     return Number.isFinite(spend) && spend >= budget;
+}
+
+// ---------- Token 阈值（T2.7） ----------
+
+/**
+ * 一次模型步用了多少 token。
+ *
+ * DSH 的三个计数**互不重叠**（见官方 llm-streaming 子系统）：`inputTokens` 只含
+ * 未缓存输入，缓存命中单独报 `cacheReadTokens`。计费输入是三者之和，**总量也是**。
+ * 以前只算了钱、没算 token；要按 token 限额就得三个一起加，漏一个就低估。
+ */
+export function tokenUsageOf(usage) {
+    if (!usage || typeof usage !== 'object')
+        return { input: 0, cacheRead: 0, cacheWrite: 0, output: 0, total: 0 };
+    const n = (value) => (typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : 0);
+    const input = n(usage.inputTokens);
+    const cacheRead = n(usage.cacheReadTokens);
+    const cacheWrite = n(usage.cacheWriteTokens);
+    const output = n(usage.outputTokens);
+    // reasoningTokens 已包含在 outputTokens 里，再算一遍就重复了
+    return { input, cacheRead, cacheWrite, output, total: input + cacheRead + cacheWrite + output };
+}
+
+/** 把一次用量累加进账本（纯函数：给旧账 + 用量，返回新账）。 */
+export function addUsage(ledger, usage, agent) {
+    const base = ledger && typeof ledger === 'object' ? { ...ledger } : {};
+    const used = tokenUsageOf(usage);
+    const world = base.world && typeof base.world === 'object' ? { ...base.world } : { input: 0, cacheRead: 0, cacheWrite: 0, output: 0, total: 0 };
+    const residents = base.residents && typeof base.residents === 'object' ? { ...base.residents } : {};
+    const bump = (target) => {
+        target.input = (Number(target.input) || 0) + used.input;
+        target.cacheRead = (Number(target.cacheRead) || 0) + used.cacheRead;
+        target.cacheWrite = (Number(target.cacheWrite) || 0) + used.cacheWrite;
+        target.output = (Number(target.output) || 0) + used.output;
+        target.total = (Number(target.total) || 0) + used.total;
+        return target;
+    };
+    bump(world);
+    if (agent) {
+        const one = residents[agent] && typeof residents[agent] === 'object'
+            ? { ...residents[agent] }
+            : { input: 0, cacheRead: 0, cacheWrite: 0, output: 0, total: 0 };
+        bump(one);
+        residents[agent] = one;
+    }
+    return { ...base, world, residents };
+}
+
+/**
+ * 判断这一拍该不该开钟（T2.7 的唯一入口）。
+ *
+ * 两条上限同时看：**世界总额**（整体花太多就全停）+ **单居民上限**（一个人刷太多也停）。
+ * 只有 `enabled` 的阈值才算；不配就是不限。
+ *
+ * 注意这是**开钟前**的检查：超了就本拍不跑，不中途掐断已经跑着的回合。
+ *
+ * @returns `{ run: boolean, reason?: string, scope?: 'world'|'agent' }`
+ */
+export function tokenGate({ worldTotal, agentTotal, worldLimit, agentLimit }) {
+    const limitOf = (value) => {
+        const n = Number(value);
+        return Number.isFinite(n) && n > 0 ? n : undefined;
+    };
+    const world = limitOf(worldLimit);
+    const agent = limitOf(agentLimit);
+    const used = Number(worldTotal);
+    if (world !== undefined && Number.isFinite(used) && used >= world)
+        return { run: false, reason: 'world-token-limit', scope: 'world' };
+    const mine = Number(agentTotal);
+    if (agent !== undefined && Number.isFinite(mine) && mine >= agent)
+        return { run: false, reason: 'agent-token-limit', scope: 'agent' };
+    return { run: true };
+}
+
+/**
+ * 超了 token 上限之后，还该不该开店（T2.7：超限关行动钟、留日结钟）。
+ *
+ * 分两种钟：
+ *   - 行动钟（slot / manual）：烧 token 的主力，超了就停；
+ *   - 日结钟（summary）：一天的收尾，**留着**——不然那天连日记都没有，
+ *     检查点也就少了她的那半份。
+ */
+export function clockAllowedWhenOver({ kind, overToken }) {
+    if (!overToken)
+        return { allow: true };
+    if (kind === 'summary')
+        return { allow: true, note: 'over-token-summary-only' };
+    return { allow: false, reason: 'over-token-limit' };
 }
 
 // ---------- 城主小钟（T2.6） ----------

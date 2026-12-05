@@ -559,11 +559,18 @@ animation:none}
             return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
         }
 
+        /** token 数用「万」更顺手：2,000,000 读作 200 万，一眼知道量级。 */
+        function fmtTokens(n) {
+            const value = Number(n);
+            if (!Number.isFinite(value) || value < 0) return '—';
+            if (value < 10000) return String(Math.round(value));
+            return `${(value / 10000).toFixed(value < 1000000 ? 1 : 0)} 万`;
+        }
+
         function fmtBytes(n) {
             if (!Number.isFinite(n)) return '—';
             if (n < 1024) return `${n} B`;
-            if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
-            return `${(n / 1024 / 1024).toFixed(1)} MB`;
+            if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;            return `${(n / 1024 / 1024).toFixed(1)} MB`;
         }
 
         const SESSION_REASONS = {
@@ -2066,6 +2073,12 @@ animation:none}
                             clock.nextRunAt ? ` · 下次 ${fmt(clock.nextRunAt)}` : '',
                             clock.unpricedModels && clock.unpricedModels.length
                                 ? ` · 价目表里没有：${clock.unpricedModels.join('、')}（暂按 flash 记账）`
+                                : '',
+                            // T2.7：token 用量与上限。超了行动钟会停，只剩日结钟。
+                            clock.tokens
+                                ? ` · token ${fmtTokens(clock.tokens.used)}`
+                                    + (clock.tokens.worldLimit ? ` / ${fmtTokens(clock.tokens.worldLimit)}` : '')
+                                    + (clock.tokens.over ? '（已超，行动钟停）' : '')
                                 : '')
                         : null,
                     clockNote ? h('p', { className: 'zw-meta', role: 'status' }, clockNote) : null),

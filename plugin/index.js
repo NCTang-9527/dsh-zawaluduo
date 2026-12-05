@@ -33,8 +33,9 @@ import { fileURLToPath } from 'node:url';
 
 import {
     STATUS, REASON,
-    canManual, clampQuota, countManualUses, hasBeatBudget, isActivated, isOverBudget,
-    manualLeft, nextAction, planBeat, plannedBeats,
+    addUsage, canManual, clampQuota, clockAllowedWhenOver, countManualUses,
+    hasBeatBudget, isActivated, isOverBudget, manualLeft, nextAction,
+    planBeat, plannedBeats, tokenGate, tokenUsageOf,
 } from './lib/timetable.mjs';
 import {
     beatOf, buildRosterView, closeBeat, fileDeadLetter, listBeats, loadDeadLetters,
@@ -1347,13 +1348,18 @@ function settingsFile() {
 function loadSettings() {
     const raw = readJson(settingsFile()) ?? {};
     const clock = raw.clock && typeof raw.clock === 'object' ? raw.clock : {};
+    const tokens = raw.tokens && typeof raw.tokens === 'object' ? raw.tokens : {};
+    const positive = (value) => (typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : undefined);
     return {
         clock: {
             enabled: clock.enabled !== false,
             time: typeof clock.time === 'string' && CLOCK_TIME.test(clock.time) ? clock.time : '23:59',
             prompt: typeof clock.prompt === 'string' && clock.prompt.trim() ? clock.prompt.trim() : DEFAULT_CLOCK_PROMPT,
         },
-        dailyBudget: typeof raw.dailyBudget === 'number' && Number.isFinite(raw.dailyBudget) && raw.dailyBudget > 0 ? raw.dailyBudget : undefined,
+        dailyBudget: positive(raw.dailyBudget),
+        // T2.7：token 上限。世界总额 + 单居民上限，两头都看。不配就是不限。
+        tokenWorldLimit: positive(tokens.worldLimit),
+        tokenAgentLimit: positive(tokens.agentLimit),
         lastClockDay: typeof raw.lastClockDay === 'string' ? raw.lastClockDay : undefined,
         budgetRemindedDay: typeof raw.budgetRemindedDay === 'string' ? raw.budgetRemindedDay : undefined,
     };
@@ -1362,10 +1368,13 @@ function saveSettings(patch) {
     const root = baseRoot();
     if (!root)
         return false;
-    const next = { ...loadSettings(), ...patch };
+    // 保留 settings.json 里本函数不认识的字段：以前直接拿 loadSettings() 的结果整个覆盖，
+    // 会把 schedule、tokens 这些别的模块写的字段一起抹掉。现在按原文件合并。
+    const raw = readJson(settingsFile()) ?? {};
+    const next = { ...raw, ...patch };
     if (next.dailyBudget === undefined)
         delete next.dailyBudget;
-    writeFileSync(settingsFile(), JSON.stringify(next, null, 2) + '\n', 'utf8');
+    writeFileAtomic(settingsFile(), JSON.stringify(next, null, 2) + '\n');
     return true;
 }
 /** 北京时间按峰谷计价；周末和法定节假日全天谷。 */
@@ -1392,6 +1401,28 @@ function readSpend() {
     const raw = readJson(spendFile()) ?? {};
     return { day: typeof raw.day === 'string' ? raw.day : '', yuan: typeof raw.yuan === 'number' && Number.isFinite(raw.yuan) ? raw.yuan : 0 };
 }
+/** 从会话 cwd 反推 `{ world, agent }`：cwd 必须在 `<root>/worlds/<world>/homes/<agent>/…` 下。 */
+function worldHomeOfSession(session) {
+    const cwd = session && session.header && session.header.cwd;
+    const root = baseRoot();
+    if (typeof cwd !== 'string' || !root)
+        return undefined;
+    try {
+        const base = resolve(join(root, 'worlds'));
+        const target = resolve(cwd);
+        if (!target.startsWith(base + sep))
+            return undefined;
+        const parts = target.slice(base.length + 1).split(/[\\/]/);
+        const [world, marker, agent] = parts;
+        if (!validId(world) || marker !== 'homes' || !validId(agent))
+            return undefined;
+        return { world, agent };
+    }
+    catch {
+        return undefined;
+    }
+}
+
 /** 只记这个世界里「角色家」会话的花费：工作区要在 <root>/worlds/.../homes/ 下面（观察者会话不算）。 */
 function isWorldSession(session) {
     const cwd = session && session.header && session.header.cwd;
@@ -1414,7 +1445,52 @@ function addSpend(usage, model) {
     const now = readSpend();
     const yuan = (now.day === day ? now.yuan : 0) + stepCost(usage, model);
     mkdirSync(join(baseRoot(), 'data'), { recursive: true });
-    writeFileSync(spendFile(), JSON.stringify({ day, yuan: Math.round(yuan * 1e6) / 1e6 }, null, 2) + '\n', 'utf8');
+    writeFileAtomic(spendFile(), JSON.stringify({ day, yuan: Math.round(yuan * 1e6) / 1e6 }, null, 2) + '\n');
+}
+
+// ---------- Token 账（T2.7） ----------
+
+function usageFile() {
+    return join(baseRoot(), 'data', 'usage.json');
+}
+
+/**
+ * 读今天的 token 账。
+ *
+ * 跨天自动归零：这是「今天还能不能跑」的判断依据，攒着昨天的用量没有意义。
+ * 想留历史的话，`persistence-catalog` 那边有正式做法，这里不做（T2.7 只要闸门）。
+ */
+function readUsage() {
+    const raw = readJson(usageFile()) ?? {};
+    const day = localDay();
+    if (raw.day !== day)
+        return { day, world: { input: 0, cacheRead: 0, cacheWrite: 0, output: 0, total: 0 }, residents: {} };
+    return {
+        day,
+        world: raw.world && typeof raw.world === 'object' ? raw.world : { total: 0 },
+        residents: raw.residents && typeof raw.residents === 'object' ? raw.residents : {},
+    };
+}
+
+/** 记一次用量。`agent` 给了就同时记到那个人头上。 */
+function addUsageUsage(usage, agent) {
+    if (!baseRoot())
+        return;
+    const today = readUsage();
+    const next = addUsage({ day: today.day, world: today.world, residents: today.residents }, usage, agent);
+    mkdirSync(join(baseRoot(), 'data'), { recursive: true });
+    writeFileAtomic(usageFile(), JSON.stringify({
+        day: today.day,
+        world: next.world,
+        residents: next.residents,
+    }, null, 2) + '\n');
+}
+
+/** 今天这个居民用了多少 token。 */
+function agentTokenTotal(agent) {
+    const today = readUsage();
+    const mine = today.residents[agent];
+    return mine && Number.isFinite(mine.total) ? mine.total : 0;
 }
 /** 下一次 HH:MM 的本地时间点。 */
 function nextClockAt(time = '23:59', now = new Date()) {
@@ -1574,6 +1650,12 @@ async function runClockLocked(ctx, options, settings, day) {
     const baseLines = [settings.clock.prompt];
     if (over)
         baseLines.push(`今天一共花掉约 ¥${spend.toFixed(2)}，超过你定的每天 ¥${settings.dailyBudget}。后面省着点，不急的事留到明天。`);
+    // T2.7：token 超限时行动钟停、**日结钟留着**——不然那天连日记都没有，
+    // 检查点就少了她的那半份，第二天她对自己的昨天一无所知。
+    const usage = readUsage();
+    const overToken = !tokenGate({ worldTotal: usage.world?.total, worldLimit: settings.tokenWorldLimit }).run;
+    if (overToken)
+        baseLines.push('（今天用得有点多，这一轮只记日记，写完就停。）');
     const results = [];
     for (const world of listWorlds()) {
         for (const item of listAgents(world)) {
@@ -1869,6 +1951,8 @@ async function runSlotLocked(ctx, slot, options = {}) {
     // 它发 AP、能改世界，所以必须限量——否则「手动跑一轮」就是无限行动力。
     const isManual = options.kind === 'manual' || slot === 'manual';
     const manualQuota = clampQuota(options.quota ?? schedule.manualQuota);
+    // token 上限是根级设置（不是世界级），一次读好供整个拍用
+    const settingsForTokens = loadSettings();
     const results = [];
     for (const world of listWorlds()) {
         let agents = listAgents(world).slice().sort((a, b) => (a.id < b.id ? -1 : 1));
@@ -1899,11 +1983,19 @@ async function runSlotLocked(ctx, slot, options = {}) {
         const finished = new Set(Object.entries(existingBeat?.entries ?? {})
             .filter(([, entry]) => entry && (entry.status === STATUS.RAN || entry.status === STATUS.DEAD_LETTER))
             .map(([id]) => id));
+        // T2.7 的 token 闸门：**开钟前**看世界总额。超了本拍全停（不中途掐断跑着的回合）。
+        // 小钟同样受限——主人手动点也是烧 token，没有豁免的理由。
+        const todayUsage = readUsage();
+        const worldGate = tokenGate({ worldTotal: todayUsage.world?.total, worldLimit: settingsForTokens.tokenWorldLimit });
+        if (!worldGate.run) {
+            results.push({ world, ok: false, error: 'TOKEN_LIMIT', scope: worldGate.scope, reason: worldGate.reason });
+            continue;
+        }
         const { order, plan } = planBeat({
             agents,
             done: finished,
             activated: (id) => isActivated(readJsonSafe(join(agentDir(world, id), 'agent.json')) ?? {}),
-            // 小钟不受当日额度限制：主人已经明确要花这几次钱
+            // 小钟不受当日**钱**额度限制（主人已明确要花这几次钱），但 token 上限照旧
             overBudget: isManual ? false : over,
         });
         if (!order.length)
@@ -1927,6 +2019,16 @@ async function runSlotLocked(ctx, slot, options = {}) {
                     status: STATUS.SKIPPED, name: item.name, reason: REASON.BEAT_BUDGET,
                 });
                 results.push({ world, agent: item.agent, ok: false, skipped: REASON.BEAT_BUDGET });
+                continue;
+            }
+            // T2.7 的单居民上限：一个人今天已经烧太多，这一拍就不叫她。
+            // 轮到她时再读一次账——前面的人刚跑完，账已经变了。
+            const mine = tokenGate({ agentTotal: agentTokenTotal(item.agent), agentLimit: settingsForTokens.tokenAgentLimit });
+            if (!mine.run) {
+                recordEntry(baseRoot(), world, slotKey, item.agent, {
+                    status: STATUS.SKIPPED, name: item.name, reason: REASON.OVER_TOKEN,
+                });
+                results.push({ world, agent: item.agent, ok: false, skipped: REASON.OVER_TOKEN, scope: mine.scope });
                 continue;
             }
             const home = agentDir(world, item.agent);
@@ -2495,6 +2597,9 @@ export function apply(ctx) {
             try {
                 const source = event.data.message && event.data.message.source;
                 addSpend(event.data.usage, source && source.model);
+                // T2.7：同时记 token 账。谁是这次用量的人——从会话 cwd 反推 homes/<id>
+                const home = worldHomeOfSession(session);
+                addUsageUsage(event.data.usage, home ? home.agent : undefined);
             }
             catch { /* 记不下就算了，别影响会话 */ }
             // T2.3 触发③：上下文超阈值时就地写一份检查点。
@@ -2735,6 +2840,7 @@ export function apply(ctx) {
                     const settings = loadSettings();
                     const day = localDay();
                     const spend = readSpend();
+                    const usage = readUsage();
                     sendJson(res, 200, {
                         enabled: settings.clock.enabled,
                         time: settings.clock.time,
@@ -2747,6 +2853,16 @@ export function apply(ctx) {
                         nextRunAt: nextClockAt(settings.clock.time),
                         // 价目表里没有的模型：记账仍按 flash，但要让界面能看见，别静默算错账
                         unpricedModels: [...unknownPricedModels],
+                        // T2.7：今天的 token 用量与上限。超了行动钟会停，只剩日结钟。
+                        tokens: {
+                            used: usage.world?.total ?? 0,
+                            worldLimit: settings.tokenWorldLimit ?? null,
+                            agentLimit: settings.tokenAgentLimit ?? null,
+                            over: !tokenGate({ worldTotal: usage.world?.total, worldLimit: settings.tokenWorldLimit }).run,
+                            residents: Object.fromEntries(
+                                Object.entries(usage.residents ?? {}).map(([id, stat]) => [id, stat.total ?? 0]),
+                            ),
+                        },
                     });
                     return;
                 }

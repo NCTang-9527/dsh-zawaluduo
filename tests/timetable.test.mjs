@@ -12,9 +12,9 @@ import assert from 'node:assert/strict';
 
 import {
     BEAT_CAP_MS, REASON, STATUS,
-    beatBudgetLeft, beatRan, canManual, clampQuota, countManualUses, countRanBeats,
-    hasBeatBudget, isActivated, isOverBudget, manualLeft,
-    nextAction, planBeat, plannedBeats, rentFor,
+    addUsage, beatBudgetLeft, beatRan, canManual, clampQuota, clockAllowedWhenOver,
+    countManualUses, countRanBeats, hasBeatBudget, isActivated, isOverBudget,
+    manualLeft, nextAction, planBeat, plannedBeats, rentFor, tokenGate, tokenUsageOf,
 } from '../plugin/lib/timetable.mjs';
 
 // ---------- 激活 ----------
@@ -239,4 +239,98 @@ test('countManualUses：只数 kind=manual 的拍，按拍不按人', () => {
 test('countManualUses：空输入安全', () => {
     assert.equal(countManualUses([]), 0);
     assert.equal(countManualUses(undefined), 0);
+});
+
+// ---------- Token 阈值（T2.7） ----------
+
+test('tokenUsageOf：三个计数互不重叠，总量是三者之和', () => {
+    const used = tokenUsageOf({ inputTokens: 100, cacheReadTokens: 900, outputTokens: 50 });
+    assert.equal(used.input, 100);
+    assert.equal(used.cacheRead, 900);
+    assert.equal(used.output, 50);
+    assert.equal(used.total, 1050, '缓存命中的输入也要算进去，漏了就低估');
+});
+
+test('tokenUsageOf：reasoningTokens 不重复加（它已包含在 outputTokens 里）', () => {
+    const used = tokenUsageOf({ inputTokens: 10, outputTokens: 100, reasoningTokens: 80 });
+    assert.equal(used.total, 110, '再加一次 80 就重复计费了');
+});
+
+test('tokenUsageOf：缺字段 / 负数 / 非数字一律当 0', () => {
+    assert.equal(tokenUsageOf({}).total, 0);
+    assert.equal(tokenUsageOf(null).total, 0);
+    assert.equal(tokenUsageOf({ inputTokens: -5, outputTokens: 'abc' }).total, 0);
+});
+
+test('addUsage：世界账和居民账一起加，互不影响', () => {
+    let ledger = { world: { total: 0 }, residents: {} };
+    ledger = addUsage(ledger, { inputTokens: 100, outputTokens: 50 }, 'a');
+    ledger = addUsage(ledger, { inputTokens: 200, outputTokens: 100 }, 'b');
+    ledger = addUsage(ledger, { inputTokens: 10, outputTokens: 5 }, 'a');
+
+    assert.equal(ledger.world.total, 465, '150 + 300 + 15');
+    assert.equal(ledger.residents.a.total, 165);
+    assert.equal(ledger.residents.b.total, 300);
+});
+
+test('addUsage：不传 agent 时只记世界账', () => {
+    const ledger = addUsage({ world: { total: 0 }, residents: {} }, { inputTokens: 100 }, undefined);
+    assert.equal(ledger.world.total, 100);
+    assert.deepEqual(ledger.residents, {});
+});
+
+test('addUsage：空账本也能开始记，不崩', () => {
+    const ledger = addUsage(undefined, { inputTokens: 7 }, 'a');
+    assert.equal(ledger.world.total, 7);
+    assert.equal(ledger.residents.a.total, 7);
+});
+
+test('tokenGate：世界总额超了就不跑（先判世界）', () => {
+    assert.deepEqual(
+        tokenGate({ worldTotal: 2_000_000, worldLimit: 2_000_000 }),
+        { run: false, reason: 'world-token-limit', scope: 'world' },
+    );
+    assert.equal(tokenGate({ worldTotal: 1_999_999, worldLimit: 2_000_000 }).run, true);
+});
+
+test('tokenGate：单居民超了也不跑', () => {
+    assert.deepEqual(
+        tokenGate({ worldTotal: 100, agentTotal: 800_000, agentLimit: 800_000 }),
+        { run: false, reason: 'agent-token-limit', scope: 'agent' },
+    );
+});
+
+test('tokenGate：世界总额优先于单居民（两个都超时报世界）', () => {
+    assert.equal(
+        tokenGate({ worldTotal: 2_000_000, worldLimit: 2_000_000, agentTotal: 800_000, agentLimit: 800_000 }).scope,
+        'world',
+    );
+});
+
+test('tokenGate：不配上限就是不限', () => {
+    assert.equal(tokenGate({ worldTotal: 99_999_999 }).run, true);
+    assert.equal(tokenGate({ worldTotal: 99_999_999, worldLimit: 0 }).run, true, '0 视为不配');
+    assert.equal(tokenGate({ agentTotal: 99_999_999, agentLimit: undefined }).run, true);
+});
+
+test('tokenGate：非法数字不误伤', () => {
+    assert.equal(tokenGate({ worldTotal: NaN, worldLimit: 100 }).run, true);
+    assert.equal(tokenGate({ worldTotal: 100, worldLimit: 'abc' }).run, true);
+});
+
+test('clockAllowedWhenOver：超了 token 也要留日结钟', () => {
+    assert.deepEqual(clockAllowedWhenOver({ kind: 'summary', overToken: true }), {
+        allow: true, note: 'over-token-summary-only',
+    });
+    assert.deepEqual(clockAllowedWhenOver({ kind: 'slot', overToken: true }), {
+        allow: false, reason: 'over-token-limit',
+    });
+    assert.deepEqual(clockAllowedWhenOver({ kind: 'manual', overToken: true }), {
+        allow: false, reason: 'over-token-limit',
+    });
+});
+
+test('clockAllowedWhenOver：没超就都放行', () => {
+    for (const kind of ['slot', 'summary', 'manual'])
+        assert.deepEqual(clockAllowedWhenOver({ kind, overToken: false }), { allow: true });
 });
