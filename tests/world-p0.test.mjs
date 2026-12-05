@@ -337,6 +337,90 @@ test('全局配置带 BOM 时引擎照样按「没有」以外的值处理', () 
     finally { w.cleanup(); }
 });
 
+// ---------- summary 回合（日结总结） ----------
+
+test('summary 回合：不发 AP，但算「过了一天」会结算', () => {
+    const w = makeWorld();
+    try {
+        w.engine.ensure();
+        const statusFile = join(w.homeOf('a'), 'status.json');
+        const status = JSON.parse(readFileSync(statusFile, 'utf8'));
+        status.lastSettle = '2026-01-01';
+        writeFileSync(statusFile, JSON.stringify(status));
+
+        w.engine.openTurn('a', { kind: 'summary', slotKey: `${localDay()}@summary` });
+        const after = JSON.parse(readFileSync(statusFile, 'utf8'));
+        assert.notEqual(after.lastSettle, '2026-01-01', '总结回合是一天的收尾，照样结账');
+        assert.equal(w.engine.state('a').ap, 0, '但一点行动力都不给');
+    }
+    finally { w.cleanup(); }
+});
+
+test('summary 回合：出门/买卖/说话/寄信全被挡，错误码是 SUMMARY_TURN', () => {
+    const w = makeWorld();
+    try {
+        w.engine.openTurn('a', { kind: 'summary', slotKey: `${localDay()}@summary` });
+        for (const [action, args] of [
+            ['go', { place: 'rice-shop' }],
+            ['buy', { item: 'rice' }],
+            ['talk', { to: 'b', text: '喂' }],
+            ['letter', { to: 'b', text: '信' }],
+        ]) {
+            const r = w.engine.act('a', action, args);
+            assert.equal(r.error, 'SUMMARY_TURN', `${action} 在总结回合里要被挡`);
+            assert.match(r.hint, /总结回合/);
+        }
+    }
+    finally { w.cleanup(); }
+});
+
+test('summary 回合：连 wait 也不给（没发行动值，没什么可烧）', () => {
+    const w = makeWorld();
+    try {
+        w.engine.openTurn('a', { kind: 'summary', slotKey: `${localDay()}@summary` });
+        assert.equal(w.engine.act('a', 'wait').error, 'SUMMARY_TURN');
+    }
+    finally { w.cleanup(); }
+});
+
+test('summary 回合：只读动作和 end 照常可用（写日记靠这些）', () => {
+    const w = makeWorld();
+    try {
+        w.engine.openTurn('a', { kind: 'summary', slotKey: `${localDay()}@summary` });
+        assert.equal(w.engine.act('a', 'state').ok, true);
+        assert.equal(w.engine.act('a', 'look').ok, true);
+        assert.equal(w.engine.act('a', 'mail').ok, true);
+        const end = w.engine.act('a', 'end');
+        assert.equal(end.turnEnd, true, '总结完用 end 收尾');
+    }
+    finally { w.cleanup(); }
+});
+
+test('summary 不会被误判成世界回合（否则写日记也能出门）', () => {
+    const w = makeWorld();
+    try {
+        const turn = w.engine.openTurn('a', { kind: 'summary', slotKey: `${localDay()}@summary` });
+        assert.equal(w.engine.isWorldTurn(turn), false, '只有 slot 能改世界');
+    }
+    finally { w.cleanup(); }
+});
+
+test('user 回合仍然不结算（半夜聊天不该发钱）', () => {
+    const w = makeWorld();
+    try {
+        w.engine.ensure();
+        const statusFile = join(w.homeOf('a'), 'status.json');
+        const status = JSON.parse(readFileSync(statusFile, 'utf8'));
+        status.lastSettle = '2026-01-01';
+        writeFileSync(statusFile, JSON.stringify(status));
+
+        w.engine.openTurn('a', { kind: 'user' });
+        const after = JSON.parse(readFileSync(statusFile, 'utf8'));
+        assert.equal(after.lastSettle, '2026-01-01', '聊天不结账');
+    }
+    finally { w.cleanup(); }
+});
+
 // ---------- 收件箱：已有的坑 ----------
 
 test('mail 标已读时不会把已读的信删掉', () => {

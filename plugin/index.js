@@ -31,6 +31,15 @@ import { homedir } from 'node:os';
 import { extname, join, resolve, sep, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import {
+    STATUS, REASON,
+    hasBeatBudget, isActivated, isOverBudget, nextAction, planBeat, plannedBeats,
+} from './lib/timetable.mjs';
+import {
+    beatOf, closeBeat, countRanBeats, listBeats,
+    loadLegacySlots, loadRoster, openBeat, recentRosterDays, recordEntry,
+} from './lib/roster.mjs';
+
 const PREFIX = '/dsh-zawaluduo';
 const IMAGE_EXT = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif']);
 const MAX_PHOTOS = 300;
@@ -1411,8 +1420,18 @@ function nextClockAt(time = '23:59', now = new Date()) {
     return next.toISOString();
 }
 /**
- * 钟响：让每个有会话的角色把今天记下来；额度超了就顺带提醒一次（当天只提醒一次）。
+ * 钟响：给每个激活的居民开一个**总结回合**，让她把今天记下来。
  * force = 从控制台手动点一次，不写 lastClockDay（不算今天的定时已完成）。
+ *
+ * **日结钟开的是「总结回合」，不是「不开回合」，也不是世界回合**（2026-12-05 定）：
+ *   - 它确实会开回合、确实占一轮，这样「今天」才有个明确的收尾；
+ *   - 但回合内所有居民**只能写日记、做总结**，出门/买卖/说话/寄信全部被引擎挡掉
+ *     （`kind: 'summary'`，见 `gateway/world.mjs` 的 `isWorldTurn`）；
+ *   - 它不发 AP——总结不是又给一轮免费行动力。
+ *
+ * 之前 doc 16 写的是「钟只发提示词、不开回合」，那是旧实现；按现在的规则，钟也要开回合，
+ * 只是开的是第三种回合。这条区别很要紧：不开回合的话，`turns/<id>.json` 里就没有
+ * 「今天结束了」的痕迹，重启后没法判断该不该补一次总结。
  */
 async function runClock(ctx, options = {}) {
     if (!baseRoot())
@@ -1421,18 +1440,27 @@ async function runClock(ctx, options = {}) {
     const day = localDay();
     if (!options.force && settings.lastClockDay === day)
         return { ok: true, skipped: 'already-ran', day };
+    // 钟和行动钟共用一把锁：两边都会叫醒角色、都会写回合文件
+    return withTurnLock(() => runClockLocked(ctx, options, settings, day));
+}
+
+async function runClockLocked(ctx, options, settings, day) {
     const today = readSpend();
     const spend = today.day === day ? today.yuan : 0;
     const over = settings.dailyBudget !== undefined && spend >= settings.dailyBudget && settings.budgetRemindedDay !== day;
-    const lines = [settings.clock.prompt];
+    const baseLines = [settings.clock.prompt];
     if (over)
-        lines.push(`今天一共花掉约 ¥${spend.toFixed(2)}，超过你定的每天 ¥${settings.dailyBudget}。后面省着点，不急的事留到明天。`);
-    const text = lines.join('\n\n');
+        baseLines.push(`今天一共花掉约 ¥${spend.toFixed(2)}，超过你定的每天 ¥${settings.dailyBudget}。后面省着点，不急的事留到明天。`);
     const results = [];
     for (const world of listWorlds()) {
         for (const item of listAgents(world)) {
             const home = agentDir(world, item.id);
             const meta = readJson(join(home, 'agent.json')) ?? {};
+            // 未激活的居民不叫醒：没住进来就没有日记要写，也不该产生花费
+            if (!isActivated(meta)) {
+                results.push({ world, agent: item.id, ok: false, skipped: REASON.NOT_ACTIVATED });
+                continue;
+            }
             let status;
             try {
                 status = await sessionStatus(ctx, home, meta);
@@ -1444,12 +1472,48 @@ async function runClock(ctx, options = {}) {
                 results.push({ world, agent: item.id, ok: false, error: status.reason || 'no-session' });
                 continue;
             }
+            // 开总结回合：kind='summary' → 引擎只放行总结/写日记，不发 AP
+            const slotKey = `${day}@summary`;
+            const file = worldPath(world, join('turns', `${item.id}.json`));
+            const previous = readJsonSafe(file);
+            if (!options.force && previous && previous.closedAt && previous.slotKey === slotKey) {
+                results.push({ world, agent: item.id, ok: false, error: 'SLOT_DONE' });
+                continue;
+            }
+            const presence = readJsonSafe(worldPath(world, 'presence.json')) ?? {};
+            const map = readJsonSafe(worldPath(world, 'map.json')) ?? { start: 'home' };
+            const turn = {
+                id: item.id,
+                day,
+                kind: 'summary',
+                slot: 'summary',
+                slotKey,
+                ap: 0,
+                place: presence[item.id]?.place ?? map.start,
+                openedAt: new Date().toISOString(),
+            };
+            writeFileAtomic(file, JSON.stringify(turn, null, 2) + '\n');
+            const lines = [
+                `现在是 ${day} 的日结时间。你是 ${meta.name || item.id}。`,
+                '这一轮只做一件事：把今天过完的记下来——做了什么、见了谁、有什么想留下的，写进日记。',
+                '这一轮不能出门、不能买东西、不能给别人说话或寄信；写完就 end。',
+                ...baseLines,
+            ];
+            const text = lines.join('\n\n');
             try {
-                const wake = await wakeAgent(ctx, status.id, text, 1500);
-                results.push({ world, agent: item.id, ok: Boolean(wake && wake.ok), error: wake && wake.error });
+                const wake = await wakeAgent(ctx, status.id, text, 0);
+                const closed = await waitTurnClosed(world, item.id, TURN_TIMEOUT_MS);
+                results.push({
+                    world, agent: item.id, ok: Boolean(wake && wake.ok), closed,
+                    error: wake && wake.error,
+                });
             }
             catch (error) {
                 results.push({ world, agent: item.id, ok: false, error: String(error && error.message || error) });
+            }
+            finally {
+                // 总结回合也要收尾，否则留下没有 closedAt 的文件，引擎会一直当它开着
+                closeTurnFile(world, item.id, 'summary');
             }
         }
     }
@@ -1457,6 +1521,7 @@ async function runClock(ctx, options = {}) {
     saveSettings({ ...next, ...(options.force ? {} : { lastClockDay: day }), ...(over ? { budgetRemindedDay: day } : {}) });
     return { ok: true, day, spend, dailyBudget: settings.dailyBudget ?? null, budgetReminded: over, results };
 }
+
 /** 每天到点跑一次；时间或开关改了，下一轮循环自动生效。 */
 function armClock(ctx) {
     try {
@@ -1503,6 +1568,25 @@ function armClock(ctx) {
 
 const DEFAULT_SLOTS = ['08:00', '12:30', '19:00'];
 const TURN_TIMEOUT_MS = 180000;
+/**
+ * 全局回合锁。
+ *
+ * runSlot / runClock / POST /schedule/run / /agent-wake 互不排斥，两个同时跑会写同一个
+ * turns/<id>.json 互相覆盖（一个刚开、另一个收尾）。这里用一个模块级布尔挡住，
+ * 拿不到就排队等，不并发。
+ */
+let turnBusy = false;
+async function withTurnLock(task) {
+    while (turnBusy)
+        await new Promise((resolve) => setTimeout(resolve, 250));
+    turnBusy = true;
+    try {
+        return await task();
+    }
+    finally {
+        turnBusy = false;
+    }
+}
 
 function slotsFile() {
     return join(baseRoot(), 'data', 'slots.json');
@@ -1572,6 +1656,23 @@ function turnPrompt(world, agent, slot, turn) {
     lines.push('只做这一回合该做的事；行动值用完就结束，不用汇报。');
     return lines.join('\n');
 }
+/** 把回合文件收尾（已有 closedAt 就不动）。 */
+function closeTurnFile(world, agent, reason) {
+    try {
+        const file = worldPath(world, join('turns', `${agent}.json`));
+        const turn = readJsonSafe(file);
+        if (!turn || turn.closedAt)
+            return false;
+        turn.closedAt = new Date().toISOString();
+        turn.closeReason = reason;
+        writeFileAtomic(file, JSON.stringify(turn, null, 2) + '\n');
+        return true;
+    }
+    catch {
+        return false;
+    }
+}
+
 /** 等回合结束（模型调 end/wait 或超时）。 */
 async function waitTurnClosed(world, agent, timeoutMs) {
     const file = worldPath(world, join('turns', `${agent}.json`));
@@ -1586,72 +1687,180 @@ async function waitTurnClosed(world, agent, timeoutMs) {
     if (turn && !turn.closedAt) {
         turn.closedAt = new Date().toISOString();
         turn.closeReason = 'timeout';
-        writeFileSync(file, JSON.stringify(turn, null, 2) + '\n', 'utf8');
+        writeFileAtomic(file, JSON.stringify(turn, null, 2) + '\n');
     }
     return false;
 }
 /**
  * 跑一个时间点：按 id 顺序，逐个开回合、叫醒、等结束。
- * 已经有回合记录的跳过；没有可用会话的跳过并记下原因。
+ *
+ * 外面套 withTurnLock：它和手动跑一轮、钟、唤醒可能同时被触发，并发会写同一个
+ * turns/<id>.json。
  */
 async function runSlot(ctx, slot, options = {}) {
     if (!baseRoot())
         return { ok: false, error: 'CONFIG_REQUIRED' };
+    return withTurnLock(() => runSlotLocked(ctx, slot, options));
+}
+
+/**
+ * 一拍的本体。
+ *
+ * 顺序、划名、补跑、拍预算、名册全部走 `lib/timetable.mjs` 与 `lib/roster.mjs` 的纯函数——
+ * 那两个模块有单测，这里只负责读文件、叫醒、写回去。
+ */
+async function runSlotLocked(ctx, slot, options = {}) {
     const day = localDay();
-    const runs = slotRuns();
-    const done = new Set(runs[`${day}@${slot}`] ?? []);
     const schedule = loadSchedule();
     const spend = readSpend();
-    const over = schedule.dailyBudget !== undefined && spend.day === day && spend.yuan >= schedule.dailyBudget;
+    const over = isOverBudget({ spendYuan: spend.day === day ? spend.yuan : 0, dailyBudget: schedule.dailyBudget });
+    const legacy = loadLegacySlots(baseRoot());
     const results = [];
     for (const world of listWorlds()) {
         const agents = listAgents(world).slice().sort((a, b) => (a.id < b.id ? -1 : 1));
-        for (const item of agents) {
-            if (!options.force && done.has(item.id))
+        const slotKey = `${day}@${slot}`;
+        const roster = loadRoster(baseRoot(), world, day);
+        // 名册里这一拍已经跑过（或已进死信）的不再重复；旧账 slots.json 也算数
+        const existingBeat = options.force ? undefined : beatOf(roster, slotKey, legacy);
+        const finished = new Set(Object.entries(existingBeat?.entries ?? {})
+            .filter(([, entry]) => entry && (entry.status === STATUS.RAN || entry.status === STATUS.DEAD_LETTER))
+            .map(([id]) => id));
+        const { order, plan } = planBeat({
+            agents,
+            done: finished,
+            activated: (id) => isActivated(readJsonSafe(join(agentDir(world, id), 'agent.json')) ?? {}),
+            overBudget: over,
+        });
+        if (!order.length)
+            continue;
+        const startedAt = new Date().toISOString();
+        // 先落盘再跑：进程如果在第一个居民身上就被杀，名册里至少留下「这一拍开过、排了谁」
+        openBeat(baseRoot(), world, { slotKey, slot, kind: 'slot', order, startedAt });
+
+        for (const item of plan) {
+            const agent = agents.find((a) => a.id === item.agent);
+            if (!item.run) {
+                recordEntry(baseRoot(), world, slotKey, item.agent, {
+                    status: STATUS.SKIPPED, name: item.name, reason: item.reason,
+                });
+                results.push({ world, agent: item.agent, ok: false, skipped: item.reason });
                 continue;
-            const home = agentDir(world, item.id);
+            }
+            // 整拍 10 分钟封顶：留不出一次唤醒的时间就不开了
+            if (!hasBeatBudget(startedAt)) {
+                recordEntry(baseRoot(), world, slotKey, item.agent, {
+                    status: STATUS.SKIPPED, name: item.name, reason: REASON.BEAT_BUDGET,
+                });
+                results.push({ world, agent: item.agent, ok: false, skipped: REASON.BEAT_BUDGET });
+                continue;
+            }
+            const home = agentDir(world, item.agent);
             const meta = readJsonSafe(join(home, 'agent.json')) ?? {};
             let session;
             try {
                 session = await sessionStatus(ctx, home, meta);
             }
             catch (error) {
-                results.push({ world, agent: item.id, ok: false, error: String(error.message || error) });
+                recordEntry(baseRoot(), world, slotKey, item.agent, {
+                    status: STATUS.FAILED, name: item.name, attempts: 0, error: String(error.message || error),
+                });
+                results.push({ world, agent: item.agent, ok: false, error: String(error.message || error) });
                 continue;
             }
             if (!session.valid) {
-                results.push({ world, agent: item.id, ok: false, error: session.reason || 'no-session' });
-                markSlot(day, slot, item.id);
+                recordEntry(baseRoot(), world, slotKey, item.agent, {
+                    status: STATUS.SKIPPED, name: item.name, reason: REASON.NO_SESSION,
+                    error: session.reason || 'no-session',
+                });
+                results.push({ world, agent: item.agent, ok: false, skipped: REASON.NO_SESSION, error: session.reason });
+                markSlot(day, slot, item.agent);
                 continue;
             }
             const map = readJsonSafe(worldPath(world, 'map.json')) ?? { start: 'home' };
             const presence = readJsonSafe(worldPath(world, 'presence.json')) ?? {};
+            const worldSettings = readJsonSafe(worldPath(world, 'settings.json')) ?? {};
+            const file = worldPath(world, join('turns', `${item.agent}.json`));
+            // 这一段回合的幂等键：同一天同一个钟点只算一次。
+            // 引擎拿它做防重开——一个关掉的 slotKey 不许再开第二次，
+            // 否则重试一次唤醒，同一个时间点就能白拿第二份满 AP（31 · T1.3）。
+            const previous = readJsonSafe(file);
+            if (!options.force && previous && previous.closedAt && previous.slotKey === slotKey) {
+                recordEntry(baseRoot(), world, slotKey, item.agent, {
+                    status: STATUS.SKIPPED, name: item.name, reason: REASON.ALREADY_DONE,
+                });
+                results.push({ world, agent: item.agent, ok: false, error: 'SLOT_DONE', slotKey });
+                markSlot(day, slot, item.agent);
+                continue;
+            }
             const turn = {
-                id: item.id,
+                id: item.agent,
                 day,
+                // slot = 节奏表给的回合，满 AP、能改世界；引擎按这个字段决定权限
+                kind: 'slot',
                 slot,
+                slotKey,
                 slotIndex: Math.max(1, schedule.times.indexOf(slot) + 1),
-                ap: 10,
-                place: presence[item.id]?.place ?? map.start,
+                // AP 来自世界设置，别在这里写死——以前硬编码 10，改 settings.ap 不生效
+                ap: Number.isFinite(worldSettings.ap) ? worldSettings.ap : 10,
+                place: presence[item.agent]?.place ?? map.start,
                 openedAt: new Date().toISOString(),
             };
-            const file = worldPath(world, join('turns', `${item.id}.json`));
-            mkdirSync(dirname(file), { recursive: true });
-            writeFileSync(file, JSON.stringify(turn, null, 2) + '\n', 'utf8');
-            const lines = [turnPrompt(world, item.id, slot, turn)];
+            // 原子写：写到一半被杀，引擎读到的会是半截 JSON（当成「没有回合」），
+            // 于是她这一轮白跑。临时文件 + rename 之后这种半截文件不存在。
+            writeFileAtomic(file, JSON.stringify(turn, null, 2) + '\n');
+            const lines = [turnPrompt(world, agent.id, slot, turn)];
             if (over && slot === schedule.times[schedule.times.length - 1])
                 lines.push(`今天一共花掉约 ¥${spend.yuan.toFixed(2)}，超过额度，后面省着点。`);
             const text = lines.join('\n\n');
-            try {
-                const wake = await wakeAgent(ctx, session.id, text, 0);
-                const closed = await waitTurnClosed(world, item.id, TURN_TIMEOUT_MS);
-                results.push({ world, agent: item.id, ok: Boolean(wake && wake.ok), closed, ap: readJsonSafe(file)?.ap });
+            let attempts = 0;
+            let closed = false;
+            let lastError;
+            // 失败就补跑一次：只要回合**还开着**就复用同一个回合（T1.3 不许重开）。
+            // 补跑用尽或回合已关 → 死信，这一拍不再碰他。
+            for (;;) {
+                attempts += 1;
+                try {
+                    const wake = await wakeAgent(ctx, session.id, text, 0);
+                    lastError = wake && wake.ok ? undefined : ((wake && wake.error) ?? 'wake-failed');
+                    closed = await waitTurnClosed(world, agent.id, TURN_TIMEOUT_MS);
+                }
+                catch (error) {
+                    lastError = String(error.message || error);
+                    closed = false;
+                }
+                if (!lastError)
+                    break;
+                const next = nextAction({ attempts, turnOpen: !closed, maxAttempts: schedule.maxAttempts ?? 2 });
+                if (next.action === 'retry') {
+                    recordEntry(baseRoot(), world, slotKey, agent.id, {
+                        status: STATUS.FAILED, name: item.name, attempts, error: lastError,
+                    });
+                    continue;
+                }
+                if (next.action === 'dead-letter') {
+                    recordEntry(baseRoot(), world, slotKey, agent.id, {
+                        status: STATUS.DEAD_LETTER, name: item.name, attempts, error: lastError,
+                    });
+                }
+                break;
             }
-            catch (error) {
-                results.push({ world, agent: item.id, ok: false, error: String(error.message || error) });
+            if (!lastError) {
+                const final = readJsonSafe(file) ?? {};
+                recordEntry(baseRoot(), world, slotKey, agent.id, {
+                    status: STATUS.RAN, name: item.name, attempts,
+                    ap: final.ap, closeReason: final.closeReason,
+                });
+                results.push({ world, agent: agent.id, ok: true, closed, ap: final.ap, attempts });
             }
-            markSlot(day, slot, item.id);
+            else {
+                results.push({ world, agent: agent.id, ok: false, error: lastError, attempts, closed });
+            }
+            // 失败的回合也要「结束」，否则留一个没有 closedAt 的文件，
+            // 引擎的 peekTurn() 会一直把它当成开着的回合。
+            closeTurnFile(world, agent.id, lastError ? 'error' : 'done');
+            markSlot(day, slot, agent.id);
         }
+        closeBeat(baseRoot(), world, slotKey, { closeReason: 'done' });
     }
     return { ok: true, day, slot, results };
 }
