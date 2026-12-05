@@ -421,6 +421,104 @@ test('user 回合仍然不结算（半夜聊天不该发钱）', () => {
     finally { w.cleanup(); }
 });
 
+// ---------- manual 回合（城主小钟，T2.6） ----------
+
+test('manual 回合：发 AP、能改世界', () => {
+    const w = makeWorld();
+    try {
+        w.engine.openTurn('a', { kind: 'manual', slotKey: `${localDay()}@manual-1` });
+        const s = w.engine.state('a');
+        assert.equal(s.turnKind, 'manual');
+        assert.equal(s.ap, 10, '小钟是能行动的一轮');
+        const moved = w.engine.act('a', 'go', { place: 'studio' });
+        assert.equal(moved.ok, true);
+        assert.equal(moved.at, 'studio');
+    }
+    finally { w.cleanup(); }
+});
+
+test('manual 回合不结算：不像 slot 那样往前推一天', () => {
+    const w = makeWorld();
+    try {
+        w.engine.ensure();
+        const statusFile = join(w.homeOf('a'), 'status.json');
+        const status = JSON.parse(readFileSync(statusFile, 'utf8'));
+        status.lastSettle = '2026-01-01';
+        const moneyBefore = status.money;
+        const riceBefore = status.rice;
+        writeFileSync(statusFile, JSON.stringify(status));
+
+        w.engine.openTurn('a', { kind: 'manual', slotKey: `${localDay()}@manual-1` });
+
+        const after = JSON.parse(readFileSync(statusFile, 'utf8'));
+        assert.equal(after.lastSettle, '2026-01-01', '小钟不是新的一天');
+        assert.equal(after.money, moneyBefore, '不发零花');
+        assert.equal(after.rice, riceBefore, '不扣米');
+    }
+    finally { w.cleanup(); }
+});
+
+test('manual 与 slot 对比：只有 slot 会结算', () => {
+    const w = makeWorld();
+    try {
+        w.engine.ensure();
+        const statusFile = join(w.homeOf('a'), 'status.json');
+        const seed = () => {
+            const s = JSON.parse(readFileSync(statusFile, 'utf8'));
+            s.lastSettle = '2026-01-01';
+            writeFileSync(statusFile, JSON.stringify(s));
+        };
+
+        seed();
+        w.engine.openTurn('a', { kind: 'manual', slotKey: `${localDay()}@manual-1` });
+        assert.equal(JSON.parse(readFileSync(statusFile, 'utf8')).lastSettle, '2026-01-01', 'manual 不动账');
+        // 回合得先关掉，否则下一次 openTurn 会复用这个还开着的回合（那是正确行为）
+        w.engine.act('a', 'end');
+
+        seed();
+        w.engine.openTurn('a', { kind: 'slot', slotKey: `${localDay()}@08:00` });
+        assert.notEqual(JSON.parse(readFileSync(statusFile, 'utf8')).lastSettle, '2026-01-01', 'slot 结算');
+    }
+    finally { w.cleanup(); }
+});
+
+test('复用还开着的 slot 回合时同样会结算（以前这条路径漏了）', () => {
+    const w = makeWorld();
+    try {
+        w.engine.ensure();
+        const statusFile = join(w.homeOf('a'), 'status.json');
+        const seed = () => {
+            const s = JSON.parse(readFileSync(statusFile, 'utf8'));
+            s.lastSettle = '2026-01-01';
+            writeFileSync(statusFile, JSON.stringify(s));
+        };
+
+        // 先开一个 slot 回合，结算一次
+        seed();
+        w.engine.openTurn('a', { kind: 'slot', slotKey: `${localDay()}@08:00` });
+        assert.notEqual(JSON.parse(readFileSync(statusFile, 'utf8')).lastSettle, '2026-01-01');
+
+        // 回合还开着，再 openTurn 一次（复用），跨天场景下也该结
+        seed();
+        w.engine.openTurn('a', { kind: 'slot', slotKey: `${localDay()}@08:00` });
+        assert.notEqual(
+            JSON.parse(readFileSync(statusFile, 'utf8')).lastSettle, '2026-01-01',
+            '复用路径以前只 return、不结算，是个漏洞',
+        );
+    }
+    finally { w.cleanup(); }
+});
+
+test('manual 回合算世界回合（能让居民行动），但 summary 不算', () => {
+    const w = makeWorld();
+    try {
+        const manual = w.engine.openTurn('a', { kind: 'manual', slotKey: `${localDay()}@manual-1` });
+        assert.equal(w.engine.isWorldTurn(manual), true);
+        assert.equal(w.engine.act('a', 'buy', { item: 'rice' }).error, 'NOT_HERE', '走的是正常动作校验，不是 USER_TURN');
+    }
+    finally { w.cleanup(); }
+});
+
 // ---------- 收件箱：已有的坑 ----------
 
 test('mail 标已读时不会把已读的信删掉', () => {

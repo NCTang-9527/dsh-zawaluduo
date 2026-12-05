@@ -30,15 +30,18 @@ const MAX_QTY = 5;
  *   slot     节奏表给的（行动）回合：满 AP，能改世界
  *   user     主人说话 / 手动唤醒：AP 0，只读，不计入世界轮次
  *   summary  日结钟的**总结回合**：开回合、占一轮，但只能总结与写日记，不能动世界
+ *   manual   城主小钟（T2.6）：主人手动点一次，**只给一个人**、发行动值，
+ *            但**不结算**——它不是世界的一天过去，是「我现在想看她过一轮」
  *
  * AP 只从节奏表来——不然「跟她说句话」就成了免费行动力，回合制的稀缺性直接归零。
+ * manual 是例外但不破坏这条：它有每日配额（默认 3），而且不结算，烧不出「多过一天」。
  *
  * 关于 summary（2026-12-05 定）：日结钟**是开回合的**，只是这个回合里所有居民
  * 只能做每日总结、写日记，不许出门买卖说话寄信。所以它不是「不开回合」，
  * 也不是「世界回合」——是第三种。以前把「钟不开回合」当成约束是理解错了。
  */
-const TURN_KINDS = new Set(['slot', 'user', 'summary']);
-/** 只有 slot 回合能做的动作（wait 只烧行动值、不动世界，所以不拦）。 */
+const TURN_KINDS = new Set(['slot', 'user', 'summary', 'manual']);
+/** 只有 slot 能做的动作（wait 只烧行动值、不动世界，所以不拦）。 */
 const WRITE_ACTIONS = new Set(['go', 'buy', 'talk', 'letter']);
 /** summary 回合额外也不许做的：这些不是「改世界」，但同样不属于「今天总结一下」。 */
 const SUMMARY_ACTIONS = new Set(['go', 'buy', 'talk', 'letter', 'wait']);
@@ -239,15 +242,16 @@ export function createWorldEngine({ worldDir, agents, homeOf }) {
                 existing.slotKey = key;
                 existing.openedAt = new Date().toISOString();
                 saveTurn(existing);
-                settle(id);
-                return existing;
+                // 结算统一走下面那一道，这里不再单独调，免得两条路径渐渐长歪
+                return settleIfLiving(existing);
             }
-            return existing;
+            return settleIfLiving(existing);
         }
         const kind = TURN_KINDS.has(options.kind) ? options.kind : 'user';
-        // AP 只发给能行动的世界回合。user 和 summary 都烧不到行动力——
-        // 总结回合是「今天到此为止，记一笔」，不是又给一轮免费行动。
-        const ap = kind === 'slot'
+        // AP 只发给**能行动**的回合：slot 和 manual。
+        // user / summary 烧不到行动力——总结回合是「今天到此为止，记一笔」，
+        // 不是又给一轮免费行动。
+        const ap = kind === 'slot' || kind === 'manual'
             ? (Number.isFinite(options.ap) ? options.ap : settings().ap)
             : 0;
         const turn = {
@@ -263,12 +267,21 @@ export function createWorldEngine({ worldDir, agents, homeOf }) {
             turn.slotKey = key;
         writeJson(turnFile(id), turn);
         logEvent({ kind: 'turn/open', agent: id, place: turn.place, ap: turn.ap, turnKind: turn.kind, slotKey: turn.slotKey });
-        // 结算跟着「开了会过日子的回合」走，不再跟着 state() 走：否则控制台刷新一下
-        // 就把当天的零花发了、米扣了。
+        return settleIfLiving(turn);
+    }
+
+    /**
+     * 只在「会过日子」的回合上结算，然后原样返回回合。
+     *
+     * 以前这段写在两条路径上（新开一个、以及 user→slot 升级），
+     * 结果是**复用已有 slot 回合时不结算**——先开一个 user 回合、再升级成 slot 的路径
+     * 恰好是唯一记得结算的那条，其余全漏。现在收敛成一个函数，两个出口都走它。
+     */
+    function settleIfLiving(turn) {
         // slot 和 summary 都算：总结回合是「这一天到此为止」，本来就该在这里结账。
-        // user 不算——半夜聊两句不该提前发钱。
+        // user 不算（半夜聊两句不该发钱）；manual 也不算（城主小钟不是新的一天）。
         if (isLivingTurn(turn))
-            settle(id);
+            settle(turn.id);
         return turn;
     }
     function saveTurn(turn) {
@@ -399,17 +412,21 @@ export function createWorldEngine({ worldDir, agents, homeOf }) {
     /**
      * 当前是不是一个「能改世界」的回合。
      *
-     * 只有调度器开的 slot 回合算。`user`（跟主人说话）和 `summary`（日结总结）都不算——
+     * `slot` 和 `manual` 算。`user`（跟主人说话）和 `summary`（日结总结）都不算——
      * 以前这里写的是 `kind !== 'user'`，加了 summary 之后会把总结回合误判成世界回合，
-     * 于是「写个日记」也能出门买东西。改成**白名单**：只认 slot。
+     * 于是「写个日记」也能出门买东西。改成**白名单**。
+     *
+     * manual（城主小钟）为什么算：它就是「主人现在想看她们过一轮」，当然要能出门买卖。
      */
-    const isWorldTurn = (turn) => turn.kind === 'slot';
+    const isWorldTurn = (turn) => turn.kind === 'slot' || turn.kind === 'manual';
 
     /**
      * 这个回合算不算「过了一天」，要结算（吃米、发零花、交租）。
      *
-     * 只有 `user` 不算：那只是跟主人说了句话，不该提前发钱。
-     * `summary` 算——日结总结本来就是一天的收尾，账就该在这里结。
+     * - `user` 不算：那只是跟主人说了句话，不该提前发钱。
+     * - `summary` 算：日结总结本来就是一天的收尾，账就该在这里结。
+     * - `manual` **不算**（T2.6）：城主小钟是手动多看一轮，不是又过了一天。
+     *   要是它结算，主人多点几次就能凭空变出米和零花——那比「多聊两句拿 AP」更糟。
      */
     const isLivingTurn = (turn) => turn.kind === 'slot' || turn.kind === 'summary';
 

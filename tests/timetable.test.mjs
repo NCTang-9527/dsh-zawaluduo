@@ -12,7 +12,8 @@ import assert from 'node:assert/strict';
 
 import {
     BEAT_CAP_MS, REASON, STATUS,
-    beatBudgetLeft, beatRan, countRanBeats, hasBeatBudget, isActivated, isOverBudget,
+    beatBudgetLeft, beatRan, canManual, clampQuota, countManualUses, countRanBeats,
+    hasBeatBudget, isActivated, isOverBudget, manualLeft,
     nextAction, planBeat, plannedBeats, rentFor,
 } from '../plugin/lib/timetable.mjs';
 
@@ -191,4 +192,51 @@ test('isOverBudget：只在开钟前判，达到即超', () => {
 test('isOverBudget：没配额度就永不超', () => {
     assert.equal(isOverBudget({ spendYuan: 999, dailyBudget: undefined }), false);
     assert.equal(isOverBudget({ spendYuan: 999, dailyBudget: 0 }), false);
+});
+
+// ---------- 城主小钟（T2.6） ----------
+
+test('clampQuota：默认 3，上限 3，非法值回落默认', () => {
+    assert.equal(clampQuota(undefined), 3);
+    assert.equal(clampQuota(0), 0, '0 是合法值：允许关掉小钟');
+    assert.equal(clampQuota(2), 2);
+    assert.equal(clampQuota(99), 3, '再多就不叫「小钟」了');
+    assert.equal(clampQuota(-1), 3, '负数回落默认');
+    assert.equal(clampQuota('abc'), 3);
+    assert.equal(clampQuota(2.7), 2, '取整');
+});
+
+test('manualLeft / canManual：按已用次数递减，用完就不能点', () => {
+    assert.equal(manualLeft(0, 3), 3);
+    assert.equal(manualLeft(2, 3), 1);
+    assert.equal(manualLeft(3, 3), 0);
+    assert.equal(manualLeft(9, 3), 0, '不会变负');
+    assert.equal(canManual(2, 3), true);
+    assert.equal(canManual(3, 3), false);
+});
+
+test('manualLeft：used 缺省或非法当 0', () => {
+    assert.equal(manualLeft(undefined, 3), 3);
+    assert.equal(manualLeft(NaN, 3), 3);
+    assert.equal(manualLeft(-5, 3), 3);
+});
+
+test('manualLeft：配额 0 表示关掉小钟', () => {
+    assert.equal(canManual(0, 0), false);
+});
+
+test('countManualUses：只数 kind=manual 的拍，按拍不按人', () => {
+    const beats = [
+        { kind: 'manual', entries: { a: { status: STATUS.RAN } } },
+        { kind: 'manual', entries: { a: { status: STATUS.RAN }, b: { status: STATUS.RAN } } },
+        { kind: 'slot', entries: { a: { status: STATUS.RAN } } },
+        { kind: 'summary', entries: { a: { status: STATUS.RAN } } },
+        { entries: {} },
+    ];
+    assert.equal(countManualUses(beats), 2, '两拍小钟，即便第二拍里有两个人也只算一次');
+});
+
+test('countManualUses：空输入安全', () => {
+    assert.equal(countManualUses([]), 0);
+    assert.equal(countManualUses(undefined), 0);
 });

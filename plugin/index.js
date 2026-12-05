@@ -33,11 +33,12 @@ import { fileURLToPath } from 'node:url';
 
 import {
     STATUS, REASON,
-    hasBeatBudget, isActivated, isOverBudget, nextAction, planBeat, plannedBeats,
+    canManual, clampQuota, countManualUses, hasBeatBudget, isActivated, isOverBudget,
+    manualLeft, nextAction, planBeat, plannedBeats,
 } from './lib/timetable.mjs';
 import {
-    beatOf, buildRosterView, closeBeat, fileDeadLetter, loadDeadLetters, loadLegacySlots,
-    loadRoster, openBeat, recordEntry,
+    beatOf, buildRosterView, closeBeat, fileDeadLetter, listBeats, loadDeadLetters,
+    loadLegacySlots, loadRoster, openBeat, recordEntry,
 } from './lib/roster.mjs';
 
 const PREFIX = '/dsh-zawaluduo';
@@ -1604,12 +1605,18 @@ function loadSchedule() {
         enabled: schedule.enabled !== false,
         times: times.length ? [...times].sort() : DEFAULT_SLOTS,
         dailyBudget: raw.dailyBudget,
+        // 城主小钟每天能点几次（T2.6）。默认 3，夹在 0–3：再多就不叫「小钟」了。
+        manualQuota: clampQuota(schedule.manualQuota),
+        // 同一拍里一个人最多试几次（T2.5）。1 = 不补跑，默认 2 = 原来那次 + 补一次。
+        maxAttempts: Number.isFinite(schedule.maxAttempts) && schedule.maxAttempts >= 1
+            ? Math.min(5, Math.floor(schedule.maxAttempts))
+            : 2,
     };
 }
 function saveSchedule(patch) {
     const raw = readJsonSafe(settingsFile()) ?? {};
     const schedule = { ...(raw.schedule ?? {}), ...patch };
-    writeFileSync(settingsFile(), JSON.stringify({ ...raw, schedule }, null, 2) + '\n', 'utf8');
+    writeFileAtomic(settingsFile(), JSON.stringify({ ...raw, schedule }, null, 2) + '\n');
 }
 function slotRuns() {
     return readJsonSafe(slotsFile()) ?? {};
@@ -1715,13 +1722,37 @@ async function runSlotLocked(ctx, slot, options = {}) {
     const spend = readSpend();
     const over = isOverBudget({ spendYuan: spend.day === day ? spend.yuan : 0, dailyBudget: schedule.dailyBudget });
     const legacy = loadLegacySlots(baseRoot());
+    // 城主小钟（T2.6）：slot === 'manual' 时是**单人、限量、不结算**的手动一轮。
+    // 它发 AP、能改世界，所以必须限量——否则「手动跑一轮」就是无限行动力。
+    const isManual = options.kind === 'manual' || slot === 'manual';
+    const manualQuota = clampQuota(options.quota ?? schedule.manualQuota);
     const results = [];
     for (const world of listWorlds()) {
-        const agents = listAgents(world).slice().sort((a, b) => (a.id < b.id ? -1 : 1));
-        const slotKey = `${day}@${slot}`;
+        let agents = listAgents(world).slice().sort((a, b) => (a.id < b.id ? -1 : 1));
+        let slotKey = `${day}@${slot}`;
         const roster = loadRoster(baseRoot(), world, day);
+        if (isManual) {
+            // 单人：只跑 options.agent 指定的那个；没给就不跑（不猜是谁）
+            const target = String(options.agent ?? '').trim();
+            if (!target) {
+                results.push({ world, ok: false, error: 'MANUAL_AGENT_REQUIRED' });
+                continue;
+            }
+            agents = agents.filter((item) => item.id === target);
+            if (!agents.length) {
+                results.push({ world, ok: false, error: 'NO_SUCH_AGENT', agent: target });
+                continue;
+            }
+            const used = countManualUses(listBeats(roster));
+            if (!canManual(used, manualQuota)) {
+                results.push({ world, ok: false, error: 'MANUAL_QUOTA', agent: target, used, quota: manualQuota });
+                continue;
+            }
+            // 每一次小钟单独一个 slotKey，否则 T1.3 的防重开会把第二次点击挡掉
+            slotKey = `${day}@manual-${used + 1}`;
+        }
         // 名册里这一拍已经跑过（或已进死信）的不再重复；旧账 slots.json 也算数
-        const existingBeat = options.force ? undefined : beatOf(roster, slotKey, legacy);
+        const existingBeat = options.force && !isManual ? undefined : beatOf(roster, slotKey, legacy);
         const finished = new Set(Object.entries(existingBeat?.entries ?? {})
             .filter(([, entry]) => entry && (entry.status === STATUS.RAN || entry.status === STATUS.DEAD_LETTER))
             .map(([id]) => id));
@@ -1729,13 +1760,14 @@ async function runSlotLocked(ctx, slot, options = {}) {
             agents,
             done: finished,
             activated: (id) => isActivated(readJsonSafe(join(agentDir(world, id), 'agent.json')) ?? {}),
-            overBudget: over,
+            // 小钟不受当日额度限制：主人已经明确要花这几次钱
+            overBudget: isManual ? false : over,
         });
         if (!order.length)
             continue;
         const startedAt = new Date().toISOString();
         // 先落盘再跑：进程如果在第一个居民身上就被杀，名册里至少留下「这一拍开过、排了谁」
-        openBeat(baseRoot(), world, { slotKey, slot, kind: 'slot', order, startedAt });
+        openBeat(baseRoot(), world, { slotKey, slot, kind: isManual ? 'manual' : 'slot', order, startedAt });
 
         for (const item of plan) {
             const agent = agents.find((a) => a.id === item.agent);
@@ -1795,8 +1827,8 @@ async function runSlotLocked(ctx, slot, options = {}) {
             const turn = {
                 id: item.agent,
                 day,
-                // slot = 节奏表给的回合，满 AP、能改世界；引擎按这个字段决定权限
-                kind: 'slot',
+                // slot/manual 都能改世界；manual 不结算（见 gateway/world.mjs 的 isLivingTurn）
+                kind: isManual ? 'manual' : 'slot',
                 slot,
                 slotKey,
                 slotIndex: Math.max(1, schedule.times.indexOf(slot) + 1),
@@ -2685,10 +2717,36 @@ export function apply(ctx) {
                     sendJson(res, 200, { ok: true });
                     return;
                 }
+                /**
+                 * 城主小钟（T2.6）：单人、限量、不结算的手动一轮。
+                 *
+                 * body `{ world?, agent, quota? }`；`agent` 必填——不猜是谁。
+                 * 配额默认 3、最多 3，按天从名册数（每次小钟一个独立 slotKey，
+                 * 否则 T1.3 的防重开会把第二次点击挡掉）。
+                 * 不结算：它不是又过了一天，主人多点几次不该凭空变出米和零花。
+                 */
                 if (path === '/schedule/run' && method === 'POST') {
-                    // 手动跑一轮用 'manual' 这个槽位，不占用今天定时的名额
-                    const result = await runSlot(ctx, 'manual', { force: true });
-                    sendJson(res, 200, result);
+                    let body = {};
+                    try {
+                        body = await readBody(req);
+                    }
+                    catch { /* 空 body 也算合法，留给下面报缺 agent */ }
+                    const target = String(body.agent ?? '').trim();
+                    if (!validId(target)) {
+                        sendJson(res, 400, {
+                            error: 'AGENT_REQUIRED',
+                            message: '城主小钟要指定 agent（单人手动一轮）',
+                        });
+                        return;
+                    }
+                    const result = await runSlot(ctx, 'manual', {
+                        kind: 'manual',
+                        agent: target,
+                        quota: body.quota,
+                    });
+                    // 配额用完 / 没有这个人，都不是 500，是「这一轮没跑成」
+                    const failed = (result.results ?? []).find((item) => item.error === 'MANUAL_QUOTA' || item.error === 'NO_SUCH_AGENT');
+                    sendJson(res, failed ? 409 : 200, result);
                     return;
                 }
                 if (path === '/agent-world' && method === 'GET') {

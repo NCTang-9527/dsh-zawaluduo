@@ -202,3 +202,48 @@ export function isOverBudget({ spendYuan, dailyBudget }) {
     const spend = Number(spendYuan);
     return Number.isFinite(spend) && spend >= budget;
 }
+
+// ---------- 城主小钟（T2.6） ----------
+
+/** 城主小钟每天默认能点几次。 */
+export const DEFAULT_MANUAL_QUOTA = 3;
+/** 配额上限：再多就不叫「小钟」了，接近无限刷。 */
+export const MAX_MANUAL_QUOTA = 3;
+
+/**
+ * 城主小钟今天还能点几次。
+ *
+ * manual 回合**不结算**（不是又过一天），但它发 AP、能改世界，所以必须限量：
+ * 否则「手动跑一轮」就成了无限行动力，和「跟她说句话拿 AP」是同一类漏洞。
+ *
+ * @param {number} used     今天已经点过几次（从名册里数 `kind: 'manual'` 的拍）
+ * @param {number} [quota]  上限，默认 3，最大 3
+ */
+export function manualLeft(used, quota = DEFAULT_MANUAL_QUOTA) {
+    const cap = clampQuota(quota);
+    const taken = Number.isFinite(used) && used > 0 ? used : 0;
+    return Math.max(0, cap - taken);
+}
+
+/** 还能不能点。 */
+export function canManual(used, quota = DEFAULT_MANUAL_QUOTA) {
+    return manualLeft(used, quota) > 0;
+}
+
+/** 把配额夹到合法范围；非法值回落到默认。 */
+export function clampQuota(quota) {
+    const n = Number(quota);
+    if (!Number.isFinite(n) || n < 0)
+        return DEFAULT_MANUAL_QUOTA;
+    return Math.min(MAX_MANUAL_QUOTA, Math.floor(n));
+}
+
+/**
+ * 今天点过几次城主小钟。
+ *
+ * 从名册数：`kind === 'manual'` 的拍，按**拍**计数（不是按人），
+ * 因为配额是「主人今天还能手动看她几轮」。
+ */
+export function countManualUses(beats) {
+    return (beats ?? []).filter((beat) => beat && beat.kind === 'manual').length;
+}
