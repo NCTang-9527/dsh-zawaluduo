@@ -267,3 +267,43 @@ export function loadDeadLetters(root, world) {
         return [];
     }
 }
+
+/**
+ * 组装 `/roster` 的响应。
+ *
+ * 为什么抽出来：这段以前直接写在 `plugin/index.js` 的路由里，而那个文件只导出 `apply`，
+ * 需要 DSH 的 `webServer` 才能跑——等于完全没有断言。P0 的教训是「HTTP 层漏传参数，
+ * 单测全绿、对外形同虚设」，所以凡是能纯函数化的视图组装都放这儿。
+ *
+ * @param {object} input
+ * @param {string} input.root        世界根
+ * @param {string} input.day         YYYY-MM-DD
+ * @param {string[]} input.worlds    要查的世界
+ * @param {object} [input.legacy]    旧 slots.json 内容
+ * @param {number} [input.plannedBeats] 计划钟数
+ * @param {number} [input.recentLimit] 历史天数
+ */
+export function buildRosterView({ root, day, worlds, legacy, plannedBeats, recentLimit = 14 }) {
+    const legacyAll = legacy && typeof legacy === 'object' ? legacy : {};
+    const out = {};
+    for (const world of worlds ?? []) {
+        const roster = loadRoster(root, world, day);
+        const beats = listBeats(roster);
+        out[world] = {
+            day,
+            // 当天有记录的拍；没有就是 null——「没跑过」和「跑了但没记」要能分开
+            beats: beats.length ? beats : null,
+            // 旧账里这一天的拍（名册没有的那部分），只作对照，不回写
+            legacyBeats: Object.keys(legacyAll)
+                .filter((key) => key.startsWith(`${day}@`) && !roster.beats[key])
+                .sort()
+                .map((key) => ({ slotKey: key, agents: Array.isArray(legacyAll[key]) ? legacyAll[key] : [] })),
+            ranBeats: countRanBeats(roster),
+            plannedBeats: Number.isFinite(plannedBeats) ? plannedBeats : 0,
+            recentDays: recentRosterDays(root, world, recentLimit),
+            // 死信跨天存在，这里按 day 过滤出当天的
+            deadLetters: loadDeadLetters(root, world).filter((item) => item && item.day === day),
+        };
+    }
+    return { day, worlds: out };
+}

@@ -36,8 +36,8 @@ import {
     hasBeatBudget, isActivated, isOverBudget, nextAction, planBeat, plannedBeats,
 } from './lib/timetable.mjs';
 import {
-    beatOf, closeBeat, countRanBeats, fileDeadLetter, listBeats, loadDeadLetters,
-    loadLegacySlots, loadRoster, openBeat, recentRosterDays, recordEntry,
+    beatOf, buildRosterView, closeBeat, fileDeadLetter, loadDeadLetters, loadLegacySlots,
+    loadRoster, openBeat, recordEntry,
 } from './lib/roster.mjs';
 
 const PREFIX = '/dsh-zawaluduo';
@@ -2621,30 +2621,14 @@ export function apply(ctx) {
                         return;
                     }
                     const wantWorld = url.searchParams.get('world');
-                    const worlds = wantWorld ? [wantWorld] : listWorlds();
-                    const legacy = loadLegacySlots(baseRoot());
-                    const planned = plannedBeats(loadSchedule().times);
-                    const out = {};
-                    for (const world of worlds) {
-                        const roster = loadRoster(baseRoot(), world, day);
-                        const beats = listBeats(roster);
-                        out[world] = {
-                            day,
-                            // 当天有记录的拍；没有就是 null（不是空数组——「没跑过」和「跑了但没记」要分清）
-                            beats: beats.length ? beats : null,
-                            // 旧账里这一天的拍（名册没有的那部分），只作对照，不再写回
-                            legacyBeats: Object.keys(legacy)
-                                .filter((key) => key.startsWith(`${day}@`) && !roster.beats[key])
-                                .sort()
-                                .map((key) => ({ slotKey: key, agents: legacy[key] })),
-                            ranBeats: countRanBeats(roster),
-                            plannedBeats: planned,
-                            recentDays: recentRosterDays(baseRoot(), world),
-                            // 死信是跨天的：这一拍补跑用尽还是没跑成的都在这儿
-                            deadLetters: loadDeadLetters(baseRoot(), world).filter((item) => item.day === day),
-                        };
-                    }
-                    sendJson(res, 200, { day, worlds: out });
+                    // 视图组装在 lib/roster.mjs 里（有单测）；这里只取参数、写响应
+                    sendJson(res, 200, buildRosterView({
+                        root: baseRoot(),
+                        day,
+                        worlds: wantWorld ? [wantWorld] : listWorlds(),
+                        legacy: loadLegacySlots(baseRoot()),
+                        plannedBeats: plannedBeats(loadSchedule().times),
+                    }));
                     return;
                 }
                 if (path === '/schedule' && method === 'GET') {

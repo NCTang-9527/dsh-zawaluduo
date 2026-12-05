@@ -13,7 +13,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import {
-    beatOf, beatClosed, closeBeat, countRanBeats, deadLetterFile, fileDeadLetter,
+    beatOf, beatClosed, buildRosterView, closeBeat, countRanBeats, deadLetterFile, fileDeadLetter,
     listBeats, loadDeadLetters, loadLegacySlots,
     loadRoster, openBeat, ranBeatKeys, recentRosterDays, recordEntry, rosterFile, saveRoster,
 } from '../plugin/lib/roster.mjs';
@@ -287,6 +287,83 @@ test('死信：坏行跳过，后面的好记录照读', () => {
         const rows = loadDeadLetters(w.root, 'default');
         assert.equal(rows.length, 1);
         assert.equal(rows[0].agent, 'ok');
+    }
+    finally { w.cleanup(); }
+});
+
+// ---------- /roster 视图（buildRosterView） ----------
+
+test('buildRosterView：没跑过的一天，beats 是 null 而不是空数组', () => {
+    const w = makeRoot();
+    try {
+        const view = buildRosterView({ root: w.root, day: DAY, worlds: ['default'], plannedBeats: 3 });
+        assert.equal(view.day, DAY);
+        assert.equal(view.worlds.default.beats, null, '「没跑过」要能和「跑了但没记」分开');
+        assert.equal(view.worlds.default.ranBeats, 0);
+        assert.equal(view.worlds.default.plannedBeats, 3);
+        assert.deepEqual(view.worlds.default.deadLetters, []);
+        assert.deepEqual(view.worlds.default.recentDays, []);
+    }
+    finally { w.cleanup(); }
+});
+
+test('buildRosterView：把当天的拍、跑过数、死信都装出来', () => {
+    const w = makeRoot();
+    try {
+        const key = `${DAY}@08:00`;
+        openBeat(w.root, 'default', { slotKey: key, slot: '08:00', kind: 'slot', order: ['a', 'b'] });
+        recordEntry(w.root, 'default', key, 'a', { status: 'ran', attempts: 1, ap: 8 });
+        recordEntry(w.root, 'default', key, 'b', { status: 'dead-letter', attempts: 2, error: 'wake-failed' });
+        closeBeat(w.root, 'default', key, { closeReason: 'done' });
+        fileDeadLetter(w.root, 'default', { day: DAY, slot: '08:00', agent: 'b', error: 'wake-failed' });
+        fileDeadLetter(w.root, 'default', { day: '2026-12-01', slot: '08:00', agent: 'old' });
+
+        const view = buildRosterView({ root: w.root, day: DAY, worlds: ['default'], plannedBeats: 3 });
+        const world = view.worlds.default;
+        assert.equal(world.beats.length, 1);
+        assert.equal(world.ranBeats, 1);
+        assert.equal(world.deadLetters.length, 1, '只装当天的死信');
+        assert.equal(world.deadLetters[0].agent, 'b');
+        assert.ok(world.recentDays.includes(DAY));
+    }
+    finally { w.cleanup(); }
+});
+
+test('buildRosterView：名册没有的旧拍进 legacyBeats，有过的不重复列', () => {
+    const w = makeRoot();
+    try {
+        const legacy = { [`${DAY}@08:00`]: ['old'], [`${DAY}@19:00`]: ['old2'] };
+        // 名册里已经记了 08:00 这一拍
+        openBeat(w.root, 'default', { slotKey: `${DAY}@08:00`, slot: '08:00', kind: 'slot', order: ['now'] });
+        recordEntry(w.root, 'default', `${DAY}@08:00`, 'now', { status: 'ran' });
+
+        const view = buildRosterView({ root: w.root, day: DAY, worlds: ['default'], legacy, plannedBeats: 3 });
+        assert.deepEqual(view.worlds.default.legacyBeats, [
+            { slotKey: `${DAY}@19:00`, agents: ['old2'] },
+        ], '只列名册没有的那一拍');
+    }
+    finally { w.cleanup(); }
+});
+
+test('buildRosterView：多世界各装各的', () => {
+    const w = makeRoot();
+    try {
+        openBeat(w.root, 'default', { slotKey: `${DAY}@08:00`, slot: '08:00', kind: 'slot', order: ['a'] });
+        recordEntry(w.root, 'default', `${DAY}@08:00`, 'a', { status: 'ran' });
+        const view = buildRosterView({ root: w.root, day: DAY, worlds: ['default', 'frozen'], plannedBeats: 3 });
+        assert.equal(view.worlds.default.ranBeats, 1);
+        assert.equal(view.worlds.frozen.ranBeats, 0);
+        assert.equal(view.worlds.frozen.beats, null);
+    }
+    finally { w.cleanup(); }
+});
+
+test('buildRosterView：空 worlds / 非法 plannedBeats 都安全', () => {
+    const w = makeRoot();
+    try {
+        assert.deepEqual(buildRosterView({ root: w.root, day: DAY, worlds: [] }).worlds, {});
+        const view = buildRosterView({ root: w.root, day: DAY, worlds: ['default'], plannedBeats: undefined });
+        assert.equal(view.worlds.default.plannedBeats, 0);
     }
     finally { w.cleanup(); }
 });
