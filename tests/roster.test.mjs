@@ -13,7 +13,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import {
-    beatOf, beatClosed, closeBeat, countRanBeats, listBeats, loadLegacySlots,
+    beatOf, beatClosed, closeBeat, countRanBeats, deadLetterFile, fileDeadLetter,
+    listBeats, loadDeadLetters, loadLegacySlots,
     loadRoster, openBeat, ranBeatKeys, recentRosterDays, recordEntry, rosterFile, saveRoster,
 } from '../plugin/lib/roster.mjs';
 
@@ -228,6 +229,64 @@ test('名册里的 day 与文件不符时当作没有（防止日期串档）', 
         mkdirSync(join(file, '..'), { recursive: true });
         writeFileSync(file, JSON.stringify({ schemaVersion: 1, day: '2026-01-01', beats: {} }), 'utf8');
         assert.equal(loadRoster(w.root, 'default', DAY).day, DAY, '按请求的日期返回');
+    }
+    finally { w.cleanup(); }
+});
+
+// ---------- 死信（T2.5） ----------
+
+test('死信：追加不覆盖，按世界分开存', () => {
+    const w = makeRoot();
+    try {
+        fileDeadLetter(w.root, 'default', { day: DAY, slot: '08:00', agent: 'a', error: 'wake-failed' });
+        fileDeadLetter(w.root, 'default', { day: DAY, slot: '12:30', agent: 'b', error: 'timeout' });
+        fileDeadLetter(w.root, 'frozen', { day: DAY, slot: '08:00', agent: 'z' });
+
+        const a = loadDeadLetters(w.root, 'default');
+        assert.equal(a.length, 2, '两条都在，没互相覆盖');
+        assert.equal(a[0].slot, '08:00');
+        assert.equal(a[1].slot, '12:30');
+        assert.ok(a[0].at, '自动补时间戳');
+
+        assert.equal(loadDeadLetters(w.root, 'frozen').length, 1, '别的世界不串');
+    }
+    finally { w.cleanup(); }
+});
+
+test('死信：末行没有换行时先补一个，不吃掉新记录', () => {
+    const w = makeRoot();
+    try {
+        const file = deadLetterFile(w.root, 'default');
+        mkdirSync(join(file, '..'), { recursive: true });
+        writeFileSync(file, '{"at":"2026-12-05T00:00:00Z","agent":"broken"}', 'utf8'); // 故意不换行
+        fileDeadLetter(w.root, 'default', { agent: 'after' });
+
+        const raw = readFileSync(file, 'utf8');
+        assert.ok(raw.endsWith('\n'), '结尾有换行');
+        const rows = raw.split('\n').filter(Boolean);
+        assert.equal(rows.length, 2, '坏行 + 新记录都在');
+        assert.equal(JSON.parse(rows[1]).agent, 'after');
+    }
+    finally { w.cleanup(); }
+});
+
+test('死信：没有文件时读到空数组，不崩', () => {
+    const w = makeRoot();
+    try {
+        assert.deepEqual(loadDeadLetters(w.root, 'nope'), []);
+    }
+    finally { w.cleanup(); }
+});
+
+test('死信：坏行跳过，后面的好记录照读', () => {
+    const w = makeRoot();
+    try {
+        const file = deadLetterFile(w.root, 'default');
+        mkdirSync(join(file, '..'), { recursive: true });
+        writeFileSync(file, '{"broken":\n{"agent":"ok"}\n', 'utf8');
+        const rows = loadDeadLetters(w.root, 'default');
+        assert.equal(rows.length, 1);
+        assert.equal(rows[0].agent, 'ok');
     }
     finally { w.cleanup(); }
 });

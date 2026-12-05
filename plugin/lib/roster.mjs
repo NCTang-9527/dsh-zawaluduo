@@ -29,7 +29,7 @@
  * 旧数据兼容：读的时候先看名册，没有就回退到 `data/slots.json` 的扁平数组，
  * 只当作「跑过了」——不迁移、不改写，老世界的账继续能对上。
  */
-import { mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 
 /** 去掉 UTF-8 BOM：PowerShell 5.1 的 Set-Content -Encoding UTF8 会写。 */
@@ -211,6 +211,57 @@ export function recentRosterDays(root, world, limit = 14) {
             .sort()
             .reverse()
             .slice(0, limit);
+    }
+    catch {
+        return [];
+    }
+}
+
+// ---------- 死信 ----------
+
+/**
+ * 死信：补跑用尽还是没跑成的，单独记一份。
+ *
+ * 为什么不能只留在名册里：名册是**按天**的，删旧日子、或者每天收一次，
+ * 死信就跟着没了；而「这个人这一拍到底为什么没跑成」往往要隔几天才查。
+ * 死信按世界一份 JSONL 追加，不轮转、不压缩——量很小（一天最多几次），
+ * 但每一条都值得留着。
+ */
+export function deadLetterFile(root, world) {
+    return join(root, 'data', 'deadletter', world, 'dead.jsonl');
+}
+
+export function fileDeadLetter(root, world, record) {
+    const file = deadLetterFile(root, world);
+    mkdirSync(dirname(file), { recursive: true });
+    const line = `${JSON.stringify({ at: new Date().toISOString(), ...record })}\n`;
+    // 追加是原子的（单次 write 小于 4KB 不会撕裂），但末行可能没换行——先补
+    let prefix = '';
+    try {
+        const existing = readFileSync(file, 'utf8');
+        if (existing && !existing.endsWith('\n'))
+            prefix = '\n';
+    }
+    catch { /* 文件还不存在 */ }
+    appendFileSync(file, prefix + line, 'utf8');
+    return record;
+}
+
+export function loadDeadLetters(root, world) {
+    const file = deadLetterFile(root, world);
+    try {
+        const text = stripBom(readFileSync(file, 'utf8'));
+        const out = [];
+        for (const line of text.split('\n')) {
+            const raw = line.trim();
+            if (!raw)
+                continue;
+            try {
+                out.push(JSON.parse(raw));
+            }
+            catch { /* 坏行忽略 */ }
+        }
+        return out;
     }
     catch {
         return [];

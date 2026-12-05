@@ -128,11 +128,17 @@ export function hasBeatBudget(startedAt, now = Date.now(), capMs = BEAT_CAP_MS) 
  * @param {number} [maxAttempts] 总次数上限（默认 2 = 原来那次 + 补一次）
  */
 export function nextAction({ attempts, turnOpen, maxAttempts = 2 }) {
+    // 回合已关优先判定：关了就根本没法补跑（T1.3 不许重开同一个 slotKey），
+    // 这时候不该报「死信」——死信的含义是「补过还是没成」。
     if (!turnOpen)
         return { action: 'stop', reason: 'turn-closed' };
-    if (attempts >= maxAttempts)
-        return { action: 'dead-letter', attempts };
-    return { action: 'retry', attempts: attempts + 1 };
+    // attempts 缺省按 0 算。不这么写的话 undefined + 1 = NaN，
+    // 名册里就会记下 attempts: NaN，之后补跑判断整个失效。
+    const tried = Number.isFinite(attempts) ? attempts : 0;
+    const cap = Number.isFinite(maxAttempts) ? maxAttempts : 2;
+    if (tried >= cap)
+        return { action: 'dead-letter', attempts: tried };
+    return { action: 'retry', attempts: tried + 1 };
 }
 
 /**

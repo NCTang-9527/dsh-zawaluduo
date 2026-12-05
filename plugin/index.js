@@ -36,7 +36,7 @@ import {
     hasBeatBudget, isActivated, isOverBudget, nextAction, planBeat, plannedBeats,
 } from './lib/timetable.mjs';
 import {
-    beatOf, closeBeat, countRanBeats, listBeats,
+    beatOf, closeBeat, countRanBeats, fileDeadLetter, listBeats, loadDeadLetters,
     loadLegacySlots, loadRoster, openBeat, recentRosterDays, recordEntry,
 } from './lib/roster.mjs';
 
@@ -1621,7 +1621,7 @@ function markSlot(day, time, agent) {
     list.add(agent);
     all[key] = [...list];
     mkdirSync(join(baseRoot(), 'data'), { recursive: true });
-    writeFileSync(slotsFile(), JSON.stringify(all, null, 2) + '\n', 'utf8');
+    writeFileAtomic(slotsFile(), JSON.stringify(all, null, 2) + '\n');
 }
 function worldPath(world, rel) {
     return join(worldDir(world), rel);
@@ -1815,14 +1815,29 @@ async function runSlotLocked(ctx, slot, options = {}) {
             let attempts = 0;
             let closed = false;
             let lastError;
-            // 失败就补跑一次：只要回合**还开着**就复用同一个回合（T1.3 不许重开）。
-            // 补跑用尽或回合已关 → 死信，这一拍不再碰他。
+            let opened = false;
+            // 失败链（T2.5）：同一拍跳过 → 补跑一次 → 死信。
+            //
+            // 两条硬约束：
+            //   1. **补跑复用同一个回合**：T1.3 规定关掉的 slotKey 不许重开，所以补跑只能发生在
+            //      回合还没关的时候；回合一旦关上（超时 / 模型 end），这一拍就结束了。
+            //   2. **没开起来的回合不要去等**：wake 就失败了（agent 不可用），那儿根本没有回合在跑，
+            //      以前照样调 waitTurnClosed 干等满 180 秒，一拍就这么被一个坏会话拖死。
             for (;;) {
                 attempts += 1;
                 try {
                     const wake = await wakeAgent(ctx, session.id, text, 0);
-                    lastError = wake && wake.ok ? undefined : ((wake && wake.error) ?? 'wake-failed');
-                    closed = await waitTurnClosed(world, agent.id, TURN_TIMEOUT_MS);
+                    const woke = Boolean(wake && wake.ok);
+                    lastError = woke ? undefined : ((wake && wake.error) ?? 'wake-failed');
+                    if (woke) {
+                        opened = true;
+                        closed = await waitTurnClosed(world, agent.id, TURN_TIMEOUT_MS);
+                    }
+                    else {
+                        // 没叫起来就没有回合在跑，等也没用；回合文件还在、没关，
+                        // 所以下一次重试仍然复用同一个回合。
+                        closed = false;
+                    }
                 }
                 catch (error) {
                     lastError = String(error.message || error);
@@ -1840,6 +1855,10 @@ async function runSlotLocked(ctx, slot, options = {}) {
                 if (next.action === 'dead-letter') {
                     recordEntry(baseRoot(), world, slotKey, agent.id, {
                         status: STATUS.DEAD_LETTER, name: item.name, attempts, error: lastError,
+                    });
+                    fileDeadLetter(baseRoot(), world, {
+                        day, slot, slotKey, agent: agent.id, name: item.name,
+                        attempts, error: lastError, opened,
                     });
                 }
                 break;
@@ -2588,6 +2607,44 @@ export function apply(ctx) {
                 if (path === '/clock/run' && method === 'POST') {
                     const result = await runClock(ctx, { force: true });
                     sendJson(res, result.ok === false ? 409 : 200, result);
+                    return;
+                }
+                // 名册：一天里每一拍谁上了、谁没上、为什么。控制台「运行」分区用。
+                if (path === '/roster' && method === 'GET') {
+                    if (!baseRoot()) {
+                        sendJson(res, 409, { error: 'CONFIG_REQUIRED' });
+                        return;
+                    }
+                    const day = url.searchParams.get('day') || localDay();
+                    if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) {
+                        sendJson(res, 400, { error: 'BAD_DAY', message: 'day 要写成 YYYY-MM-DD' });
+                        return;
+                    }
+                    const wantWorld = url.searchParams.get('world');
+                    const worlds = wantWorld ? [wantWorld] : listWorlds();
+                    const legacy = loadLegacySlots(baseRoot());
+                    const planned = plannedBeats(loadSchedule().times);
+                    const out = {};
+                    for (const world of worlds) {
+                        const roster = loadRoster(baseRoot(), world, day);
+                        const beats = listBeats(roster);
+                        out[world] = {
+                            day,
+                            // 当天有记录的拍；没有就是 null（不是空数组——「没跑过」和「跑了但没记」要分清）
+                            beats: beats.length ? beats : null,
+                            // 旧账里这一天的拍（名册没有的那部分），只作对照，不再写回
+                            legacyBeats: Object.keys(legacy)
+                                .filter((key) => key.startsWith(`${day}@`) && !roster.beats[key])
+                                .sort()
+                                .map((key) => ({ slotKey: key, agents: legacy[key] })),
+                            ranBeats: countRanBeats(roster),
+                            plannedBeats: planned,
+                            recentDays: recentRosterDays(baseRoot(), world),
+                            // 死信是跨天的：这一拍补跑用尽还是没跑成的都在这儿
+                            deadLetters: loadDeadLetters(baseRoot(), world).filter((item) => item.day === day),
+                        };
+                    }
+                    sendJson(res, 200, { day, worlds: out });
                     return;
                 }
                 if (path === '/schedule' && method === 'GET') {

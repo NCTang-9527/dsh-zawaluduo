@@ -110,6 +110,18 @@ test('nextAction：maxAttempts 可调，1 表示不补跑', () => {
     assert.deepEqual(nextAction({ attempts: 1, turnOpen: true, maxAttempts: 1 }), { action: 'dead-letter', attempts: 1 });
 });
 
+test('nextAction：attempts 缺省按 0 算，不会 NaN 进死信', () => {
+    const r = nextAction({ turnOpen: true });
+    assert.equal(r.action, 'retry');
+    assert.equal(r.attempts, 1);
+});
+
+test('nextAction：回合已关优先于次数用尽（先判关没关）', () => {
+    // 次数早用尽、回合也关了：应该 stop 而不是 dead-letter——
+    // 死信的意思是「补跑过还是没成」，而回合关了根本没机会补跑。
+    assert.deepEqual(nextAction({ attempts: 99, turnOpen: false }), { action: 'stop', reason: 'turn-closed' });
+});
+
 // ---------- 房租 ----------
 
 test('rentFor：按当日钟数 ÷ 计划钟数折算', () => {
