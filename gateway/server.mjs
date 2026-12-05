@@ -35,6 +35,7 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statS
 import { homedir } from 'node:os';
 import { extname, join, resolve } from 'node:path';
 import { createWorldEngine } from './world.mjs';
+import { stripBom } from './io.mjs';
 import { fail, safeResolve, resolveScope as resolveScopeIn, makePrincipal } from './paths.mjs';
 
 const IMAGE_EXT = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif']);
@@ -50,7 +51,10 @@ function arg(name, fallback) {
 
 function loadConfig() {
     const file = resolve(arg('config', join(process.cwd(), 'gateway', 'config.json')));
-    const raw = JSON.parse(readFileSync(file, 'utf8'));
+    // 先 stripBom 再 parse：Windows 的 PowerShell 5.1 用 `Set-Content -Encoding UTF8`
+    // 写出来的配置带 `EF BB BF`，Node 的 readFileSync 不会替你去掉，JSON.parse 直接抛
+    // `Unexpected token ''`——一份人眼正常的配置就能把网关拉不起来。
+    const raw = JSON.parse(stripBom(readFileSync(file, 'utf8')));
     const root = raw.root?.startsWith('~')
         ? join(homedir(), raw.root.slice(1))
         : resolve(raw.root);
@@ -269,6 +273,7 @@ function handle(principal, req, res, url) {
     if (path === '/v1/world' && method === 'GET') {
         if (principal.kind !== 'agent')
             throw fail(403, 'ONLY_AGENT', 'agents only');
+        // 纯读：不建回合、不结算、不落盘。控制台/冒烟反复刷新不会改世界。
         return { status: 200, body: worldEngine.state(principal.id) };
     }
 
@@ -277,8 +282,11 @@ function handle(principal, req, res, url) {
             throw fail(403, 'ONLY_AGENT', 'agents only');
         return readBody(req).then((body) => {
             const action = String(body.action ?? 'state');
-            const result = worldEngine.act(principal.id, action, body);
-            audit({ agent: principal.id, action: `world:${action}`, result: result.error ?? 'ok' });
+            // action_id 是幂等键：同 id 重放返回第一次的结果，不会改世界第二次。
+            // 也可以放请求头，方便客户端统一处理（下面 `X-Action-Id` 优先）。
+            const actionId = String(req.headers['x-action-id'] ?? body.action_id ?? body.actionId ?? '').trim() || undefined;
+            const result = worldEngine.act(principal.id, action, body, { actionId });
+            audit({ agent: principal.id, action: `world:${action}`, actionId, result: result.error ?? 'ok' });
             return { status: result.error ? 409 : 200, body: result };
         });
     }
@@ -428,4 +436,15 @@ server.listen(config.port, config.bind, () => {
     console.log(`gateway 已启动: http://${config.bind}:${config.port}`);
     console.log(`  数据根: ${config.root}  world: ${config.world}`);
     console.log(`  agents: ${Object.keys(config.agents).join(', ') || '(none)'}`);
+    // 崩溃恢复：上次进程退出时还挂着 started 的动作，现在标成 indeterminate。
+    // 只在启动时做——运行中有一条 started 是正常的（正有一个动作在跑）。
+    try {
+        const recovered = worldEngine.recover();
+        if (recovered.recovered)
+            console.log(`  崩溃恢复: ${recovered.recovered} 个未完成的动作标成 indeterminate`);
+        worldEngine.compactLogs({ force: true });
+    }
+    catch (error) {
+        console.log(`  启动自检失败（不影响服务）: ${String(error && error.message || error)}`);
+    }
 });

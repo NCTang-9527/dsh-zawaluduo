@@ -29,6 +29,16 @@ function makeWorld() {
     return { root, worldDir, homeOf, engine, cleanup: () => rmSync(root, { recursive: true, force: true }) };
 }
 
+/**
+ * 开一个世界回合。
+ *
+ * 引擎默认开的是 user 回合（AP 0、只读）——这是安全默认值，防止从聊天框说话白拿行动力。
+ * 想测「正常过日子」的动作，就得像调度器那样显式开 slot 回合。
+ */
+function openSlot(engine, id, ap = 10) {
+    return engine.openTurn(id, { kind: 'slot', ap });
+}
+
 test('ensure() 建出地图、粮店、位置和初始资源', () => {
     const w = makeWorld();
     try {
@@ -52,11 +62,13 @@ test('ensure() 建出地图、粮店、位置和初始资源', () => {
 test('state() 返回位置、AP、资源和同地点的人', () => {
     const w = makeWorld();
     try {
+        openSlot(w.engine, 'a');
         const s = w.engine.state('a');
         assert.equal(s.ok, true);
         assert.equal(s.agent, 'a');
         assert.equal(s.place.id, 'home-a');
         assert.equal(s.ap, 10);
+        assert.equal(s.turnKind, 'slot');
         assert.deepEqual(s.here, [], '一开始家里只有自己');
         assert.ok(Array.isArray(s.neighbors) && s.neighbors.length > 0, '有相邻地点');
     }
@@ -66,6 +78,7 @@ test('state() 返回位置、AP、资源和同地点的人', () => {
 test('go 走到相邻地点扣 AP；走到不相邻地点被拒', () => {
     const w = makeWorld();
     try {
+        openSlot(w.engine, 'a');
         const s0 = w.engine.state('a');
         const shop = s0.neighbors.find((n) => n.place === 'rice-shop');
         assert.ok(shop, '家连着粮店');
@@ -86,6 +99,7 @@ test('go 走到相邻地点扣 AP；走到不相邻地点被拒', () => {
 test('buy 在商店买米：扣钱、加米、扣库存、扣 1 AP', () => {
     const w = makeWorld();
     try {
+        openSlot(w.engine, 'a');
         w.engine.act('a', 'go', { place: 'rice-shop' });
         const before = w.engine.state('a');
         const r = w.engine.act('a', 'buy', { item: 'rice', qty: 2 });
@@ -105,6 +119,7 @@ test('buy 在商店买米：扣钱、加米、扣库存、扣 1 AP', () => {
 test('buy 在家被拒；钱不够被拒；库存不够被拒', () => {
     const w = makeWorld();
     try {
+        openSlot(w.engine, 'a');
         assert.equal(w.engine.act('a', 'buy', { item: 'rice' }).error, 'NOT_HERE', '家里不是商店');
 
         w.engine.act('a', 'go', { place: 'rice-shop' });
@@ -126,6 +141,7 @@ test('buy 在家被拒；钱不够被拒；库存不够被拒', () => {
 test('talk 要求同地点；投递进对方收件箱但不唤醒', () => {
     const w = makeWorld();
     try {
+        openSlot(w.engine, 'a');
         // 不在同一地点
         const far = w.engine.act('a', 'talk', { to: 'b', text: '喂' });
         assert.equal(far.error, 'NOT_HERE');
@@ -154,6 +170,7 @@ test('talk 要求同地点；投递进对方收件箱但不唤醒', () => {
 test('letter 要邮票；没有邮票被拒', () => {
     const w = makeWorld();
     try {
+        openSlot(w.engine, 'a');
         const r = w.engine.act('a', 'letter', { to: 'b', text: '见字如面' });
         assert.equal(r.ok, true);
         assert.equal(r.stamps, 0, '用掉唯一一张邮票');
@@ -167,7 +184,9 @@ test('letter 要邮票；没有邮票被拒', () => {
 test('mail 读完即标记已读，不会重复返回', () => {
     const w = makeWorld();
     try {
+        openSlot(w.engine, 'a');
         w.engine.act('a', 'letter', { to: 'b', text: '第一封' });
+        openSlot(w.engine, 'b');
         const first = w.engine.act('b', 'mail');
         assert.equal(first.ok, true);
         assert.equal(first.messages.length, 1);
@@ -199,7 +218,7 @@ test('AP 不够时动作被拒并带 need', () => {
     const w = makeWorld();
     try {
         const turnFile = join(w.worldDir, 'turns', 'a.json');
-        w.engine.state('a');
+        openSlot(w.engine, 'a');
         const turn = JSON.parse(readFileSync(turnFile, 'utf8'));
         turn.ap = 0;
         writeFileSync(turnFile, JSON.stringify(turn));
@@ -214,6 +233,7 @@ test('AP 不够时动作被拒并带 need', () => {
 test('未知动作返回 UNKNOWN_ACTION，不落盘', () => {
     const w = makeWorld();
     try {
+        openSlot(w.engine, 'a');
         const r = w.engine.act('a', 'fly', {});
         assert.equal(r.error, 'UNKNOWN_ACTION');
     }
@@ -223,14 +243,17 @@ test('未知动作返回 UNKNOWN_ACTION，不落盘', () => {
 test('每天结算发零花、吃米；饿的时候记事件', () => {
     const w = makeWorld();
     try {
-        w.engine.state('a');
+        openSlot(w.engine, 'a');
+        w.engine.act('a', 'end');
         const statusFile = join(w.homeOf('a'), 'status.json');
         const status = JSON.parse(readFileSync(statusFile, 'utf8'));
         status.rice = 0;
         status.lastSettle = '2026-01-01';
         writeFileSync(statusFile, JSON.stringify(status));
 
-        w.engine.state('a'); // 触发 settle
+        // 结算跟着「开一个世界回合」走，不再跟着 state() 走：
+        // 否则控制台刷新一下状态就把当天的零花发了，那不是读操作该干的事。
+        openSlot(w.engine, 'a');
         const after = JSON.parse(readFileSync(statusFile, 'utf8'));
         assert.notEqual(after.lastSettle, '2026-01-01', '结算日期已更新');
         assert.ok(after.money > status.money, '发了零花');
@@ -252,11 +275,111 @@ test('买和零花都记进账本', () => {
         status.lastSettle = '2026-01-01';
         writeFileSync(statusFile, JSON.stringify(status));
 
+        openSlot(w.engine, 'a');
         w.engine.act('a', 'go', { place: 'rice-shop' });
         w.engine.act('a', 'buy', { item: 'rice', qty: 1 });
         const ledger = readFileSync(join(w.worldDir, 'ledger.jsonl'), 'utf8');
         assert.match(ledger, /"kind":"allowance"/, '跨天结算要记零花');
         assert.match(ledger, /"kind":"buy"/, '买东西要记账');
+    }
+    finally { w.cleanup(); }
+});
+
+// ---------- 用户额外回合 ----------
+
+test('没开回合时默认是 user 回合：AP 0，改世界的动作全被拒', () => {
+    const w = makeWorld();
+    try {
+        const s = w.engine.state('a');
+        assert.equal(s.turnKind, 'user', '默认开的是对话回合');
+        assert.equal(s.ap, 0, '不给行动力');
+
+        for (const [action, args] of [
+            ['go', { place: 'rice-shop' }],
+            ['buy', { item: 'rice' }],
+            ['talk', { to: 'b', text: '喂' }],
+            ['letter', { to: 'b', text: '信' }],
+        ]) {
+            const r = w.engine.act('a', action, args);
+            assert.equal(r.error, 'USER_TURN', `${action} 在对话回合里应当被拒`);
+            assert.equal(r.ap, 0);
+            assert.ok(r.hint, '要告诉模型下一轮再动');
+        }
+
+        // 只读动作照常可用
+        assert.equal(w.engine.act('a', 'look').ok, true);
+        assert.equal(w.engine.act('a', 'state').ok, true);
+    }
+    finally { w.cleanup(); }
+});
+
+test('user 回合不触发每日结算（半夜聊天不会提前发零花）', () => {
+    const w = makeWorld();
+    try {
+        w.engine.ensure();
+        const statusFile = join(w.homeOf('a'), 'status.json');
+        const status = JSON.parse(readFileSync(statusFile, 'utf8'));
+        status.lastSettle = '2026-01-01';
+        const moneyBefore = status.money;
+        writeFileSync(statusFile, JSON.stringify(status));
+
+        w.engine.state('a'); // user 回合
+        const after = JSON.parse(readFileSync(statusFile, 'utf8'));
+        assert.equal(after.lastSettle, '2026-01-01', '对话回合不结算');
+        assert.equal(after.money, moneyBefore, '没发零花');
+
+        // 换成世界回合就该结算
+        openSlot(w.engine, 'a');
+        w.engine.state('a');
+        const settled = JSON.parse(readFileSync(statusFile, 'utf8'));
+        assert.notEqual(settled.lastSettle, '2026-01-01', '世界回合照常结算');
+    }
+    finally { w.cleanup(); }
+});
+
+test('slot 回合的 AP 由调度器给，引擎不擅自加满', () => {
+    const w = makeWorld();
+    try {
+        openSlot(w.engine, 'a', 3);
+        const s = w.engine.state('a');
+        assert.equal(s.ap, 3, '给多少就是多少');
+        assert.equal(s.turnKind, 'slot');
+    }
+    finally { w.cleanup(); }
+});
+
+test('开了没关的僵尸回合不再发行动力；收尾留到写路径做', () => {
+    const w = makeWorld();
+    try {
+        w.engine.ensure();
+        const turnFile = join(w.worldDir, 'turns', 'a.json');
+        mkdirSync(join(w.worldDir, 'turns'), { recursive: true });
+        // 造一个「今天开的、但没有 closedAt、已经放了很久」的回合。
+        // 日期必须用引擎那套本地日历日，不能 toISOString()——那是 UTC 日，
+        // 在东八区凌晨会和引擎的 today() 差一天，测试会假红。
+        const localDay = new Intl.DateTimeFormat('sv-SE').format(new Date());
+        const stale = {
+            id: 'a',
+            day: localDay,
+            kind: 'slot',
+            ap: 10,
+            place: 'home-a',
+            openedAt: new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString(),
+        };
+        writeFileSync(turnFile, JSON.stringify(stale));
+
+        // 读路径（state）只判不写：僵尸回合不给行动力，也不碰盘
+        const s = w.engine.state('a');
+        assert.equal(s.turnKind, 'user', '僵尸回合被丢掉，退回只读回合');
+        assert.equal(s.ap, 0, '不给行动力');
+        assert.equal(readFileSync(turnFile, 'utf8'), JSON.stringify(stale), 'state() 不改回合文件');
+        assert.equal(existsSync(join(w.worldDir, 'events.jsonl')), false, 'state() 不写事件');
+
+        // 写路径（act）才收尾：留下 stale 记录，然后按 user 回合拒绝
+        const r = w.engine.act('a', 'go', { place: 'rice-shop' });
+        assert.equal(r.error, 'USER_TURN');
+        const events = readFileSync(join(w.worldDir, 'events.jsonl'), 'utf8');
+        assert.match(events, /"reason":"stale"/, '僵尸回合要在事件里留下收尾记录');
     }
     finally { w.cleanup(); }
 });

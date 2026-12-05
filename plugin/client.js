@@ -12,96 +12,503 @@ window.__ModuleLoader__.load({
         const h = React.createElement;
 
         const CSS = `
-.zw{--ink:var(--dsw-alias-label-primary,#2a2620);--soft:var(--dsw-alias-label-tertiary,#8b8475);
---accent:#c49a52;--accent-soft:color-mix(in srgb,var(--accent) 14%,transparent);
---line:color-mix(in srgb,currentColor 13%,transparent);
---paper:color-mix(in srgb,currentColor 3.5%,transparent);
---glow:color-mix(in srgb,var(--accent) 22%,transparent);
---warn:var(--dsw-alias-state-error-primary,#c4553a);
---serif:"Noto Serif SC","Source Han Serif SC","Songti SC",STSong,SimSun,serif;
---ui:system-ui,-apple-system,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
-max-width:820px;margin:0 auto;display:flex;flex-direction:column;gap:18px;font:13px/1.65 var(--ui);color:var(--ink)}
-.zw.zw-wide{max-width:1180px;padding:20px 22px 28px}
-/* 主列页自己滚动：AppFrame 的 mainPanel 只给 flex:1，不滚也不给内边距；
-   顶部留出 macOS/Windows 窗口 chrome 的净空。 */
-.zw-studio-scroll{height:100%;overflow:auto;padding-top:var(--dsh-frame-top-clearance,0px);padding-bottom:24px}
-.zw-wide .zw-text{min-height:420px}
-.zw-studio-head{display:flex;flex-wrap:wrap;gap:10px;align-items:center;padding:14px 16px;border:1px solid var(--line);border-radius:14px;background:var(--paper)}
-.zw-chip{display:inline-flex;align-items:center;gap:6px;font:500 12.5px var(--ui);padding:5px 11px;border-radius:999px;border:1px solid var(--line);background:transparent;color:var(--soft);cursor:pointer}
-.zw-chip[aria-pressed="true"]{border-color:var(--accent);background:var(--accent-soft);color:var(--ink)}
-.zw-split{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:14px;align-items:start}
-@media (max-width:900px){.zw-split{grid-template-columns:minmax(0,1fr)}}
+/* ============================================================
+   THE WORLD · 暖金纸
+
+   颜色只从 --zw-* 令牌出。--accent 是当前角色的颜色（宿主按角色注入到
+   .zw-studio-scroll 的行内 style），只用于装饰：圆点、头像、色条、选中边框。
+   文字和按钮底色一律走固定金色——角色色是任意的，压不住对比度。
+
+   纸面四层，全部落在 background-image 上（不用伪元素）：
+     ① 纤维  —— 硬颗粒单倍频，近看是纸，远看是哑光
+     ② 云斑  —— 低频大斑，让纸面不是一块死平色
+     ③ 受光  —— 左上极淡高光
+     ④ 边缘  —— 四角略深，像纸边
+   纤维必须是硬颗粒：多倍频软噪点在 100% 缩放下会糊成均匀灰，
+   实测高频能量只有 0.39，等于没画。
+   用背景层而不是伪元素，是因为伪元素在 overflow:auto 里只能 absolute
+   （跟着滚）或 fixed（糊到侧栏上）；背景层 background-attachment 默认
+   scroll，在滚动容器里天然「纸不动、字在滚」。
+   18% 的强度已经烘进 SVG 的 alpha 通道（1.7×0.18、−0.80×0.18），
+   所以这里不再叠 opacity。
+   ============================================================ */
+/* 令牌声明在 .zw 和 .zw-studio-scroll 两处：整页控制台的外层是
+   .zw-studio-scroll（不是 .zw），只写在 .zw 上它取不到 var()，背景会整块失效。 */
+.zw,.zw-studio-scroll{
+--zw-paper:#f4eee2;--zw-card:#faf6ec;--zw-deep:#ebe3d3;
+--zw-ink:#2a2620;--zw-soft:#635d4d;--zw-faint:#6f6857;
+--zw-gold:#8a6229;--zw-gold-deep:#7a5327;--zw-cream:#fff8e8;
+/* 纸上的金色文字比按钮底色要深一档：眉标 10.5px 也要过 4.5:1，
+   而英雄卡底部渐变最暗处（--zw-deep）会把 #8a6229 压到 4.26。 */
+--zw-gold-text:#7a5327;
+--zw-line:rgba(42,38,32,.14);--zw-line-soft:rgba(42,38,32,.075);
+--zw-danger:#a8442e;
+--zw-serif:"Noto Serif SC","Source Han Serif SC","Songti SC",STSong,SimSun,serif;
+--zw-ui:system-ui,-apple-system,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
+--zw-mono:"Cascadia Mono",Consolas,"SF Mono",ui-monospace,monospace;
+/* 组件里用行内 style 引用了这几个变量（边框、选中底色），必须留着；
+   缺省值给纸色，别让 var() 断链把边框变成透明。 */
+--line:rgba(42,38,32,.14);
+--accent-soft:rgba(138,98,41,.10);
+--glow:rgba(201,168,106,.20);
+/* ① 纤维：baseFrequency 1.6、单倍频、提对比；alpha 已含 24%（实测对齐原型） */
+--zw-fibre:url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='180' height='180'><filter id='f'><feTurbulence type='fractalNoise' baseFrequency='1.6' numOctaves='1' seed='11' stitchTiles='stitch'/><feColorMatrix type='matrix' values='0 0 0 0 .34  0 0 0 0 .29  0 0 0 0 .23  0 0 0 .408 -.192'/></filter><rect width='180' height='180' filter='url(%23f)'/></svg>");
+/* ② 云斑：低频、去饱和，alpha 已含 24%×0.55 */
+--zw-cloud:url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='520' height='520'><filter id='c'><feTurbulence type='fractalNoise' baseFrequency='.012 .016' numOctaves='4' seed='3'/><feColorMatrix type='saturate' values='0'/></filter><rect width='520' height='520' filter='url(%23c)' opacity='.132'/></svg>");
+}
+/* 深色：同一套纸，换成暖炭。纤维改成浅色，用 screen 提亮而不是压暗。 */
+body[data-ds-dark-theme] .zw,body[data-ds-dark-theme] .zw-studio-scroll{
+--zw-paper:#1c1a17;--zw-card:#232019;--zw-deep:#15130f;
+--zw-ink:#ece5d6;--zw-soft:#a89e8b;--zw-faint:#8a8172;
+--zw-gold:#d0a869;--zw-gold-deep:#c49a52;--zw-cream:#231d13;
+--zw-gold-text:#d0a869;
+--zw-line:rgba(236,229,214,.16);--zw-line-soft:rgba(236,229,214,.085);
+--zw-danger:#e08a70;
+--line:rgba(236,229,214,.16);
+--accent-soft:rgba(208,168,105,.12);
+--glow:rgba(208,168,105,.16);
+--zw-fibre:url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='180' height='180'><filter id='f'><feTurbulence type='fractalNoise' baseFrequency='1.6' numOctaves='1' seed='11' stitchTiles='stitch'/><feColorMatrix type='matrix' values='0 0 0 0 .95  0 0 0 0 .88  0 0 0 0 .72  0 0 0 .20 -.09'/></filter><rect width='180' height='180' filter='url(%23f)'/></svg>");
+--zw-cloud:url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='520' height='520'><filter id='c'><feTurbulence type='fractalNoise' baseFrequency='.012 .016' numOctaves='4' seed='3'/><feColorMatrix type='saturate' values='0'/></filter><rect width='520' height='520' filter='url(%23c)' opacity='.07'/></svg>");
+}
+
+/* ---------- 0. 底座 ---------- */
+.zw{position:relative;width:100%;max-width:820px;margin:0 auto;
+display:flex;flex-direction:column;gap:16px;font:13px/1.68 var(--zw-ui);color:var(--zw-ink)}
 .zw *{box-sizing:border-box}
-.zw button{font:inherit;color:inherit}
-.zw :focus-visible{outline:2px solid var(--accent);outline-offset:2px;border-radius:6px}
-.zw-hero{position:relative;display:flex;flex-wrap:wrap;align-items:flex-end;gap:16px;padding:18px 20px 16px;border:1px solid var(--line);border-radius:14px;
-background:radial-gradient(120% 140% at 100% 0%,var(--glow),transparent 55%),var(--paper)}
+.zw button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
+.zw input,.zw select,.zw textarea{font:inherit;color:inherit}
+.zw :focus-visible{outline:2px solid var(--zw-gold);outline-offset:2px;border-radius:6px}
+
+/* 纸：四层背景，受光/边缘用 multiply 叠在纤维之上。
+   只铺在整页控制台的滚动容器上。设置页里的 .zw 只有一张卡，
+   卡自己带纸面（.zw-card 有渐变 + 纤维），外面再铺一层会在宿主面板上
+   留一块突兀的米色方块。 */
+.zw-studio-scroll{
+background-color:var(--zw-paper);
+background-image:
+radial-gradient(58% 42% at 14% 2%,rgba(255,252,244,.72),transparent 64%),
+radial-gradient(74% 62% at 94% 98%,rgba(150,128,92,.10),transparent 70%),
+radial-gradient(126% 108% at 50% 46%,transparent 58%,rgba(120,100,66,.075) 100%),
+var(--zw-fibre),var(--zw-cloud);
+background-size:auto,auto,auto,180px 180px,520px 520px;
+background-repeat:no-repeat,no-repeat,no-repeat,repeat,repeat;
+background-blend-mode:screen,multiply,multiply,normal,normal}
+body[data-ds-dark-theme] .zw-studio-scroll{
+background-image:
+radial-gradient(58% 42% at 14% 2%,rgba(255,238,206,.055),transparent 64%),
+radial-gradient(74% 62% at 94% 98%,rgba(0,0,0,.30),transparent 70%),
+radial-gradient(126% 108% at 50% 46%,transparent 58%,rgba(0,0,0,.34) 100%),
+var(--zw-fibre),var(--zw-cloud);
+background-blend-mode:screen,normal,normal,screen,screen}
+
+/* 整页控制台：纸铺在滚动容器上，这里只排内容。
+   mainPanel 只给 flex:1，不滚也不给内边距，所以滚动和窗口 chrome 净空都自己来。 */
+.zw.zw-wide{max-width:1160px;padding:22px 26px 40px}
+.zw-studio-scroll{position:relative;height:100%;overflow:auto;--accent:#8a6229;
+padding-top:var(--dsh-frame-top-clearance,0px);padding-bottom:0}
+.zw-wide .zw-text{min-height:420px}
+
+/* 卡面各带一层纤维：卡片和整页纸不同源，才像贴上去的纸 */
+.zw-hero::before,.zw-card::before,.zw-modal::before,.zw-console-nav::before,
+.zw-empty::before,.zw-tabs::before{content:"";position:absolute;inset:0;pointer-events:none;
+z-index:0;border-radius:inherit;background-image:var(--zw-fibre);
+background-size:190px 190px;mix-blend-mode:multiply;opacity:.5}
+body[data-ds-dark-theme] .zw-hero::before,body[data-ds-dark-theme] .zw-card::before,
+body[data-ds-dark-theme] .zw-modal::before,body[data-ds-dark-theme] .zw-console-nav::before,
+body[data-ds-dark-theme] .zw-empty::before,body[data-ds-dark-theme] .zw-tabs::before{
+mix-blend-mode:screen;opacity:.5}
+
+/* ---------- 1. 英雄卡 ---------- */
+.zw-hero{position:relative;display:flex;flex-wrap:wrap;align-items:flex-end;gap:16px;
+padding:24px 26px 20px;border:1px solid var(--zw-line);border-radius:16px;
+background:radial-gradient(120% 150% at 100% 0%,var(--glow),transparent 58%),
+linear-gradient(180deg,var(--zw-card),var(--zw-deep));
+box-shadow:0 1px 0 rgba(255,255,255,.85) inset,0 -1px 0 rgba(120,100,66,.10) inset,
+0 20px 42px -36px rgba(60,44,20,.95)}
+/* 内框线：一层极细的金，把标题框住，不抢戏 */
+.zw-hero::after{content:"";position:absolute;inset:9px;border:1px solid rgba(138,98,41,.20);
+border-radius:11px;pointer-events:none;z-index:0}
+body[data-ds-dark-theme] .zw-hero{box-shadow:0 1px 0 rgba(255,255,255,.05) inset,
+0 -1px 0 rgba(0,0,0,.5) inset,0 20px 42px -36px rgba(0,0,0,.9)}
+body[data-ds-dark-theme] .zw-hero::after{border-color:rgba(208,168,105,.18)}
 .zw-hero-main{min-width:0;flex:1 1 240px}
-.zw-eyebrow{font:500 11px/1 var(--serif);letter-spacing:.22em;color:var(--soft);text-transform:uppercase}
-.zw-title{font:600 22px/1.3 var(--serif);letter-spacing:.02em;margin:4px 0 0;overflow-wrap:anywhere}
-.zw-state{display:inline-flex;align-items:center;gap:7px;font-size:12px;color:var(--soft);margin-top:6px;flex-wrap:wrap}
-.zw-dot{width:8px;height:8px;border-radius:50%;background:var(--soft);opacity:.55;display:inline-block;flex:none}
-.zw-dot.on{background:var(--accent);opacity:1}
+.zw-hero>*{position:relative;z-index:1}
+.zw-eyebrow{font:500 10.5px/1 var(--zw-serif);letter-spacing:.30em;
+color:var(--zw-gold-text);text-transform:uppercase}
+.zw-title{font:600 27px/1.28 var(--zw-serif);letter-spacing:.03em;margin:9px 0 0;
+overflow-wrap:anywhere}
+.zw-state{display:inline-flex;align-items:center;gap:8px;font-size:12.5px;
+color:var(--zw-soft);margin-top:11px;flex-wrap:wrap}
+.zw-dot{width:7px;height:7px;border-radius:50%;background:var(--zw-faint);opacity:.7;
+display:inline-block;flex:none;vertical-align:middle}
+.zw-dot.on{background:var(--accent,#8a6229);opacity:1;
+box-shadow:0 0 0 3px color-mix(in srgb,var(--accent,#8a6229) 18%,transparent)}
 .zw-dot.busy{animation:zw-breathe 2.6s ease-in-out infinite}
 @keyframes zw-breathe{0%,100%{box-shadow:0 0 0 0 var(--glow)}50%{box-shadow:0 0 0 7px transparent}}
 @media (prefers-reduced-motion:reduce){.zw *{animation:none!important;transition:none!important}}
-.zw-power{flex:none;font:600 13px var(--ui);letter-spacing:.06em;padding:9px 20px;border-radius:999px;border:1px solid var(--accent);
-background:var(--accent);color:var(--on-accent,#fffaf0);cursor:pointer;box-shadow:0 6px 18px -8px var(--accent);transition:transform .15s,box-shadow .2s}
+
+/* ---------- 2. 按钮 ---------- */
+.zw-btn{display:inline-flex;align-items:center;gap:6px;font:500 12.5px/1 var(--zw-ui);
+padding:7px 13px;border-radius:9px;border:1px solid var(--zw-line);
+background:var(--zw-card);color:var(--zw-ink);cursor:pointer;white-space:nowrap;
+transition:border-color .16s,background .16s,transform .16s;
+box-shadow:0 1px 0 rgba(255,255,255,.7) inset}
+.zw-btn:hover{border-color:color-mix(in srgb,var(--zw-gold) 55%,var(--zw-line));
+background:#fdfaf3;transform:translateY(-1px)}
+.zw-btn:disabled{opacity:.45;cursor:default;transform:none;background:var(--zw-card)}
+.zw-btn.primary{background:linear-gradient(180deg,var(--zw-gold),var(--zw-gold-deep));
+border-color:var(--zw-gold-deep);color:var(--zw-cream);
+box-shadow:0 8px 18px -12px rgba(90,58,14,.9)}
+.zw-btn.primary:hover{filter:brightness(1.06);border-color:var(--zw-gold-deep);
+background:linear-gradient(180deg,var(--zw-gold),var(--zw-gold-deep))}
+.zw-btn.primary:disabled{background:var(--zw-gold-deep);color:var(--zw-cream);filter:none}
+.zw-btn.danger{color:var(--zw-danger);
+border-color:color-mix(in srgb,var(--zw-danger) 38%,transparent);
+background:color-mix(in srgb,var(--zw-danger) 6%,var(--zw-card))}
+.zw-btn.danger:hover{background:color-mix(in srgb,var(--zw-danger) 12%,var(--zw-card));
+border-color:color-mix(in srgb,var(--zw-danger) 55%,transparent)}
+body[data-ds-dark-theme] .zw-btn{box-shadow:0 1px 0 rgba(255,255,255,.04) inset}
+body[data-ds-dark-theme] .zw-btn:hover{background:#2a2620}
+.zw-power{flex:none;font:600 13px var(--zw-ui);letter-spacing:.06em;padding:9px 20px;
+border-radius:999px;border:1px solid var(--zw-gold-deep);
+background:linear-gradient(180deg,var(--zw-gold),var(--zw-gold-deep));color:var(--zw-cream);
+cursor:pointer;box-shadow:0 8px 20px -12px rgba(90,58,14,.95);
+transition:transform .15s,box-shadow .2s}
 .zw-power:hover{transform:translateY(-1px)}
-.zw-power.ghost{background:transparent;color:var(--ink);border-color:var(--line);box-shadow:none}
+.zw-power.ghost{background:transparent;color:var(--zw-ink);border-color:var(--zw-line);
+box-shadow:none}
 .zw-power:disabled{opacity:.5;cursor:default;transform:none}
-.zw-tabs{display:flex;flex-wrap:wrap;gap:2px;border-bottom:1px solid var(--line);padding:0 4px}
-.zw-tab{position:relative;font:500 13px var(--ui);padding:8px 14px 10px;background:none;border:0;color:var(--soft);cursor:pointer}
-.zw-tab:after{content:"";position:absolute;left:50%;right:50%;bottom:-1px;height:2px;background:var(--accent);transition:left .25s,right .25s}
-.zw-tab[aria-selected="true"]{color:var(--ink)}
-.zw-tab[aria-selected="true"]:after{left:12px;right:12px}
+
+/* ---------- 3. 分区导航（整页控制台的四个区） ---------- */
+.zw-console-nav{position:relative;display:flex;align-items:center;gap:4px;padding:6px;
+border:1px solid var(--zw-line);border-radius:13px;
+background:linear-gradient(180deg,color-mix(in srgb,var(--zw-card) 92%,#fff),
+color-mix(in srgb,var(--zw-card) 70%,var(--zw-deep)));
+box-shadow:0 1px 0 rgba(255,255,255,.75) inset,0 8px 16px -16px rgba(60,44,20,.9)}
+body[data-ds-dark-theme] .zw-console-nav{
+background:linear-gradient(180deg,var(--zw-card),var(--zw-deep));
+box-shadow:0 1px 0 rgba(255,255,255,.05) inset}
+.zw-console-nav>.zw-btn{position:relative;z-index:1;padding:8px 18px;border-radius:9px;
+border:0;background:transparent;box-shadow:none;font:500 13px/1 var(--zw-serif);
+letter-spacing:.12em;color:var(--zw-soft)}
+.zw-console-nav>.zw-btn:hover{background:color-mix(in srgb,var(--zw-gold) 9%,transparent);
+color:var(--zw-ink);transform:none;border:0}
+.zw-console-nav>.zw-btn[aria-current="true"]{color:var(--zw-cream);
+background:linear-gradient(180deg,var(--zw-gold),var(--zw-gold-deep));
+box-shadow:0 8px 18px -14px rgba(80,50,10,.9)}
+.zw-console-nav>.zw-input{position:relative;z-index:1;width:auto;flex:0 0 auto;
+padding:6px 10px;border-radius:9px;font-size:12.3px;background:var(--zw-card)}
+/* 最后一个按钮是「刷新」，不是分区——退回小幽灵按钮 */
+.zw-console-nav>.zw-btn:last-child{font:500 12.3px/1 var(--zw-ui);letter-spacing:.04em;
+padding:7px 12px;border:1px solid var(--zw-line);background:var(--zw-card);
+color:var(--zw-soft);border-radius:9px}
+.zw-console-nav>.zw-btn:last-child:hover{
+border-color:color-mix(in srgb,var(--zw-gold) 55%,var(--zw-line));
+background:#fdfaf3;color:var(--zw-ink)}
+.zw-spacer{margin-left:auto}
+
+/* ---------- 4. 角色内容标签 ---------- */
+.zw-tabs{position:relative;display:flex;flex-wrap:wrap;gap:3px;padding:5px;
+border-radius:12px;border:1px solid var(--zw-line);background:var(--zw-card)}
+.zw-tab{position:relative;z-index:1;padding:7px 15px;border-radius:8px;border:0;
+background:none;font:500 12.6px/1 var(--zw-serif);letter-spacing:.10em;
+color:var(--zw-soft);cursor:pointer;transition:background .15s,color .15s}
+.zw-tab:hover{color:var(--zw-ink);
+background:color-mix(in srgb,var(--zw-gold) 8%,transparent)}
+.zw-tab[aria-selected="true"]{color:var(--zw-cream);
+background:linear-gradient(180deg,var(--zw-gold),var(--zw-gold-deep))}
+
+/* ---------- 5. 布局 ---------- */
 .zw-pane{display:flex;flex-direction:column;gap:14px}
 .zw-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:14px}
-.zw-card{border:1px solid var(--line);border-radius:12px;padding:14px 16px;background:var(--paper);display:flex;flex-direction:column;gap:8px;min-width:0}
-.zw-label{font:500 12px var(--ui);letter-spacing:.08em;color:var(--soft);display:flex;align-items:center;gap:8px}
-.zw-label:before{content:"";width:14px;height:1px;background:var(--accent);flex:none}
-.zw-kv{display:flex;justify-content:space-between;gap:10px;font-size:12.5px}
-.zw-kv span:first-child{color:var(--soft)}
-.zw-empty{border:1px dashed var(--line);border-radius:12px;padding:26px 20px;text-align:center;color:var(--soft)}
-.zw-empty h3{font:600 18px var(--serif);color:var(--ink);margin:0 0 6px}
-.zw-steps{list-style:none;padding:0;margin:16px auto 0;display:flex;flex-direction:column;gap:9px;text-align:left;max-width:430px}
-.zw-steps li{display:flex;gap:10px;align-items:flex-start;font-size:12.5px}
-.zw-step-no{flex:none;width:20px;height:20px;border-radius:50%;border:1px solid var(--accent);color:var(--ink);font:600 11px/18px var(--ui);text-align:center}
-.zw-btn{font:500 12.5px var(--ui);padding:6px 12px;border-radius:8px;border:1px solid var(--line);background:transparent;color:var(--ink);cursor:pointer}
-.zw-btn:hover{border-color:var(--accent);background:var(--accent-soft)}
-.zw-btn.primary{background:var(--accent);border-color:var(--accent);color:var(--on-accent,#fffaf0)}
-.zw-btn.primary:hover{background:color-mix(in srgb,var(--accent) 88%,#000)}
-.zw-btn.danger{color:var(--warn);border-color:color-mix(in srgb,var(--warn) 50%,transparent)}
-.zw-btn.danger:hover{background:color-mix(in srgb,var(--warn) 12%,transparent)}
-.zw-btn:disabled{opacity:.45;cursor:default;transform:none;background:transparent}
-.zw-btn.primary:disabled{background:var(--accent)}
-.zw-input{width:100%;font:inherit;font-size:13px;padding:8px 10px;border:1px solid var(--line);border-radius:8px;background:transparent;color:var(--ink)}
-.zw-text{width:100%;min-height:240px;resize:vertical;font:inherit;font-size:13px;line-height:1.75;padding:10px 12px;border:1px solid var(--line);border-radius:10px;background:transparent;color:var(--ink)}
-.zw-meta{color:var(--soft);font-size:12px}
-.zw-error{color:var(--warn);font-size:12.5px}
-.zw-pre{white-space:pre-wrap;word-break:break-word;font:inherit;margin:0}
-.zw-photos{display:grid;grid-template-columns:repeat(auto-fill,minmax(96px,1fr));gap:8px}
-.zw-photos img{width:100%;aspect-ratio:1/1;object-fit:cover;border-radius:10px;border:1px solid var(--line);display:block}
-.zw-thumb{border:0;padding:0;background:none;cursor:zoom-in;border-radius:10px}
-.zw-post{border:1px solid var(--line);border-radius:12px;padding:12px 14px;display:flex;flex-direction:column;gap:6px}
+.zw-bar{display:flex;gap:8px;align-items:center;flex-wrap:wrap;min-width:0}
 .zw-row{display:flex;justify-content:space-between;gap:12px;align-items:baseline;min-width:0}
 .zw-actions{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
 .zw-list{display:flex;flex-direction:column;gap:8px}
-.zw-item{display:block;width:100%;text-align:left;border:1px solid var(--line);border-radius:10px;padding:10px 12px;cursor:pointer;background:transparent}
-.zw-item:hover{border-color:var(--accent);background:var(--accent-soft)}
-.zw-item.plain{cursor:default}
-.zw-item.plain:hover{border-color:var(--line);background:transparent}
-.zw-overlay{position:fixed;inset:0;z-index:1000;background:rgba(15,18,24,.42);display:flex;align-items:center;justify-content:center;padding:24px}
-.zw-modal{background:var(--dsw-alias-bg-base,#fff);color:var(--ink);border:1px solid var(--line);border-radius:14px;width:640px;max-width:100%;max-height:82vh;
-display:flex;flex-direction:column;overflow:hidden;box-shadow:0 24px 64px rgba(0,0,0,.28)}
-.zw-modal-head{display:flex;align-items:center;gap:10px;padding:14px 16px;border-bottom:1px solid var(--line);font:600 14px var(--ui);min-width:0}
-.zw-modal-head .zw-title-text{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+
+/* ---------- 6. 卡片 ---------- */
+.zw-card{position:relative;border:1px solid var(--zw-line);border-radius:14px;
+padding:15px 17px;
+background:linear-gradient(180deg,var(--zw-card),
+color-mix(in srgb,var(--zw-card) 84%,var(--zw-deep)));
+display:flex;flex-direction:column;gap:9px;min-width:0;
+box-shadow:0 1px 0 rgba(255,255,255,.8) inset,0 -1px 0 rgba(120,100,66,.08) inset,
+0 14px 30px -26px rgba(60,44,20,.85)}
+body[data-ds-dark-theme] .zw-card{box-shadow:0 1px 0 rgba(255,255,255,.045) inset,
+0 14px 30px -26px rgba(0,0,0,.9)}
+.zw-card>*{position:relative;z-index:1}
+.zw-label{font:500 11.5px/1 var(--zw-ui);letter-spacing:.14em;color:var(--zw-soft);
+display:flex;align-items:center;gap:9px;text-transform:uppercase}
+.zw-label:before{content:"";width:15px;height:1px;background:var(--zw-gold);flex:none}
+.zw-kv{display:flex;justify-content:space-between;gap:10px;font-size:12.5px;
+padding:5px 0;border-bottom:1px solid var(--zw-line-soft)}
+.zw-kv:last-of-type{border-bottom:0}
+.zw-kv span:first-child{color:var(--zw-soft);flex:none}
+.zw-kv span:last-child{text-align:right;overflow-wrap:anywhere;min-width:0}
+.zw-meta{color:var(--zw-soft);font-size:12px}
+.zw-error{color:var(--zw-danger);font-size:12.5px}
+.zw-pre{white-space:pre-wrap;word-break:break-word;margin:0;
+font:13px/1.92 var(--zw-serif);color:var(--zw-ink)}
+
+/* ---------- 7. 空态与步骤 ---------- */
+.zw-empty{position:relative;border:1px dashed color-mix(in srgb,var(--zw-gold) 42%,var(--zw-line));
+border-radius:14px;padding:26px 22px;text-align:center;color:var(--zw-soft);
+background:color-mix(in srgb,var(--zw-card) 60%,transparent)}
+.zw-empty>*{position:relative;z-index:1}
+.zw-empty h3{font:600 19px/1.4 var(--zw-serif);color:var(--zw-ink);margin:0 0 6px;
+letter-spacing:.03em}
+.zw-steps{list-style:none;padding:0;margin:16px auto 0;display:flex;flex-direction:column;
+gap:10px;text-align:left;max-width:430px}
+.zw-steps li{display:flex;gap:11px;align-items:flex-start;font-size:12.5px}
+.zw-step-no{flex:none;width:21px;height:21px;border-radius:50%;
+border:1px solid var(--zw-gold-text);color:var(--zw-gold-text);
+font:600 11px/19px var(--zw-ui);text-align:center;
+background:color-mix(in srgb,var(--zw-gold) 8%,transparent)}
+
+/* ---------- 8. 表单 ---------- */
+.zw-input{width:100%;font:inherit;font-size:12.6px;padding:9px 11px;border-radius:10px;
+border:1px solid var(--zw-line);background:var(--zw-card);color:var(--zw-ink);outline:none;
+transition:border-color .15s,box-shadow .15s;
+box-shadow:0 1px 0 rgba(255,255,255,.9) inset,0 1px 2px rgba(60,44,20,.05) inset}
+body[data-ds-dark-theme] .zw-input{box-shadow:0 1px 0 rgba(255,255,255,.04) inset}
+.zw-input:focus{border-color:var(--zw-gold);
+box-shadow:0 0 0 3px color-mix(in srgb,var(--zw-gold) 16%,transparent)}
+.zw-input::placeholder{color:var(--zw-faint)}
+/* 稿纸横格：26px 一拍，和 line-height 对齐；local 让格子跟着文字滚 */
+.zw-text{width:100%;min-height:240px;resize:vertical;font:13px/26px var(--zw-serif);
+padding:12px 15px;border:1px solid var(--zw-line);border-radius:11px;
+background-color:var(--zw-card);color:var(--zw-ink);outline:none;
+background-image:repeating-linear-gradient(180deg,transparent 0 25px,
+var(--zw-line-soft) 25px 26px);
+background-position:0 12px;background-attachment:local;
+box-shadow:0 1px 0 rgba(255,255,255,.8) inset,0 1px 3px rgba(60,44,20,.05) inset}
+.zw-text:focus{border-color:var(--zw-gold)}
+
+/* ---------- 9. 列表条目 ---------- */
+.zw-item{display:block;width:100%;text-align:left;border:1px solid var(--zw-line-soft);
+border-radius:11px;padding:11px 13px;cursor:pointer;background:var(--zw-card);
+transition:border-color .15s,background .15s,transform .15s;
+box-shadow:0 1px 0 rgba(255,255,255,.85) inset}
+.zw-item:hover{border-color:color-mix(in srgb,var(--zw-gold) 48%,var(--zw-line));
+background:#fdfaf3;transform:translateY(-1px)}
+body[data-ds-dark-theme] .zw-item:hover{background:#2a2620}
+.zw-item.plain{cursor:default;background:transparent}
+.zw-item.plain:hover{border-color:var(--zw-line-soft);background:transparent;transform:none}
+.zw-item strong{font:600 13.5px var(--zw-serif);letter-spacing:.03em}
+
+/* ---------- 10. 说说 ---------- */
+.zw-post{position:relative;border:0;border-bottom:1px solid var(--zw-line-soft);
+border-radius:0;padding:13px 2px;display:flex;flex-direction:column;gap:7px}
+.zw-post:last-child{border-bottom:0}
+.zw-post .zw-pre{font:13.4px/1.85 var(--zw-serif);letter-spacing:.01em}
+
+/* ---------- 11. 相册 ---------- */
+.zw-photos{display:grid;grid-template-columns:repeat(auto-fill,minmax(120px,1fr));gap:10px}
+.zw-photos img{width:100%;aspect-ratio:1/1;object-fit:cover;border-radius:11px;
+border:1px solid var(--zw-line-soft);display:block;
+box-shadow:0 1px 0 rgba(255,255,255,.7) inset,0 10px 20px -18px rgba(60,44,20,.9)}
+.zw-thumb{border:0;padding:0;background:none;cursor:zoom-in;border-radius:11px;
+transition:transform .16s}
+.zw-thumb:hover{transform:translateY(-2px)}
+
+/* ---------- 12. 令牌与代码 ---------- */
+.zw-token{font:12px/1.5 var(--zw-mono);word-break:break-all;background:var(--zw-deep);
+padding:7px 9px;border-radius:9px;border:1px solid var(--zw-line-soft);flex:1 1 220px}
+
+/* ---------- 13. 弹窗 ---------- */
+.zw-overlay{position:fixed;inset:0;z-index:1000;background:rgba(32,27,20,.50);
+display:flex;align-items:center;justify-content:center;padding:24px;
+backdrop-filter:blur(2px)}
+body[data-ds-dark-theme] .zw-overlay{background:rgba(0,0,0,.62)}
+.zw-modal{position:relative;background:linear-gradient(180deg,var(--zw-card),var(--zw-paper));
+color:var(--zw-ink);border:1px solid var(--zw-line);border-radius:16px;width:640px;
+max-width:100%;max-height:82vh;display:flex;flex-direction:column;overflow:hidden;
+box-shadow:0 40px 80px -40px rgba(30,22,10,.85),0 1px 0 rgba(255,255,255,.9) inset}
+body[data-ds-dark-theme] .zw-modal{box-shadow:0 40px 80px -40px rgba(0,0,0,.95),
+0 1px 0 rgba(255,255,255,.05) inset}
+.zw-modal>*{position:relative;z-index:1}
+.zw-modal-head{display:flex;align-items:center;gap:10px;padding:15px 18px;
+border-bottom:1px solid var(--zw-line-soft);font:600 14px var(--zw-serif);
+letter-spacing:.05em;min-width:0;
+background:linear-gradient(180deg,rgba(255,253,247,.6),transparent)}
+body[data-ds-dark-theme] .zw-modal-head{
+background:linear-gradient(180deg,rgba(255,240,210,.04),transparent)}
+.zw-modal-head .zw-title-text{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+min-width:0}
 .zw-modal-body{flex:1;overflow:auto;padding:8px 10px}
-.zw-folder{display:flex;align-items:center;gap:8px;padding:8px 10px;border-radius:8px;cursor:pointer;font-size:13px;background:none;border:0;width:100%;text-align:left}
-.zw-folder:hover{background:var(--accent-soft)}
-.zw-bar{display:flex;gap:8px;align-items:center;flex-wrap:wrap;min-width:0}
-.zw-spacer{margin-left:auto}
-.zw-token{font:12px/1.5 ui-monospace,Consolas,monospace;word-break:break-all;background:var(--paper);padding:6px 8px;border-radius:8px;border:1px solid var(--line);flex:1 1 220px}
+.zw-folder{display:flex;align-items:center;gap:9px;padding:8px 10px;border-radius:9px;
+cursor:pointer;font-size:13px;background:none;border:0;width:100%;text-align:left}
+.zw-folder:hover{background:color-mix(in srgb,var(--zw-gold) 9%,transparent)}
+
+/* ---------- 14. 小徽标 ---------- */
+.zw-chip{display:inline-flex;align-items:center;gap:7px;font:500 12.2px var(--zw-ui);
+padding:6px 12px;border-radius:999px;border:1px solid var(--zw-line);
+background:var(--zw-card);color:var(--zw-soft);cursor:pointer;
+transition:border-color .15s,color .15s}
+.zw-chip:hover{border-color:color-mix(in srgb,var(--zw-gold) 50%,var(--zw-line));
+color:var(--zw-ink)}
+.zw-chip[aria-pressed="true"]{border-color:var(--accent,#8a6229);color:var(--zw-ink);
+background:color-mix(in srgb,var(--accent,#8a6229) 10%,var(--zw-card))}
+`;
+
+        /**
+         * 侧栏暖炭。单独一段常量，因为它不是控制台的一部分：
+         * 控制台的 CSS 只活在控制台组件里（h('style', null, CSS) 随组件卸载），
+         * 而侧栏是宿主的、跨面板常驻，得由插件自己挂、自己收。
+         */
+        const RAIL_CSS = `
+/* ============================================================
+   宿主侧栏：暖炭（只在 THE WORLD 控制台里）
+
+   侧栏是宿主的共享组件，不属于本插件；这里只做一件事——把它的
+   取色令牌在侧栏那一列上重指一遍，让它跟纸面控制台是一个世界。
+
+   为什么只在控制台里变：
+   对话页的主列是纯白，一条深侧栏压在白底旁边很突兀——第一版做成
+   全局常驻，用户当场否了。现在改成跟着面板走：进控制台变暖炭，
+   回对话/插件页就回宿主默认。
+
+   判断「现在是不是控制台」用 :has(.zw-studio-scroll)：侧栏列和主列
+   是同一个 frame 的兄弟节点，所以从 frame 往下判：
+     [data-slot=root] > div:has(.zw-studio-scroll) > div:has([data-sidebar-toggle])
+   前半段是 frame，后半段是侧栏列。.zw-studio-scroll 是控制台自己的
+   根滚动容器，只有控制台在渲染时它才存在（对话页、插件页实测为 0 个）。
+
+   为什么只动令牌：
+   - 侧栏组件的类名带哈希（hHd-Xa_panelRow），哈希随宿主版本变，
+     写类名等于给自己埋一颗下次升级就炸的雷；令牌名是公开契约
+     （--dsw-specific-sidebar-*、--dsw-alias-*），换版不换名。
+   - 侧栏子树引用的令牌只有 13 个，其中 9 个是颜色：
+     sidebar-fill、label-primary/secondary/tertiary/caption、
+     border-l3、interactive-bg-hover、button-elevated-fill、
+     state-business-primary（工作区展开时的蓝图标）。
+     另外 4 个是 3 个圆角半径 + 1 个内边距，不用动。
+
+   暖炭是深底，所以这里是**在浅色宿主上强行压深**：宿主的
+   label-primary 是近黑，直接拿来当文字会在暖炭上消失，所以整套
+   文字色一起换。深色宿主本来就深，覆盖上去只是把冷灰调成暖炭。
+
+   对比度：VM 真实页面 18 个文字节点全部 ≥4.5:1，最低 6.07
+   （快捷键提示 12px）。底色 #221f18→#191712 纵向渐变，
+   悬停/选中叠的是金 10%/13%，抬升面是白 6%。
+
+   过渡动画（2026-12-04 补）：
+   不能做成颜色淡入淡出——实测浅色 #f9fafb/#0f1115 与深色 #191712/#ece3d1
+   对插时，中途 bg 与 ink 会一起穿过灰区，t=0.5 处对比度只剩 1.22:1，
+   整段文字等于消失。所以调色板**瞬时切换**，动效只碰装饰层：
+     ① 右边框槽里一道 2px 光段从上扫到下（只走 8px 留白槽，不压文字）
+     ② 内容层从 -9px 滑到原位（只动 transform，opacity 全程 1）
+   实测（定格逐帧取像素）：文字区对比度每一帧都是 13.91，完全恒定；
+   光带只在 x 277–278 这两像素，x≤276 恒为底色 28。
+   opacity 淡入那版对比度会塌到 1.0–4.24，已废弃。
+   ============================================================ */
+#root [data-slot="root"] > div:has(.zw-studio-scroll) > div:has([data-sidebar-toggle]){
+--zw-rail-ink:#ece3d1;--zw-rail-ink-2:#c4baa7;--zw-rail-ink-3:#aca28e;
+--zw-rail-ink-4:#a09682;--zw-rail-gold:#c9a86a;--zw-rail-line:rgba(201,168,106,.14);
+
+--dsw-specific-sidebar-fill:#191712;
+--dsw-alias-label-primary:var(--zw-rail-ink);
+--dsw-alias-label-secondary:var(--zw-rail-ink-2);
+--dsw-alias-label-tertiary:var(--zw-rail-ink-3);
+--dsw-alias-label-caption:var(--zw-rail-ink-4);
+--dsw-alias-border-l3:var(--zw-rail-line);
+--dsw-alias-interactive-bg-hover:rgba(201,168,106,.10);
+--dsw-alias-interactive-bg-hover-solid:#2b2619;
+--dsw-alias-button-elevated-fill:rgba(255,255,255,.06);
+--dsw-alias-state-business-primary:var(--zw-rail-gold);
+--dsw-alias-scrollbar-bg-l2:rgba(201,168,106,.22);
+--dsw-alias-scrollbar-hover-l2:rgba(201,168,106,.36);
+--dsw-focus-ring-color:var(--zw-rail-gold);
+
+position:relative;overflow:hidden;
+background-color:#191712;
+background-image:linear-gradient(180deg,#221f18,#191712 62%);
+border-right-color:var(--zw-rail-line);
+color:var(--zw-rail-ink)}
+/* 内层还铺了一层不透明的 --dsw-specific-sidebar-fill，会盖掉外层的渐变，
+   所以让它透出来；文字色跟着走，免得内层还留着宿主的近黑。 */
+#root [data-slot="root"] > div:has(.zw-studio-scroll) > div:has([data-sidebar-toggle]) > div > div{
+background-color:transparent;color:var(--zw-rail-ink)}
+
+/* ============================================================
+   进场：侧栏从左滑入 / 面板从上方落下 / 组件逐个拼装
+
+   全部只动 transform，opacity 恒为 1——淡入会让文字在半透明状态
+   下对比度塌到 1.x（实测），所以一个透明度都不降。
+
+   时序（实测定格）：
+     0ms    侧栏 x=-280  面板 y=-1000  hero -22  nav -22  卡1..3 -22
+     200ms  侧栏 x=-28   面板 y=-87    hero -14  nav -22
+     300ms  侧栏 x=-5    面板 y=-12    hero -3   nav -8   卡1 -14
+     400ms  侧栏 x=0     面板 y=0      hero 0    nav -2   卡1 -3  卡2 -7  卡3 -14
+     620ms  全部 0
+   ============================================================ */
+#root [data-slot="root"] > div:has(.zw-studio-scroll) > div:has([data-sidebar-toggle]){
+animation:zw-rail-in .40s cubic-bezier(.22,.68,.32,1) both}
+@keyframes zw-rail-in{0%{transform:translateX(-100%)}100%{transform:none}}
+
+#root [data-slot="root"] > div:has(.zw-studio-scroll) > div[class*="centerCol"]{
+animation:zw-panel-drop .38s cubic-bezier(.22,.68,.32,1) both}
+@keyframes zw-panel-drop{0%{transform:translateY(-100%)}100%{transform:none}}
+
+/* 组件逐个落位：hero → 分区导航 → 每张卡片，间隔 50ms */
+#root [data-slot="root"] > div:has(.zw-studio-scroll) > div[class*="centerCol"] .zw-studio-scroll > .zw > .zw-hero{
+animation:zw-piece-in .32s cubic-bezier(.22,.68,.32,1) both;animation-delay:.16s}
+#root [data-slot="root"] > div:has(.zw-studio-scroll) > div[class*="centerCol"] .zw-studio-scroll > .zw > .zw-console-nav{
+animation:zw-piece-in .32s cubic-bezier(.22,.68,.32,1) both;animation-delay:.22s}
+#root [data-slot="root"] > div:has(.zw-studio-scroll) > div[class*="centerCol"] .zw-studio-scroll > .zw > .zw-pane > .zw-card{
+animation:zw-piece-in .32s cubic-bezier(.22,.68,.32,1) both}
+#root [data-slot="root"] > div:has(.zw-studio-scroll) > div[class*="centerCol"] .zw-studio-scroll > .zw > .zw-pane > .zw-card:nth-child(1){animation-delay:.26s}
+#root [data-slot="root"] > div:has(.zw-studio-scroll) > div[class*="centerCol"] .zw-studio-scroll > .zw > .zw-pane > .zw-card:nth-child(2){animation-delay:.31s}
+#root [data-slot="root"] > div:has(.zw-studio-scroll) > div[class*="centerCol"] .zw-studio-scroll > .zw > .zw-pane > .zw-card:nth-child(3){animation-delay:.36s}
+#root [data-slot="root"] > div:has(.zw-studio-scroll) > div[class*="centerCol"] .zw-studio-scroll > .zw > .zw-pane > .zw-card:nth-child(4){animation-delay:.41s}
+@keyframes zw-piece-in{0%{transform:translateY(-22px)}100%{transform:none}}
+
+/* 两个快照的名字：只在控制台里命名，离开控制台就没有这两个名字，
+   不会干扰宿主自己（或别的插件）的 View Transition。 */
+#root [data-slot="root"] > div:has(.zw-studio-scroll) > div:has([data-sidebar-toggle]){
+view-transition-name:zw-rail}
+#root [data-slot="root"] > div:has(.zw-studio-scroll) > div[class*="centerCol"]{
+view-transition-name:zw-panel}
+
+/* ============================================================
+   退场：侧栏往右推出 / 面板往下掉 / 后面露出对话页
+
+   靠 View Transitions 做，因为退出时 React 会在 28ms 内把控制台
+   卸载干净（实测），纯 CSS 动画没有时间播完。startViewTransition
+   会先拍下旧页面的快照，等回调（selectPanel）执行完再拍新页面，
+   于是「后面露出下一个页面」天然成立——旧控制台在快照里继续播动画，
+   真身早就没了，对话页在底下。
+
+   两个快照分开命名：zw-rail 往右推、zw-panel 往下掉，互不牵连。
+   root 快照保持不动，它就是「后面的对话页」。
+   ============================================================ */
+::view-transition-group(zw-rail),
+::view-transition-group(zw-panel){animation:none}
+::view-transition-image-pair(zw-rail),
+::view-transition-image-pair(zw-panel),
+::view-transition-image-pair(root){animation:none;isolation:auto}
+::view-transition-old(root),
+::view-transition-new(root){animation:none;mix-blend-mode:normal}
+
+::view-transition-old(zw-rail){animation:zw-rail-out .36s cubic-bezier(.4,0,.2,1) both}
+::view-transition-new(zw-rail){animation:none}
+@keyframes zw-rail-out{from{transform:translateX(0)}to{transform:translateX(100%)}}
+
+::view-transition-old(zw-panel){animation:zw-panel-fall .38s cubic-bezier(.55,0,.8,.2) both;animation-delay:.10s}
+::view-transition-new(zw-panel){animation:none}
+@keyframes zw-panel-fall{from{transform:translateY(0)}to{transform:translateY(100%)}}
+
+@media (prefers-reduced-motion:reduce){
+#root [data-slot="root"] > div:has(.zw-studio-scroll) > div:has([data-sidebar-toggle]),
+#root [data-slot="root"] > div:has(.zw-studio-scroll) > div[class*="centerCol"],
+#root [data-slot="root"] > div:has(.zw-studio-scroll) > div[class*="centerCol"] .zw-studio-scroll > .zw > *,
+#root [data-slot="root"] > div:has(.zw-studio-scroll) > div[class*="centerCol"] .zw-studio-scroll > .zw > .zw-pane > .zw-card{
+animation:none}
+::view-transition-old(zw-rail),
+::view-transition-old(zw-panel){animation:none}
+::view-transition-group(zw-rail),
+::view-transition-group(zw-panel){animation-duration:0s}}
 `;
 
         let confirmHost = null;
@@ -2214,11 +2621,29 @@ display:flex;flex-direction:column;overflow:hidden;box-shadow:0 24px 64px rgba(0
                 h('path', { d: 'M5 6.4h6M5 8.8h4' }));
         }
 
+        /**
+         * 把侧栏暖炭挂到文档上，返回卸下它的函数。
+         *
+         * 挂在 document.head 的 <style> 上而不是组件里：侧栏在会话页、
+         * 插件页、设置页都常驻，没有一个「侧栏组件」属于本插件，所以只能
+         * 由插件自己声明一段全局样式，并在卸载时（ctx.effect 的清理）
+         * 整段撤掉——不留残余，禁用插件就回到宿主的浅灰。
+         */
+        function mountRailTheme() {
+            const tag = document.createElement('style');
+            tag.dataset.plugin = 'dsh-zawaluduo';
+            tag.dataset.pluginCss = 'dsh-zawaluduo/rail.css';
+            tag.textContent = RAIL_CSS;
+            document.head.appendChild(tag);
+            return () => { tag.remove(); };
+        }
+
         const exports = { inject: ['slots'] };
         Object.defineProperty(exports, Symbol.toStringTag, { value: 'Module' });
         exports.apply = function (ctx) {
             ctxRef = ctx;
             ctx.effect(() => () => { if (ctxRef === ctx) ctxRef = null; });
+            ctx.effect(mountRailTheme, 'dsh-zawaluduo: 侧栏暖炭');
             ctx.slots.inject('settings.section', function () {
                 return ctx.slots.register({ name: 'settings.section', id: 'zawaluduo', order: 29, label: 'THE WORLD' }, function () { return h(Page); });
             });
@@ -2232,8 +2657,29 @@ display:flex;flex-direction:column;overflow:hidden;box-shadow:0 24px 64px rgba(0
                     return h(Studio, {
                         onLeave: () => {
                             const layout = ctx.get && ctx.get('layout');
-                            if (layout && typeof layout.selectPanel === 'function')
+                            if (!layout || typeof layout.selectPanel !== 'function')
+                                return;
+                            // 退出动画：React 会在 ~28ms 内把控制台卸载干净（实测），
+                            // 纯 CSS 动画播不完。View Transition 先拍旧页面快照，
+                            // 回调里换面板，再拍新页面；旧控制台在快照里继续播，
+                            // 真身早没了，对话页在底下——「后面露出下一个页面」就是这么来的。
+                            const reduced = typeof matchMedia === 'function'
+                                && matchMedia('(prefers-reduced-motion: reduce)').matches;
+                            if (reduced || typeof document.startViewTransition !== 'function') {
                                 layout.selectPanel(null);
+                                return;
+                            }
+                            try {
+                                const transition = document.startViewTransition(() => {
+                                    layout.selectPanel(null);
+                                });
+                                // 快照失败（同名元素重复、上一段过渡未结束）不能把面板卡住：
+                                // 直接兜底切过去。finished 永远会 settle，不会悬着。
+                                transition.finished.catch(() => { });
+                            }
+                            catch {
+                                layout.selectPanel(null);
+                            }
                         },
                     });
                 });

@@ -4,38 +4,53 @@
  * 纯文件状态，不依赖宿主：
  *   <world>/map.json        地点与道路
  *   <world>/presence.json   谁在哪
- *   <world>/turns/<id>.json 当天的回合（AP、位置、开合）
+ *   <world>/turns/<id>.json 当天的回合（AP、位置、slotKey、开合）
  *   <world>/shops.json      米价、库存、邮票价
  *   <world>/settings.json   每回合 AP、每天零花、每天吃几袋
- *   <world>/ledger.jsonl    账
- *   <world>/events.jsonl    事件
+ *   <world>/ledger.jsonl    账（永不删）
+ *   <world>/events.jsonl    事件（可压缩）
+ *   <world>/applied.jsonl   幂等账：started / done / failed / indeterminate
  *   <home>/status.json      { rice, money, stamps, lastSettle }
  *   <home>/inbox.jsonl      收到的话与信
  *
  * 模型只提交动作，规则和数据都在这里。
  */
-import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync, appendFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { existsSync } from 'node:fs';
+import { join } from 'node:path';
+
+import { appendLine, compactJsonl, readJson, readJsonl, writeJson, writeTextAtomic } from './io.mjs';
 
 const DEFAULT_AP = 10;
 const DEFAULT_RICE_PRICE = 5;
 const DEFAULT_STAMP_PRICE = 2;
 const DEFAULT_ALLOWANCE = 10;
 const MAX_QTY = 5;
+/**
+ * 回合类型。
+ *   slot  节奏表给的回合：满 AP，能改世界
+ *   user  主人说话 / 手动唤醒：AP 0，只读，不计入世界轮次
+ * AP 只从节奏表来——不然「跟她说句话」就成了免费行动力，回合制的稀缺性直接归零。
+ */
+const TURN_KINDS = new Set(['slot', 'user']);
+/** 只有 slot 回合能做的动作（wait 只烧行动值、不动世界，所以不拦）。 */
+const WRITE_ACTIONS = new Set(['go', 'buy', 'talk', 'letter']);
+/**
+ * 会改世界、因而需要幂等保护的动作。只读动作（state / look / map / mail）不记，
+ * 它们重放一次没有副作用，记了反而会用旧快照盖掉当下的真实状态。
+ */
+const TRACKED_ACTIONS = new Set(['go', 'buy', 'talk', 'letter', 'wait', 'end', 'end_turn']);
 const HOUSE_ROOM = '我们家';
 const SHOP_ROOM = '食堂';
 
-function readJson(file) {
-    try { return JSON.parse(readFileSync(file, 'utf8')); } catch { return undefined; }
-}
-function writeJson(file, value) {
-    mkdirSync(dirname(file), { recursive: true });
-    writeFileSync(file, JSON.stringify(value, null, 2) + '\n', 'utf8');
-}
-function appendLine(file, value) {
-    mkdirSync(dirname(file), { recursive: true });
-    appendFileSync(file, JSON.stringify({ at: new Date().toISOString(), ...value }) + '\n', 'utf8');
-}
+/** 日志上限：超过 1 万行就压缩，只留最近 3 天。账本 `ledger.jsonl` 不在其列。 */
+const LOG_MAX_LINES = 10000;
+const LOG_MAX_AGE_DAYS = 3;
+/** 压缩最多一小时跑一次：它要读完整个文件，别放在热路径上。 */
+const COMPACT_INTERVAL_MS = 60 * 60 * 1000;
+
+/** 幂等窗口：同一个 action_id 在 24h 内重放返回旧结果，过期后可以当新动作。 */
+const ACTION_TTL_MS = 24 * 60 * 60 * 1000;
+
 const today = (now = new Date()) => new Intl.DateTimeFormat('sv-SE').format(now);
 
 export function createWorldEngine({ worldDir, agents, homeOf }) {
@@ -46,10 +61,20 @@ export function createWorldEngine({ worldDir, agents, homeOf }) {
     const turnsDir = join(worldDir, 'turns');
     const ledgerFile = join(worldDir, 'ledger.jsonl');
     const eventsFile = join(worldDir, 'events.jsonl');
+    const appliedFile = join(worldDir, 'applied.jsonl');
+
+    let lastCompact = 0;
 
     // ---------- 种子 ----------
 
+    /**
+     * 补种：缺什么建什么，**已有的不动**。
+     *
+     * 以前每次进来都无条件 `writeJson(presenceFile, presence)`，于是每个 GET 状态
+     * 都在改盘上的 mtime。现在只有真补了新居民或新资源才写。
+     */
     function ensure() {
+        let touched = false;
         if (!existsSync(mapFile)) {
             const places = agents().map((id) => ({ id: `home-${id}`, name: `${id} 的家`, kind: 'home', agent: id, room: HOUSE_ROOM }));
             places.push(
@@ -89,15 +114,20 @@ export function createWorldEngine({ worldDir, agents, homeOf }) {
         const map = readJson(mapFile);
         for (const id of agents()) {
             if (!presence[id]) {
-                const home = map.places.find((p) => p.kind === 'home' && p.agent === id);
-                if (home)
+                const home = (map?.places ?? []).find((p) => p.kind === 'home' && p.agent === id);
+                if (home) {
                     presence[id] = { place: home.id, at: new Date().toISOString() };
+                    touched = true;
+                }
             }
             const statusFile = join(homeOf(id), 'status.json');
-            if (!existsSync(statusFile))
+            if (!existsSync(statusFile)) {
                 writeJson(statusFile, { rice: 3, money: DEFAULT_ALLOWANCE, stamps: 1, lastSettle: today() });
+                touched = true;
+            }
         }
-        writeJson(presenceFile, presence);
+        if (touched)
+            writeJson(presenceFile, presence);
     }
 
     // ---------- 读 ----------
@@ -106,40 +136,136 @@ export function createWorldEngine({ worldDir, agents, homeOf }) {
     const presence = () => readJson(presenceFile) ?? {};
     const shops = () => readJson(shopsFile) ?? {};
     const settings = () => ({ ap: DEFAULT_AP, allowance: DEFAULT_ALLOWANCE, mealsPerDay: 1, ...(readJson(settingsFile) ?? {}) });
-    const place = (id) => map().places.find((p) => p.id === id);
+    const place = (id) => (map()?.places ?? []).find((p) => p.id === id);
     const statusFile = (id) => join(homeOf(id), 'status.json');
     const status = (id) => readJson(statusFile(id)) ?? { rice: 0, money: 0, stamps: 0, lastSettle: today() };
     const saveStatus = (id, value) => writeJson(statusFile(id), value);
-    const neighbors = (id) => map().roads.filter((r) => r.from === id).map((r) => ({ place: r.to, ap: r.ap }));
+    const neighbors = (id) => (map()?.roads ?? []).filter((r) => r.from === id).map((r) => ({ place: r.to, ap: r.ap }));
     const whoIsAt = (placeId) => Object.entries(presence()).filter(([, p]) => p.place === placeId).map(([id]) => id);
+    const turnFile = (id) => join(turnsDir, `${id}.json`);
 
-    function turnOf(id) {
-        const file = join(turnsDir, `${id}.json`);
-        const turn = readJson(file);
-        if (turn && !turn.closedAt && turn.day === today())
-            return turn;
+    /**
+     * 取今天还开着的回合，**纯读**。
+     *
+     * 只认**今天开的**：文件里的 day 必须是今天，而且 openedAt 也要在今天。
+     * 之前只看 `turn.day === today()`，但 day 是开回合那天写死的——一个 12-03 01:16
+     * 开了没关的回合，到 12-03 深夜仍然算「开着」，于是聊天时她照样满 AP。
+     *
+     * 另外，超过一个回合最长寿命（3 分钟 + 余量）还没关的，一律当僵尸回合丢掉：
+     * 进程被杀、模型挂住、宿主重启都会留下这种文件，它们不该继续发行动力。
+     * 丢的时候**只判不写**——收尾落盘留给写路径（`openTurn` / `act`）。
+     */
+    const TURN_STALE_MS = 30 * 60 * 1000;
+
+    function peekTurn(id) {
+        const turn = readJson(turnFile(id));
+        if (!turn || turn.closedAt || turn.day !== today())
+            return undefined;
+        const opened = Date.parse(turn.openedAt ?? '');
+        if (Number.isFinite(opened) && Date.now() - opened > TURN_STALE_MS)
+            return undefined;
+        return turn;
+    }
+
+    /** 僵尸/隔夜回合的收尾：只在写路径里调用。 */
+    function closeStaleTurn(id) {
+        const turn = readJson(turnFile(id));
+        if (!turn || turn.closedAt)
+            return false;
+        const opened = Date.parse(turn.openedAt ?? '');
+        const stale = (Number.isFinite(opened) && Date.now() - opened > TURN_STALE_MS) || turn.day !== today();
+        if (!stale)
+            return false;
+        turn.closedAt = new Date().toISOString();
+        turn.closeReason = 'stale';
+        writeJson(turnFile(id), turn);
+        logEvent({ kind: 'turn/close', agent: id, reason: 'stale', ap: turn.ap });
+        return true;
+    }
+
+    /** 回合的幂等键：调度器给的是「哪天@哪个钟点」，也可以显式传。 */
+    function slotKeyOf(options = {}) {
+        if (typeof options.slotKey === 'string' && options.slotKey.trim())
+            return options.slotKey.trim();
+        if (typeof options.slot === 'string' && options.slot.trim())
+            return `${today()}@${options.slot.trim()}`;
         return undefined;
     }
-    function openTurn(id) {
-        const existing = turnOf(id);
-        if (existing)
+
+    /**
+     * 开回合。
+     *
+     * 节奏表（插件侧 runSlot）会**先写好** turns/<id>.json 再叫醒，所以这里读到什么就是什么：
+     * kind 和 ap 由调度器决定，引擎不擅自加满。
+     *
+     * 没有回合文件时默认按 user（AP 0）开——这是**默认安全**：
+     * 从聊天框直接说话、或者任何没经过调度器的路径，都不该白拿行动力。
+     * 需要世界回合的调用方（测试、手动跑一轮）显式传 { kind: 'slot', ap }。
+     *
+     * 同一个 `slotKey` 的回合关掉之后不允许重开（T1.3）：返回的回合带
+     * `refused: 'SLOT_DONE'`，`act()` 把它翻成 `TURN_CLOSED`。否则重试一次唤醒，
+     * 同一个时间点就能白拿第二份满 AP。
+     */
+    function openTurn(id, options = {}) {
+        ensure();
+        const key = slotKeyOf(options);
+        const previous = readJson(turnFile(id));
+        if (key && previous && previous.closedAt && previous.slotKey === key) {
+            return { ...previous, refused: 'SLOT_DONE' };
+        }
+        closeStaleTurn(id);
+        const existing = peekTurn(id);
+        if (existing) {
+            // 老文件没有 kind：一律当 slot，保持对旧世界的兼容
+            if (existing.kind === undefined)
+                existing.kind = 'slot';
+            if (key && !existing.slotKey)
+                existing.slotKey = key;
+            // 对话回合是临时的、只读的：真正的世界回合来了就顶掉它。
+            // 反方向不成立——slot 回合不会被一次聊天降级。
+            if (existing.kind === 'user' && options.kind === 'slot') {
+                existing.kind = 'slot';
+                existing.ap = Number.isFinite(options.ap) ? options.ap : settings().ap;
+                existing.slot = options.slot;
+                existing.slotKey = key;
+                existing.openedAt = new Date().toISOString();
+                saveTurn(existing);
+                settle(id);
+                return existing;
+            }
             return existing;
+        }
+        const kind = TURN_KINDS.has(options.kind) ? options.kind : 'user';
+        const ap = kind === 'slot'
+            ? (Number.isFinite(options.ap) ? options.ap : settings().ap)
+            : 0;
         const turn = {
-            id, day: today(), ap: settings().ap, openedAt: new Date().toISOString(),
-            place: presence()[id]?.place ?? map().start,
+            id,
+            day: today(),
+            kind,
+            ap,
+            openedAt: new Date().toISOString(),
+            // 地图可能还没种（openTurn 允许在 ensure 之前被调用）
+            place: presence()[id]?.place ?? map()?.start,
         };
-        writeJson(join(turnsDir, `${id}.json`), turn);
-        appendLine(eventsFile, { kind: 'turn/open', agent: id, place: turn.place, ap: turn.ap });
+        if (key)
+            turn.slotKey = key;
+        writeJson(turnFile(id), turn);
+        logEvent({ kind: 'turn/open', agent: id, place: turn.place, ap: turn.ap, turnKind: turn.kind, slotKey: turn.slotKey });
+        // 结算跟着「开世界回合」走，不再跟着 state() 走：否则控制台刷新一下就把
+        // 当天的零花发了、米扣了。只有 slot 回合结算——半夜聊两句不该提前发钱。
+        if (isWorldTurn(turn))
+            settle(id);
         return turn;
     }
     function saveTurn(turn) {
-        writeJson(join(turnsDir, `${turn.id}.json`), turn);
+        writeJson(turnFile(turn.id), turn);
     }
     function closeTurn(turn, reason) {
         turn.closedAt = new Date().toISOString();
         turn.closeReason = reason;
         saveTurn(turn);
-        appendLine(eventsFile, { kind: 'turn/close', agent: turn.id, reason, ap: turn.ap });
+        logEvent({ kind: 'turn/close', agent: turn.id, reason, ap: turn.ap, slotKey: turn.slotKey });
         return { ok: true, turnEnd: true, reason, ap: turn.ap };
     }
 
@@ -165,157 +291,335 @@ export function createWorldEngine({ worldDir, agents, homeOf }) {
         s.lastSettle = day;
         saveStatus(id, s);
         if (hungry)
-            appendLine(eventsFile, { kind: 'hungry', agent: id, rice: s.rice });
+            logEvent({ kind: 'hungry', agent: id, rice: s.rice });
         return s;
+    }
+
+    // ---------- 日志 ----------
+
+    function logEvent(event) {
+        appendLine(eventsFile, event);
+    }
+
+    /** 压缩：事件与幂等账；超过 1 万行或最老一条超过 3 天才动。记账本不动。 */
+    function compactLogs(options = {}) {
+        const force = options === true || (options && options.force === true);
+        if (!force && Date.now() - lastCompact < COMPACT_INTERVAL_MS)
+            return { ok: true, skipped: true };
+        lastCompact = Date.now();
+        const events = compactJsonl(eventsFile, { maxLines: LOG_MAX_LINES, maxAgeDays: LOG_MAX_AGE_DAYS });
+        const applied = compactJsonl(appliedFile, { maxLines: LOG_MAX_LINES, maxAgeDays: LOG_MAX_AGE_DAYS });
+        return { ok: true, events, applied };
+    }
+
+    // ---------- 幂等（T1.1） ----------
+
+    /**
+     * 同一 `action_id` 只生效一次。
+     *
+     * 三态：`started`（落盘后、执行前）、`done`（带结果）、`failed`（带错误）。
+     * 为什么要有 `started`：模型调工具可能超时重试，宿主也可能在动作执行到一半时重启。
+     *   - 有 `done` → 直接回放那条结果，世界不再改第二次；
+     *   - 有 `started` 但没终态 → `INDETERMINATE`，因为世界到底改没改**不知道**，
+     *     假装成功会让钱凭空多出来，假装失败会让她把同一件事做两遍。
+     *   - 有 `failed` → 允许用同一个 id 重试（它没改世界）。
+     * `recover()` 在进程启动时把遗留的 `started` 一次性标成 `indeterminate`。
+     */
+    function appliedIndex() {
+        const index = new Map();
+        for (const record of readJsonl(appliedFile)) {
+            if (!record || !record.action_id)
+                continue;
+            index.set(record.action_id, record);
+        }
+        return index;
+    }
+
+    function recordApplied(entry) {
+        appendLine(appliedFile, entry);
+    }
+
+    /**
+     * 启动时的崩溃恢复：遗留的 `started` 一律标成 `indeterminate`。
+     *
+     * 只在启动时跑（网关启动、世界启动）。运行中不去猜：一个正在执行的动作
+     * 本来就有一条 `started`，那不算崩溃。
+     */
+    function recover() {
+        const index = appliedIndex();
+        const days = (record) => {
+            const at = Date.parse(record.at ?? '');
+            return Number.isFinite(at) ? (Date.now() - at) / 86400000 : 0;
+        };
+        const fixed = [];
+        for (const [actionId, record] of index) {
+            if (record.state !== 'started' || days(record) > LOG_MAX_AGE_DAYS)
+                continue;
+            recordApplied({
+                action_id: actionId,
+                agent: record.agent,
+                action: record.action,
+                state: 'indeterminate',
+                recoveredAt: new Date().toISOString(),
+                hint: '动作开始时进程退出过，世界可能改了一半；核对后用新的 action_id 重试',
+            });
+            fixed.push({ action_id: actionId, agent: record.agent, action: record.action });
+        }
+        return { ok: true, recovered: fixed.length, records: fixed };
+    }
+
+    /** 查一个 action_id 的历史；过期的当没有（24h 窗口）。 */
+    function appliedOf(actionId) {
+        if (!actionId)
+            return undefined;
+        const record = appliedIndex().get(actionId);
+        if (!record)
+            return undefined;
+        const at = Date.parse(record.at ?? record.recoveredAt ?? '');
+        if (Number.isFinite(at) && Date.now() - at > ACTION_TTL_MS)
+            return undefined;
+        return record;
     }
 
     // ---------- 动作 ----------
 
+    /** 当前是不是一个「能改世界」的回合。只有调度器开的 slot 回合算。 */
+    const isWorldTurn = (turn) => turn.kind !== 'user';
+
+    /**
+     * 看状态：**只读**，一个字节都不落盘。
+     *
+     * 以前它顺手 `openTurn()` + `settle()`，于是「控制台刷新一下」「冒烟探测一下」
+     * 就在 `turns/` 里留下一个回合、甚至提前发零花——那是 bug，不是特性（T1.4）。
+     * 现在没有开着的回合就按 user / AP 0 报，和真正开一个 user 回合看到的完全一致。
+     */
     function state(id) {
+        // ensure() 是**幂等补种**：只在缺 map/shops/settings/presence/status 时写，
+        // 一个建好的世界它一个字节都不落。留在这里是为了新世界第一次被看时就有地图，
+        // 而不是等第一个动作才「凭空出现」。——它以前顺手做的 openTurn/settle 才是 bug。
         ensure();
-        settle(id);
-        const turn = openTurn(id);
+        const turn = peekTurn(id);
         const s = status(id);
-        const here = presence()[id]?.place ?? turn.place;
-        const at = place(here);
+        const here = presence()[id]?.place ?? turn?.place;
+        const at = here ? place(here) : undefined;
         return {
             ok: true,
             agent: id,
-            place: { id: at.id, name: at.name, kind: at.kind },
-            ap: turn.ap,
+            place: at
+                ? { id: at.id, name: at.name, kind: at.kind }
+                : { id: here ?? null, name: here ?? null, kind: 'unknown' },
+            ap: turn?.ap ?? 0,
+            turnKind: turn ? (turn.kind ?? 'slot') : 'user',
+            ...(turn?.slotKey ? { slotKey: turn.slotKey } : {}),
             rice: s.rice,
             money: s.money,
             stamps: s.stamps,
             hungry: s.rice <= 0,
-            here: whoIsAt(here).filter((x) => x !== id),
-            neighbors: neighbors(here),
+            here: here ? whoIsAt(here).filter((x) => x !== id) : [],
+            neighbors: here ? neighbors(here) : [],
         };
     }
 
-    function act(id, action, args = {}) {
+    /**
+     * 执行一个动作。
+     *
+     * `options.actionId`（也接受 `args.action_id`）给了就走幂等：同 id 的
+     * 写动作只生效一次，重放返回第一次的结果并带 `replayed: true`。
+     */
+    function act(id, action, args = {}, options = {}) {
         ensure();
-        settle(id);
-        const turn = openTurn(id);
-        turn.place = presence()[id]?.place ?? turn.place;
-        const here = turn.place;
-        const s = status(id);
-        const price = shops()['rice-shop']?.items ?? {};
+        /**
+         * 回合参数**只从 options 来，绝不从 body 来**。
+         *
+         * body 是模型能完全控制的东西：如果允许它传 `kind: 'slot'`，任何拿着自己 token
+         * 的居民都能给自己开一个满 AP 的回合——「AP 只能来自节奏表」这个前提当场作废。
+         * 调度器走的是「先写好 turns/<id>.json 再叫醒」，引擎读文件，不读 body。
+         *
+         * `action_id` 是唯一的例外：它只是去重键，不改变权限。
+         */
+        const actionId = normalizeActionId(options.actionId ?? args.action_id ?? args.actionId);
+        const guarded = Boolean(actionId) && TRACKED_ACTIONS.has(action);
+        if (guarded) {
+            const prior = appliedOf(actionId);
+            if (prior) {
+                if (prior.state === 'done')
+                    return { ...(prior.result ?? {}), replayed: true, actionId };
+                if (prior.state === 'indeterminate')
+                    return {
+                        error: 'INDETERMINATE',
+                        actionId,
+                        hint: '这个动作上次执行到一半就中断了，世界可能已经改了。核对状态后用新的 action_id 重试。',
+                    };
+                if (prior.state === 'started')
+                    return {
+                        error: 'IN_FLIGHT',
+                        actionId,
+                        hint: '同一个 action_id 正在执行；等它结束，或者换一个 action_id。',
+                    };
+                // failed：动作没有副作用（世界没改），允许用同一个 id 重试
+            }
+            appendLine(appliedFile, { action_id: actionId, agent: id, action, state: 'started' });
+        }
+        let result;
+        try {
+            result = run();
+        }
+        catch (error) {
+            if (guarded)
+                appendLine(appliedFile, { action_id: actionId, agent: id, action, state: 'failed', error: String(error?.message ?? error) });
+            throw error;
+        }
+        if (guarded) {
+            if (result && result.error)
+                appendLine(appliedFile, { action_id: actionId, agent: id, action, state: 'failed', error: result.error });
+            else
+                appendLine(appliedFile, { action_id: actionId, agent: id, action, state: 'done', result });
+            return { ...result, actionId };
+        }
+        return result;
 
-        const need = (ap) => {
-            if (turn.ap < ap)
-                return { error: 'NO_AP', ap: turn.ap, need: ap };
-            return undefined;
-        };
-        const spend = (ap) => { turn.ap -= ap; };
-
-        switch (action) {
-            case 'state':
-            case 'map':
-                return state(id);
-            case 'look': {
-                const at = place(here);
+        function run() {
+            const turn = openTurn(id, options);
+            if (turn.refused) {
                 return {
-                    ok: true, place: { id: at.id, name: at.name, kind: at.kind },
-                    here: whoIsAt(here).filter((x) => x !== id),
-                    shop: at.kind === 'shop' ? price : undefined,
+                    error: 'TURN_CLOSED',
+                    slotKey: turn.slotKey,
+                    turnKind: turn.kind,
+                    hint: '这一段回合已经结束了，不会再开一次；等下一个钟点。',
+                };
+            }
+            turn.place = presence()[id]?.place ?? turn.place;
+            const here = turn.place;
+            const s = status(id);
+            const price = shops()['rice-shop']?.items ?? {};
+
+            // 主人说话的回合只能聊，不能动世界：不然「多聊两句」就是免费行动力。
+            if (!isWorldTurn(turn) && WRITE_ACTIONS.has(action)) {
+                return {
+                    error: 'USER_TURN',
                     ap: turn.ap,
+                    turnKind: turn.kind,
+                    hint: '这是跟主人说话的回合，不能出门、买东西、说话或寄信；下一轮再行动。',
                 };
             }
-            case 'go': {
-                const target = String(args.place ?? '');
-                const road = map().roads.find((r) => r.from === here && r.to === target);
-                if (!road)
-                    return { error: 'NOT_CONNECTED', from: here, neighbors: neighbors(here) };
-                const poor = need(road.ap);
-                if (poor)
-                    return poor;
-                spend(road.ap);
-                turn.place = target;
-                const p = presence();
-                p[id] = { place: target, at: new Date().toISOString() };
-                writeJson(presenceFile, p);
-                saveTurn(turn);
-                appendLine(eventsFile, { kind: 'arrive', agent: id, place: target });
-                return {
-                    ok: true, at: target, ap: turn.ap,
-                    seen: whoIsAt(target).filter((x) => x !== id),
-                    neighbors: neighbors(target),
-                };
+
+            const need = (ap) => {
+                if (turn.ap < ap)
+                    return { error: 'NO_AP', ap: turn.ap, need: ap };
+                return undefined;
+            };
+            const spend = (ap) => { turn.ap -= ap; };
+
+            switch (action) {
+                case 'state':
+                case 'map':
+                    return state(id);
+                case 'look': {
+                    const at = place(here);
+                    return {
+                        ok: true,
+                        place: at ? { id: at.id, name: at.name, kind: at.kind } : { id: here, name: here, kind: 'unknown' },
+                        here: whoIsAt(here).filter((x) => x !== id),
+                        shop: at && at.kind === 'shop' ? price : undefined,
+                        ap: turn.ap,
+                    };
+                }
+                case 'go': {
+                    const target = String(args.place ?? '');
+                    const road = (map()?.roads ?? []).find((r) => r.from === here && r.to === target);
+                    if (!road)
+                        return { error: 'NOT_CONNECTED', from: here, neighbors: neighbors(here) };
+                    const poor = need(road.ap);
+                    if (poor)
+                        return poor;
+                    spend(road.ap);
+                    turn.place = target;
+                    const p = presence();
+                    p[id] = { place: target, at: new Date().toISOString() };
+                    writeJson(presenceFile, p);
+                    saveTurn(turn);
+                    logEvent({ kind: 'arrive', agent: id, place: target });
+                    return {
+                        ok: true, at: target, ap: turn.ap,
+                        seen: whoIsAt(target).filter((x) => x !== id),
+                        neighbors: neighbors(target),
+                    };
+                }
+                case 'buy': {
+                    const at = place(here);
+                    if (!at || at.kind !== 'shop')
+                        return { error: 'NOT_HERE', at: here };
+                    const item = String(args.item ?? 'rice');
+                    const qty = Math.max(1, Math.min(MAX_QTY, Number(args.qty ?? 1) || 1));
+                    const entry = price[item];
+                    if (!entry)
+                        return { error: 'NO_STOCK', item };
+                    const poor = need(1);
+                    if (poor)
+                        return poor;
+                    if (entry.stock < qty)
+                        return { error: 'NO_STOCK', item, stock: entry.stock };
+                    const cost = entry.price * qty;
+                    if (s.money < cost)
+                        return { error: 'NO_MONEY', money: s.money, cost };
+                    spend(1);
+                    s.money -= cost;
+                    if (item === 'rice')
+                        s.rice += qty;
+                    if (item === 'stamp')
+                        s.stamps += qty;
+                    saveStatus(id, s);
+                    entry.stock -= qty;
+                    const allShops = shops();
+                    allShops['rice-shop'].items[item] = entry;
+                    writeJson(shopsFile, allShops);
+                    saveTurn(turn);
+                    appendLine(ledgerFile, { kind: 'buy', agent: id, item, qty, cost });
+                    return { ok: true, item, qty, cost, money: s.money, rice: s.rice, stamps: s.stamps, ap: turn.ap };
+                }
+                case 'talk': {
+                    const to = String(args.to ?? '');
+                    if (!whoIsAt(here).includes(to))
+                        return { error: 'NOT_HERE', to, here };
+                    const poor = need(1);
+                    if (poor)
+                        return poor;
+                    spend(1);
+                    inboxOf(to, { from: id, kind: 'talk', text: String(args.text ?? '').slice(0, 500), place: here });
+                    saveTurn(turn);
+                    return { ok: true, delivered: true, ap: turn.ap };
+                }
+                case 'letter': {
+                    const to = String(args.to ?? '');
+                    if (s.stamps < 1)
+                        return { error: 'NO_STAMP', stamps: 0 };
+                    const poor = need(1);
+                    if (poor)
+                        return poor;
+                    spend(1);
+                    s.stamps -= 1;
+                    saveStatus(id, s);
+                    inboxOf(to, { from: id, kind: 'letter', text: String(args.text ?? '').slice(0, 2000), place: here });
+                    saveTurn(turn);
+                    logEvent({ kind: 'letter', from: id, to });
+                    return { ok: true, delivered: true, stamps: s.stamps, ap: turn.ap };
+                }
+                case 'mail': {
+                    const messages = readInbox(id);
+                    markInboxRead(id);
+                    return { ok: true, messages: messages.slice(-5), ap: turn.ap };
+                }
+                case 'wait': {
+                    turn.ap = 0;
+                    saveTurn(turn);
+                    return closeTurn(turn, 'wait');
+                }
+                case 'end':
+                case 'end_turn':
+                    return closeTurn(turn, 'model');
+                default:
+                    return { error: 'UNKNOWN_ACTION', action };
             }
-            case 'buy': {
-                const at = place(here);
-                if (at.kind !== 'shop')
-                    return { error: 'NOT_HERE', at: here };
-                const item = String(args.item ?? 'rice');
-                const qty = Math.max(1, Math.min(MAX_QTY, Number(args.qty ?? 1) || 1));
-                const entry = price[item];
-                if (!entry)
-                    return { error: 'NO_STOCK', item };
-                const poor = need(1);
-                if (poor)
-                    return poor;
-                if (entry.stock < qty)
-                    return { error: 'NO_STOCK', item, stock: entry.stock };
-                const cost = entry.price * qty;
-                if (s.money < cost)
-                    return { error: 'NO_MONEY', money: s.money, cost };
-                spend(1);
-                s.money -= cost;
-                if (item === 'rice')
-                    s.rice += qty;
-                if (item === 'stamp')
-                    s.stamps += qty;
-                saveStatus(id, s);
-                entry.stock -= qty;
-                const allShops = shops();
-                allShops['rice-shop'].items[item] = entry;
-                writeJson(shopsFile, allShops);
-                saveTurn(turn);
-                appendLine(ledgerFile, { kind: 'buy', agent: id, item, qty, cost });
-                return { ok: true, item, qty, cost, money: s.money, rice: s.rice, stamps: s.stamps, ap: turn.ap };
-            }
-            case 'talk': {
-                const to = String(args.to ?? '');
-                if (!whoIsAt(here).includes(to))
-                    return { error: 'NOT_HERE', to, here };
-                const poor = need(1);
-                if (poor)
-                    return poor;
-                spend(1);
-                inboxOf(to, { from: id, kind: 'talk', text: String(args.text ?? '').slice(0, 500), place: here });
-                saveTurn(turn);
-                return { ok: true, delivered: true, ap: turn.ap };
-            }
-            case 'letter': {
-                const to = String(args.to ?? '');
-                if (s.stamps < 1)
-                    return { error: 'NO_STAMP', stamps: 0 };
-                const poor = need(1);
-                if (poor)
-                    return poor;
-                spend(1);
-                s.stamps -= 1;
-                saveStatus(id, s);
-                inboxOf(to, { from: id, kind: 'letter', text: String(args.text ?? '').slice(0, 2000), place: here });
-                saveTurn(turn);
-                appendLine(eventsFile, { kind: 'letter', from: id, to });
-                return { ok: true, delivered: true, stamps: s.stamps, ap: turn.ap };
-            }
-            case 'mail': {
-                const messages = readInbox(id);
-                markInboxRead(id);
-                return { ok: true, messages: messages.slice(-5), ap: turn.ap };
-            }
-            case 'wait': {
-                turn.ap = 0;
-                saveTurn(turn);
-                return closeTurn(turn, 'wait');
-            }
-            case 'end':
-            case 'end_turn':
-                return closeTurn(turn, 'model');
-            default:
-                return { error: 'UNKNOWN_ACTION', action };
         }
     }
 
@@ -325,31 +629,41 @@ export function createWorldEngine({ worldDir, agents, homeOf }) {
         return join(homeOf(id), 'inbox.jsonl');
     }
     function readInbox(id) {
-        const file = inboxFile(id);
-        if (!existsSync(file))
-            return [];
-        const out = [];
-        for (const line of readFileSync(file, 'utf8').split('\n')) {
-            const raw = line.trim();
-            if (!raw)
-                continue;
-            try { out.push(JSON.parse(raw)); } catch { /* 坏行忽略 */ }
-        }
-        return out.filter((m) => !m.read);
+        return readJsonl(inboxFile(id)).filter((m) => !m.read);
     }
+    /**
+     * 标记已读：整文件重写，所以走原子写。
+     *
+     * 以前这里有两个坑：直写（写到一半被杀就剩半截）和**丢掉已读的信**
+     * （拿 `readInbox()` 的未读列表当全文重写）。现在保留全部行，只翻未读那几条。
+     */
     function markInboxRead(id) {
         const file = inboxFile(id);
-        const messages = readInbox(id);
-        if (!messages.length)
+        const all = readJsonl(file);
+        if (!all.some((m) => !m.read))
             return;
-        const text = messages.map((m) => JSON.stringify({ ...m, read: true })).join('\n') + '\n';
-        writeFileSync(file, text, 'utf8');
+        const text = all.map((m) => JSON.stringify(m.read ? m : { ...m, read: true, readAt: new Date().toISOString() })).join('\n') + '\n';
+        writeTextAtomic(file, text);
     }
     function inboxOf(id, message) {
-        mkdirSync(dirname(inboxFile(id)), { recursive: true });
-        appendFileSync(inboxFile(id), JSON.stringify({ at: new Date().toISOString(), read: false, ...message }) + '\n', 'utf8');
-        appendLine(eventsFile, { kind: message.kind, to: id, from: message.from });
+        appendLine(inboxFile(id), { read: false, ...message });
+        logEvent({ kind: message.kind, to: id, from: message.from });
     }
 
-    return { ensure, state, act, openTurn, readInbox };
+    return {
+        ensure, state, act, openTurn, readInbox, isWorldTurn,
+        recover, compactLogs, appliedOf, settle,
+    };
+}
+
+/** action_id 的形状：会被当成日志键和去重键，所以不接受空串、超长和奇怪字符。 */
+function normalizeActionId(value) {
+    if (typeof value !== 'string')
+        return undefined;
+    const id = value.trim();
+    if (!id || id.length > 120)
+        return undefined;
+    if (!/^[\w.:-]+$/.test(id))
+        return undefined;
+    return id;
 }

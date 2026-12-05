@@ -101,13 +101,32 @@ function validId(value) {
     return typeof value === 'string' && /^[\w.-]+$/.test(value) && value !== '.' && value !== '..';
 }
 
+/** 去掉 UTF-8 BOM：Windows 上 PowerShell 5.1 的 `Set-Content -Encoding UTF8` 会写。 */
+function stripBom(text) {
+    return text.charCodeAt(0) === 0xFEFF ? text.slice(1) : text;
+}
+
 function readJson(file) {
     try {
-        return JSON.parse(readFileSync(file, 'utf8'));
+        return JSON.parse(stripBom(readFileSync(file, 'utf8')));
     }
     catch {
         return undefined;
     }
+}
+
+/**
+ * 原子写：临时文件 → rename。
+ *
+ * 控制台和调度器都在写世界文件，而引擎随时可能在读同一个文件。
+ * `writeFileSync` 直写会让读者看到半截 JSON（`readJson` 静默返回 undefined，
+ * 看起来就像「回合没了」「世界被重置」）。rename 在同一卷上是原子的。
+ */
+function writeFileAtomic(file, text) {
+    mkdirSync(dirname(file), { recursive: true });
+    const tmp = `${file}.tmp-${process.pid}`;
+    writeFileSync(tmp, text, 'utf8');
+    renameSync(tmp, file);
 }
 
 /** 新建一个角色：家目录、token、工作区；DSH 工作区与会话由调用方补 */
@@ -1489,7 +1508,7 @@ function slotsFile() {
     return join(baseRoot(), 'data', 'slots.json');
 }
 function readJsonSafe(file) {
-    try { return JSON.parse(readFileSync(file, 'utf8')); } catch { return undefined; }
+    try { return JSON.parse(stripBom(readFileSync(file, 'utf8'))); } catch { return undefined; }
 }
 function loadSchedule() {
     const raw = readJsonSafe(settingsFile()) ?? {};
@@ -1775,7 +1794,7 @@ function readPersonaFields(world, agent, meta) {
     const jsonFile = join(home, 'persona.json');
     if (existsSync(jsonFile)) {
         try {
-            const parsed = JSON.parse(readFileSync(jsonFile, 'utf8'));
+            const parsed = JSON.parse(stripBom(readFileSync(jsonFile, 'utf8')));
             const fields = {};
             for (const layer of PERSONA_LAYERS)
                 fields[layer.key] = String(parsed[layer.key] ?? '');

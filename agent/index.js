@@ -226,14 +226,18 @@ export function apply(ctx) {
             qty: { type: 'number', description: 'buy 数量，默认 1，最多 5' },
             to: { type: 'string', description: 'talk / letter 的对象 agent id' },
             text: { type: 'string', description: 'talk / letter 的内容' },
-        }, async (b, args) => callGateway(b, 'POST', '/v1/world', null, {
+            // 幂等键：网络重试/超时重发时带上同一个 id，世界只会改一次。
+            // 不填也能用（网关照常执行），只是这类重试不再被自动去重。
+            action_id: { type: 'string', description: '可选。同一个逻辑动作重试时复用同一个 id（如 turn-20261205-0800-go-1），避免重复扣 AP/扣钱' },
+        }, async (b, args, exec) => callGateway(b, 'POST', '/v1/world', null, {
             action: args.action,
             place: args.place,
             item: args.item,
             qty: args.qty,
             to: args.to,
             text: args.text,
-        })));
+            action_id: args.action_id,
+        }, exec?.signal)));
 
         tools.register(tool('list_files', '列出我自己的家或世界目录', {
             path: { type: 'string', required: true, description: 'my: 或 world:' },

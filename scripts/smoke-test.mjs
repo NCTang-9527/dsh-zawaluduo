@@ -474,10 +474,14 @@ async function main() {
                 console.log(`  [${item.group}] ${item.name} — ${item.detail}`);
         }
     }
-    process.exit(failed.length === 0 ? 0 : 1);
+    // 用 exitCode 而不是 process.exit()：Windows 上 `process.exit()` 会在 stdout
+    // 还没刷完时强拆 libuv handle，收尾阶段直接 `Assertion failed: !(handle->flags &
+    // UV_HANDLE_CLOSING)` 崩掉（退出码 0xC0000409），把已经算好的结果盖成崩溃。
+    // 设 exitCode 让事件循环自然收干，退出码语义不变。
+    process.exitCode = failed.length === 0 ? 0 : 1;
 }
 
 main().catch((error) => {
     console.error(`冒烟测试自己崩了：${String(error && error.stack || error)}`);
-    process.exit(2);
+    process.exitCode = 2;
 });
