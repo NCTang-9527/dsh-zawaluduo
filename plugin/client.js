@@ -1782,7 +1782,7 @@ animation:none}
         }
 
         /** 设置：不属于世界的全局项（根目录、默认模型） */
-        function WorldConfig({ config, models, onBack, onSaved, setError }) {
+        function WorldConfig({ world, config, models, onBack, onSaved, setError }) {
             const [root, setRoot] = React.useState((config && config.root) || '');
             const [browsing, setBrowsing] = React.useState(false);
             const [modelChoice, setModelChoice] = React.useState(config && config.model ? config.model.provider + '::' + config.model.model : '');
@@ -1792,6 +1792,18 @@ animation:none}
             const [timesText, setTimesText] = React.useState('08:00, 12:30, 19:00');
             const [scheduleOn, setScheduleOn] = React.useState(true);
             const [budgetText, setBudgetText] = React.useState('');
+            // 城主小钟（T2.6）点谁。接口要求 agent 必填，所以这里必须选一个人。
+            const [manualAgent, setManualAgent] = React.useState('');
+            // 角色列表：城主小钟要选一个人。WorldConfig 拿不到 worldData，只能自己拉。
+            const [agents, setAgents] = React.useState([]);
+            React.useEffect(() => {
+                if (!world) return undefined;
+                let alive = true;
+                api('/world', { world })
+                    .then((json) => { if (alive) setAgents(json.agents || []); })
+                    .catch(() => { /* 拉不到就只显示「还没有角色」 */ });
+                return () => { alive = false; };
+            }, [world]);
             const [economy, setEconomy] = React.useState({ ricePrice: '', riceStock: '', stampPrice: '', allowance: '' });
             const [clock, setClock] = React.useState(null);
             const [clockOn, setClockOn] = React.useState(true);
@@ -1904,16 +1916,26 @@ animation:none}
                 }
             };
 
-            const runRoundNow = async () => {
-                if (tickBusy) return;
+            const runRoundNow = async (agentId) => {                if (tickBusy) return;
                 setTickBusy(true); setTickNote('');
                 try {
-                    const json = await post('/schedule/run', {});
+                    // 城主小钟（T2.6）：单人、限量、不结算。不选人就不发请求——
+                    // 接口要求 agent 必填，乱猜一个人比报错更糟。
+                    if (!agentId) {
+                        setTickNote('先选一个角色，再点「立刻跑一轮」');
+                        return;
+                    }
+                    const json = await post('/schedule/run', { agent: agentId });
                     const list = json.results || [];
                     const acted = list.filter((item) => item.ok).length;
                     const failed = list.find((item) => !item.ok);
-                    setTickNote(`跑了一轮：${acted}/${list.length} 个角色动了`
-                        + (failed ? `（${failed.agent}: ${failed.error}）` : ''));
+                    if (failed && failed.error === 'MANUAL_QUOTA') {
+                        setTickNote(`今天的小钟已经用完了（${failed.used}/${failed.quota}）`);
+                    }
+                    else {
+                        setTickNote(`跑了一轮：${acted}/${list.length} 个角色动了`
+                            + (failed ? `（${failed.agent || ''}: ${failed.error}）` : ''));
+                    }
                     await loadSchedule();
                 }
                 catch (e) {
@@ -1990,7 +2012,18 @@ animation:none}
                             onChange: (e) => setBudgetText(e.target.value),
                         }),
                         h('button', { className: 'zw-btn', onClick: saveSchedule, disabled: tickBusy }, tickBusy ? '保存中…' : '保存'),
-                        h('button', { className: 'zw-btn', onClick: runRoundNow, disabled: tickBusy }, '立刻跑一轮')),
+                        h('select', {
+                            className: 'zw-input', style: { flex: '0 0 130px' },
+                            'aria-label': '城主小钟对象', value: manualAgent,
+                            onChange: (e) => setManualAgent(e.target.value),
+                        },
+                            h('option', { value: '' }, agents.length ? '选一个角色…' : '还没有角色'),
+                            ...agents.map((item) => h('option', { key: item.id, value: item.id }, item.name || item.id))),
+                        h('button', {
+                            className: 'zw-btn',
+                            onClick: () => runRoundNow(manualAgent),
+                            disabled: tickBusy || !manualAgent,
+                        }, '立刻跑一轮')),
                     h('div', { className: 'zw-label', style: { marginTop: 6 } }, '商店与零花'),
                     h('div', { className: 'zw-bar' },
                         h('input', { className: 'zw-input', style: { flex: '1 1 100px' }, placeholder: '米价', 'aria-label': '米价', value: economy.ricePrice, onChange: (e) => setEconomy({ ...economy, ricePrice: e.target.value }) }),
@@ -2382,7 +2415,7 @@ animation:none}
                 }
                 if (screen === 'config') {
                     return h(WorldConfig, {
-                        config, models,
+                        world, config, models,
                         onBack: () => setScreen('overview'),
                         onSaved: async () => { await loadAll({ world, screen: 'config' }); },
                         setError,
