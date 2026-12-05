@@ -243,19 +243,23 @@ test('未知动作返回 UNKNOWN_ACTION，不落盘', () => {
 test('每天结算发零花、吃米；饿的时候记事件', () => {
     const w = makeWorld();
     try {
-        openSlot(w.engine, 'a');
-        w.engine.act('a', 'end');
         const statusFile = join(w.homeOf('a'), 'status.json');
+        w.engine.ensure();
         const status = JSON.parse(readFileSync(statusFile, 'utf8'));
         status.rice = 0;
         status.lastSettle = '2026-01-01';
         writeFileSync(statusFile, JSON.stringify(status));
 
-        // 结算跟着「开一个世界回合」走，不再跟着 state() 走：
-        // 否则控制台刷新一下状态就把当天的零花发了，那不是读操作该干的事。
+        // T2.4（2026-12-06 定）：**所有费用统一在回合结束时算**。
+        // 以前是开回合就结账，等于「开了就算过完一天」，回合没走完也照样结了。
         openSlot(w.engine, 'a');
+        const beforeEnd = JSON.parse(readFileSync(statusFile, 'utf8'));
+        assert.equal(beforeEnd.lastSettle, '2026-01-01', '开回合不结账');
+        assert.equal(beforeEnd.money, status.money, '开回合不发钱');
+
+        w.engine.act('a', 'end');
         const after = JSON.parse(readFileSync(statusFile, 'utf8'));
-        assert.notEqual(after.lastSettle, '2026-01-01', '结算日期已更新');
+        assert.notEqual(after.lastSettle, '2026-01-01', '关回合才结账');
         assert.ok(after.money > status.money, '发了零花');
         assert.equal(after.rice, 0, '本来就没米，不会变负');
 
@@ -278,6 +282,8 @@ test('买和零花都记进账本', () => {
         openSlot(w.engine, 'a');
         w.engine.act('a', 'go', { place: 'rice-shop' });
         w.engine.act('a', 'buy', { item: 'rice', qty: 1 });
+        // T2.4：结账在关回合时
+        w.engine.act('a', 'end');
         const ledger = readFileSync(join(w.worldDir, 'ledger.jsonl'), 'utf8');
         assert.match(ledger, /"kind":"allowance"/, '跨天结算要记零花');
         assert.match(ledger, /"kind":"buy"/, '买东西要记账');
@@ -323,16 +329,21 @@ test('user 回合不触发每日结算（半夜聊天不会提前发零花）', 
         const moneyBefore = status.money;
         writeFileSync(statusFile, JSON.stringify(status));
 
-        w.engine.state('a'); // user 回合
+        w.engine.state('a'); // 纯读，user 回合
         const after = JSON.parse(readFileSync(statusFile, 'utf8'));
-        assert.equal(after.lastSettle, '2026-01-01', '对话回合不结算');
+        assert.equal(after.lastSettle, '2026-01-01', '读状态不结算');
         assert.equal(after.money, moneyBefore, '没发零花');
 
-        // 换成世界回合就该结算
+        // user 回合即使关掉也不结算
+        w.engine.openTurn('a', { kind: 'user' });
+        w.engine.act('a', 'end');
+        assert.equal(JSON.parse(readFileSync(statusFile, 'utf8')).lastSettle, '2026-01-01', 'user 回合关掉也不结账');
+
+        // 换成世界回合、关掉才结算（T2.4）
         openSlot(w.engine, 'a');
-        w.engine.state('a');
+        w.engine.act('a', 'end');
         const settled = JSON.parse(readFileSync(statusFile, 'utf8'));
-        assert.notEqual(settled.lastSettle, '2026-01-01', '世界回合照常结算');
+        assert.notEqual(settled.lastSettle, '2026-01-01', '世界回合关掉才结算');
     }
     finally { w.cleanup(); }
 });

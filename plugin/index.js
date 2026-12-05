@@ -1568,6 +1568,34 @@ function readDayCheckpoint(world, day) {
 }
 
 /**
+ * 把计划钟点同步进世界级 settings（T2.4）。
+ *
+ * 为什么要抄一份：节奏表在**根** `<root>/settings.json` 的 `schedule.times`，
+ * 而房租是**世界**自己的经济规则，引擎（`gateway/world.mjs`）只读
+ * `<world>/settings.json`，它压根不知道插件把钟点配在哪儿。
+ * 与其让引擎去猜根目录结构（它会因此和插件耦合），不如开拍前把这一个字段抄过去。
+ *
+ * 只在真的变了时才写盘——每拍都写会让 mtime 一直跳，排错时看不出谁动过什么。
+ */
+function syncBeatTimes(world, times) {
+    try {
+        const file = worldPath(world, 'settings.json');
+        const current = readJsonSafe(file) ?? {};
+        const next = Array.isArray(times) ? times.slice() : [];
+        const same = Array.isArray(current.beatTimes)
+            && current.beatTimes.length === next.length
+            && current.beatTimes.every((time, index) => time === next[index]);
+        if (same)
+            return false;
+        writeFileAtomic(file, JSON.stringify({ ...current, beatTimes: next }, null, 2) + '\n');
+        return true;
+    }
+    catch {
+        return false;
+    }
+}
+
+/**
  * T2.9：会话中断检测 + 可选自动续接。
  *
  * 只处理**一种**中断：`UNRESOLVED`（有 sessionId 但 resolveAgent 拿不到，
@@ -2113,6 +2141,10 @@ async function runSlotLocked(ctx, slot, options = {}) {
         });
         if (!order.length)
             continue;
+        // T2.4：把计划钟点写进世界 settings，引擎靠它当房租的分母。
+        // 引擎读的是 `<world>/settings.json`，而节奏表在根 `<root>/settings.json`——
+        // 两个文件、两个用途，引擎不认识节奏，所以每次开拍前同步一次。
+        syncBeatTimes(world, schedule.times);
         const startedAt = new Date().toISOString();
         // 先落盘再跑：进程如果在第一个居民身上就被杀，名册里至少留下「这一拍开过、排了谁」
         openBeat(baseRoot(), world, { slotKey, slot, kind: isManual ? 'manual' : 'slot', order, startedAt });

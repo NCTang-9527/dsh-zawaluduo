@@ -16,7 +16,7 @@
  * 模型只提交动作，规则和数据都在这里。
  */
 import { existsSync } from 'node:fs';
-import { join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 
 import { appendLine, compactJsonl, readJson, readJsonl, writeJson, writeTextAtomic } from './io.mjs';
 
@@ -24,6 +24,8 @@ const DEFAULT_AP = 10;
 const DEFAULT_RICE_PRICE = 5;
 const DEFAULT_STAMP_PRICE = 2;
 const DEFAULT_ALLOWANCE = 10;
+/** 房租（元/天，T2.4）。按「当日钟数 ÷ 计划钟数」折算后收。 */
+const DEFAULT_RENT_PER_DAY = 3;
 const MAX_QTY = 5;
 /**
  * 回合类型。
@@ -146,7 +148,17 @@ export function createWorldEngine({ worldDir, agents, homeOf }) {
     const map = () => readJson(mapFile);
     const presence = () => readJson(presenceFile) ?? {};
     const shops = () => readJson(shopsFile) ?? {};
-    const settings = () => ({ ap: DEFAULT_AP, allowance: DEFAULT_ALLOWANCE, mealsPerDay: 1, ...(readJson(settingsFile) ?? {}) });
+    const settings = () => ({
+        ap: DEFAULT_AP,
+        allowance: DEFAULT_ALLOWANCE,
+        mealsPerDay: 1,
+        // T2.4：房租（元/天）。默认 3；只在关回合结账时收，按当日钟数比例折。
+        rentPerDay: DEFAULT_RENT_PER_DAY,
+        // 计划钟数：决定房租的分母。引擎不认识插件的节奏表，
+        // 所以插件每次开拍前会把它写进 world settings（`writeBeatTimes`）。
+        beatTimes: [],
+        ...(readJson(settingsFile) ?? {}),
+    });
     const place = (id) => (map()?.places ?? []).find((p) => p.id === id);
     const statusFile = (id) => join(homeOf(id), 'status.json');
     const status = (id) => readJson(statusFile(id)) ?? { rice: 0, money: 0, stamps: 0, lastSettle: today() };
@@ -242,10 +254,9 @@ export function createWorldEngine({ worldDir, agents, homeOf }) {
                 existing.slotKey = key;
                 existing.openedAt = new Date().toISOString();
                 saveTurn(existing);
-                // 结算统一走下面那一道，这里不再单独调，免得两条路径渐渐长歪
-                return settleIfLiving(existing);
+                return existing;
             }
-            return settleIfLiving(existing);
+            return existing;
         }
         const kind = TURN_KINDS.has(options.kind) ? options.kind : 'user';
         // AP 只发给**能行动**的回合：slot 和 manual。
@@ -267,36 +278,51 @@ export function createWorldEngine({ worldDir, agents, homeOf }) {
             turn.slotKey = key;
         writeJson(turnFile(id), turn);
         logEvent({ kind: 'turn/open', agent: id, place: turn.place, ap: turn.ap, turnKind: turn.kind, slotKey: turn.slotKey });
-        return settleIfLiving(turn);
-    }
-
-    /**
-     * 只在「会过日子」的回合上结算，然后原样返回回合。
-     *
-     * 以前这段写在两条路径上（新开一个、以及 user→slot 升级），
-     * 结果是**复用已有 slot 回合时不结算**——先开一个 user 回合、再升级成 slot 的路径
-     * 恰好是唯一记得结算的那条，其余全漏。现在收敛成一个函数，两个出口都走它。
-     */
-    function settleIfLiving(turn) {
-        // slot 和 summary 都算：总结回合是「这一天到此为止」，本来就该在这里结账。
-        // user 不算（半夜聊两句不该发钱）；manual 也不算（城主小钟不是新的一天）。
-        if (isLivingTurn(turn))
-            settle(turn.id);
+        // 开回合**不结账**（T2.4）：所有费用统一在 closeTurn 里算。
+        // 以前开拍就吃米发零花，等于「开了就算过完一天」，回合没走完也照样结了。
         return turn;
     }
+
     function saveTurn(turn) {
         writeJson(turnFile(turn.id), turn);
     }
+    /**
+     * 关回合 —— **所有费用都在这里结**（T2.4，2026-12-06 定）。
+     *
+     * 以前结算是「开回合时」做的：一开拍就吃米、发零花、扣房租。那样有两个问题：
+     *   1. 回合没走完（进程被杀、模型挂住）也照样结了一次账，等于「开了就算过完一天」；
+     *   2. 结算点散在 openTurn 的几条分支里，漏一条就少结一次（上一轮就真的漏了
+     *      「复用已开回合」那条路径）。
+     * 现在统一收到这里：**回合真正收尾的那一刻**才算账，一个出口，不可能漏。
+     *
+     * `settle()` 自己按 `lastSettle` 去重，所以同一天关几次回合也只结一次。
+     */
     function closeTurn(turn, reason) {
         turn.closedAt = new Date().toISOString();
         turn.closeReason = reason;
         saveTurn(turn);
         logEvent({ kind: 'turn/close', agent: turn.id, reason, ap: turn.ap, slotKey: turn.slotKey });
+        // 关回合即结账。`user` 回合不算（半夜聊两句不该发钱），
+        // `manual` 也不算（城主小钟不是新的一天）——判断在 isLivingTurn 里。
+        if (isLivingTurn(turn))
+            settle(turn.id);
         return { ok: true, turnEnd: true, reason, ap: turn.ap };
     }
 
-    // ---------- 每天结算 ----------
+    // ---------- 每天结算 / 房租（T2.4） ----------
 
+    /**
+     * 结算：吃米、发零花、交房租。
+     *
+     * 三条口径（2026-12-06 定）：
+     *   - **米按天数**：跨了几天吃几袋，没有就饿着（记 `hungry`）；
+     *   - **零花当天首钟**：`allowance` 一天只发一次，靠 `lastSettle` 去重；
+     *   - **房租按「当日钟数 ÷ 计划钟数」折算**：没跑的那几拍不收钱。
+     *     「今天没开电脑」不该白交一天房租。
+     *
+     * 房租进 `<world>/settings.json` 的 `rentPerDay`（默认 3），
+     * 收款方是 `city`——T6.7 的城主钱包以后再接，现在只记账。
+     */
     function settle(id) {
         const s = status(id);
         const day = today();
@@ -309,16 +335,68 @@ export function createWorldEngine({ worldDir, agents, homeOf }) {
         const eaten = Math.min(s.rice, meals);
         s.rice -= eaten;
         const hungry = meals > eaten;
-        const allowance = settings().allowance;
+        const cfg = settings();
+        const allowance = cfg.allowance;
         if (allowance > 0) {
             s.money += allowance;
             appendLine(ledgerFile, { kind: 'allowance', agent: id, amount: allowance, days });
+        }
+        // 房租：按这一天真正跑过的拍数折。`settle` 只在关回合时调用，
+        // 所以「今天跑了几拍」直接数名册；名册还没写（老世界）就按满额收。
+        const rent = rentOf(cfg, id, day);
+        if (rent > 0) {
+            // 钱不够就欠着——先记负数，别静默免掉（免掉等于房租不存在）
+            s.money -= rent;
+            appendLine(ledgerFile, { kind: 'rent', agent: id, amount: rent, to: 'city', day });
         }
         s.lastSettle = day;
         saveStatus(id, s);
         if (hungry)
             logEvent({ kind: 'hungry', agent: id, rice: s.rice });
+        if (rent > 0)
+            logEvent({ kind: 'rent', agent: id, amount: rent });
         return s;
+    }
+
+    /** 这一天的房租金额：满额按「跑过的拍 ÷ 计划拍」折。 */
+    function rentOf(cfg, id, day) {
+        const perDay = Number(cfg.rentPerDay);
+        if (!Number.isFinite(perDay) || perDay <= 0)
+            return 0;
+        const planned = Array.isArray(cfg.beatTimes) ? cfg.beatTimes.length : 0;
+        if (planned <= 0)
+            return 0;
+        const ran = countRanBeatsOf(day, id);
+        if (ran <= 0)
+            return 0;
+        const ratio = Math.min(1, ran / planned);
+        return Math.round(perDay * ratio * 100) / 100;
+    }
+
+    /**
+     * 这一天这个人真正跑过几拍。
+     *
+     * 名册在 `<root>/data/roster/<world>/<day>.json`——注意它**不在 worldDir 底下**，
+     * 而是和 `data/spend.json` 一样挂在世界根上（`plugin/lib/roster.mjs` 定的）。
+     * 所以这里从 worldDir 往上退两层：`<root>/worlds/<world>` → `<root>`。
+     *
+     * 读不到就退回「1」——宁可少收，也别因为名册还没建就按满额收。
+     */
+    function countRanBeatsOf(day, id) {
+        const rootDir = dirname(dirname(worldDir));
+        const worldId = basename(worldDir);
+        const file = join(rootDir, 'data', 'roster', worldId, `${day}.json`);
+        const roster = readJson(file);
+        if (!roster || !roster.beats || typeof roster.beats !== 'object')
+            return 1;
+        let ran = 0;
+        for (const beat of Object.values(roster.beats)) {
+            const entry = beat && beat.entries ? beat.entries[id] : undefined;
+            if (entry && entry.status === 'ran')
+                ran += 1;
+        }
+        // 名册里没有这个人（老数据）→ 当 1 拍，别按 0 免租
+        return ran > 0 ? ran : 1;
     }
 
     // ---------- 日志 ----------

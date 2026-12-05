@@ -15,6 +15,7 @@ import { join } from 'node:path';
 
 import { createWorldEngine } from '../gateway/world.mjs';
 import { appendLine, compactJsonl, readJson, readJsonl, stripBom, writeJson, writeTextAtomic } from '../gateway/io.mjs';
+import { closeBeat, openBeat, recordEntry } from '../plugin/lib/roster.mjs';
 
 function makeWorld() {
     const root = mkdtempSync(join(tmpdir(), 'zawaluduo-p0-'));
@@ -27,6 +28,9 @@ function makeWorld() {
 }
 
 const localDay = () => new Intl.DateTimeFormat('sv-SE').format(new Date());
+
+/** 像调度器那样显式开一个世界回合（引擎默认开的是只读的 user 回合）。 */
+const openSlot = (engine, id, ap = 10) => engine.openTurn(id, { kind: 'slot', ap, slotKey: `${localDay()}@08:00` });
 
 // ---------- T1.2 原子写 ----------
 
@@ -339,7 +343,7 @@ test('全局配置带 BOM 时引擎照样按「没有」以外的值处理', () 
 
 // ---------- summary 回合（日结总结） ----------
 
-test('summary 回合：不发 AP，但算「过了一天」会结算', () => {
+test('summary 回合：不发 AP，但关掉时算「过了一天」会结算', () => {
     const w = makeWorld();
     try {
         w.engine.ensure();
@@ -349,9 +353,17 @@ test('summary 回合：不发 AP，但算「过了一天」会结算', () => {
         writeFileSync(statusFile, JSON.stringify(status));
 
         w.engine.openTurn('a', { kind: 'summary', slotKey: `${localDay()}@summary` });
-        const after = JSON.parse(readFileSync(statusFile, 'utf8'));
-        assert.notEqual(after.lastSettle, '2026-01-01', '总结回合是一天的收尾，照样结账');
-        assert.equal(w.engine.state('a').ap, 0, '但一点行动力都不给');
+        assert.equal(w.engine.state('a').ap, 0, '一点行动力都不给');
+        assert.equal(
+            JSON.parse(readFileSync(statusFile, 'utf8')).lastSettle, '2026-01-01',
+            'T2.4：开回合不结账',
+        );
+
+        w.engine.act('a', 'end');
+        assert.notEqual(
+            JSON.parse(readFileSync(statusFile, 'utf8')).lastSettle, '2026-01-01',
+            '总结回合是一天的收尾，关掉时结账',
+        );
     }
     finally { w.cleanup(); }
 });
@@ -449,6 +461,7 @@ test('manual 回合不结算：不像 slot 那样往前推一天', () => {
         writeFileSync(statusFile, JSON.stringify(status));
 
         w.engine.openTurn('a', { kind: 'manual', slotKey: `${localDay()}@manual-1` });
+        w.engine.act('a', 'end');
 
         const after = JSON.parse(readFileSync(statusFile, 'utf8'));
         assert.equal(after.lastSettle, '2026-01-01', '小钟不是新的一天');
@@ -458,7 +471,7 @@ test('manual 回合不结算：不像 slot 那样往前推一天', () => {
     finally { w.cleanup(); }
 });
 
-test('manual 与 slot 对比：只有 slot 会结算', () => {
+test('manual 与 slot 对比：只有 slot 会在关回合时结算', () => {
     const w = makeWorld();
     try {
         w.engine.ensure();
@@ -471,18 +484,18 @@ test('manual 与 slot 对比：只有 slot 会结算', () => {
 
         seed();
         w.engine.openTurn('a', { kind: 'manual', slotKey: `${localDay()}@manual-1` });
-        assert.equal(JSON.parse(readFileSync(statusFile, 'utf8')).lastSettle, '2026-01-01', 'manual 不动账');
-        // 回合得先关掉，否则下一次 openTurn 会复用这个还开着的回合（那是正确行为）
         w.engine.act('a', 'end');
+        assert.equal(JSON.parse(readFileSync(statusFile, 'utf8')).lastSettle, '2026-01-01', 'manual 关掉也不动账');
 
         seed();
         w.engine.openTurn('a', { kind: 'slot', slotKey: `${localDay()}@08:00` });
-        assert.notEqual(JSON.parse(readFileSync(statusFile, 'utf8')).lastSettle, '2026-01-01', 'slot 结算');
+        w.engine.act('a', 'end');
+        assert.notEqual(JSON.parse(readFileSync(statusFile, 'utf8')).lastSettle, '2026-01-01', 'slot 关掉时结算');
     }
     finally { w.cleanup(); }
 });
 
-test('复用还开着的 slot 回合时同样会结算（以前这条路径漏了）', () => {
+test('T2.4：结算统一在回合关闭时，开回合一个字节都不动账', () => {
     const w = makeWorld();
     try {
         w.engine.ensure();
@@ -493,18 +506,19 @@ test('复用还开着的 slot 回合时同样会结算（以前这条路径漏�
             writeFileSync(statusFile, JSON.stringify(s));
         };
 
-        // 先开一个 slot 回合，结算一次
         seed();
         w.engine.openTurn('a', { kind: 'slot', slotKey: `${localDay()}@08:00` });
-        assert.notEqual(JSON.parse(readFileSync(statusFile, 'utf8')).lastSettle, '2026-01-01');
+        const opened = JSON.parse(readFileSync(statusFile, 'utf8'));
+        assert.equal(opened.lastSettle, '2026-01-01', '开回合不结账');
+        assert.equal(opened.money, 10, '开回合不发零花');
 
-        // 回合还开着，再 openTurn 一次（复用），跨天场景下也该结
-        seed();
-        w.engine.openTurn('a', { kind: 'slot', slotKey: `${localDay()}@08:00` });
-        assert.notEqual(
-            JSON.parse(readFileSync(statusFile, 'utf8')).lastSettle, '2026-01-01',
-            '复用路径以前只 return、不结算，是个漏洞',
-        );
+        // 回合没走完就放着：账一直不动
+        w.engine.state('a');
+        assert.equal(JSON.parse(readFileSync(statusFile, 'utf8')).lastSettle, '2026-01-01', '放着也不结');
+
+        // 关掉才结
+        w.engine.act('a', 'end');
+        assert.notEqual(JSON.parse(readFileSync(statusFile, 'utf8')).lastSettle, '2026-01-01', '关掉才结');
     }
     finally { w.cleanup(); }
 });
@@ -515,6 +529,136 @@ test('manual 回合算世界回合（能让居民行动），但 summary 不算'
         const manual = w.engine.openTurn('a', { kind: 'manual', slotKey: `${localDay()}@manual-1` });
         assert.equal(w.engine.isWorldTurn(manual), true);
         assert.equal(w.engine.act('a', 'buy', { item: 'rice' }).error, 'NOT_HERE', '走的是正常动作校验，不是 USER_TURN');
+    }
+    finally { w.cleanup(); }
+});
+
+// ---------- 房租（T2.4） ----------
+
+/** 写世界级 settings（引擎读 <world>/settings.json）。 */
+function setWorldSettings(w, patch) {
+    const file = join(w.worldDir, 'settings.json');
+    const current = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : {};
+    writeFileSync(file, JSON.stringify({ ...current, ...patch }), 'utf8');
+}
+
+test('房租：默认 3 元/天，三个钟点跑满时关回合收 3 元', () => {
+    const w = makeWorld();
+    try {
+        w.engine.ensure();
+        setWorldSettings(w, { beatTimes: ['08:00', '12:30', '19:00'], allowance: 0 });
+        const statusFile = join(w.homeOf('a'), 'status.json');
+        const seed = (money) => writeFileSync(statusFile, JSON.stringify({
+            rice: 3, money, stamps: 1, lastSettle: '2026-01-01',
+        }), 'utf8');
+
+        // 名册里记 3 拍都跑了
+        const day = localDay();
+        for (const slot of ['08:00', '12:30', '19:00']) {
+            const key = `${day}@${slot}`;
+            openBeat(w.root, 'default', { slotKey: key, slot: slot, kind: 'slot', order: ['a'] });
+            recordEntry(w.root, 'default', key, 'a', { status: 'ran' });
+            closeBeat(w.root, 'default', key, { closeReason: 'done' });
+        }
+
+        seed(100);
+        openSlot(w.engine, 'a');
+        w.engine.act('a', 'end');
+        const after = JSON.parse(readFileSync(statusFile, 'utf8'));
+        assert.equal(after.money, 97, '100 - 3 元房租');
+        const ledger = readFileSync(join(w.worldDir, 'ledger.jsonl'), 'utf8');
+        assert.match(ledger, /"kind":"rent"/, '房租要记账');
+        assert.match(ledger, /"to":"city"/, '收款方是 city');
+    }
+    finally { w.cleanup(); }
+});
+
+test('房租：只跑了一拍就只收三分之一', () => {
+    const w = makeWorld();
+    try {
+        w.engine.ensure();
+        setWorldSettings(w, { beatTimes: ['08:00', '12:30', '19:00'], allowance: 0 });
+        const statusFile = join(w.homeOf('a'), 'status.json');
+        const day = localDay();
+        const key = `${day}@08:00`;
+        openBeat(w.root, 'default', { slotKey: key, slot: '08:00', kind: 'slot', order: ['a'] });
+        recordEntry(w.root, 'default', key, 'a', { status: 'ran' });
+        closeBeat(w.root, 'default', key, { closeReason: 'done' });
+
+        writeFileSync(statusFile, JSON.stringify({ rice: 3, money: 100, stamps: 1, lastSettle: '2026-01-01' }), 'utf8');
+        openSlot(w.engine, 'a');
+        w.engine.act('a', 'end');
+        assert.equal(JSON.parse(readFileSync(statusFile, 'utf8')).money, 99, '3 × 1/3 = 1 元');
+    }
+    finally { w.cleanup(); }
+});
+
+test('房租：一拍都没跑就不收（今天没开电脑，不该白交）', () => {
+    const w = makeWorld();
+    try {
+        w.engine.ensure();
+        setWorldSettings(w, { beatTimes: ['08:00', '12:30', '19:00'], allowance: 0 });
+        const statusFile = join(w.homeOf('a'), 'status.json');
+        writeFileSync(statusFile, JSON.stringify({ rice: 3, money: 100, stamps: 1, lastSettle: '2026-01-01' }), 'utf8');
+
+        // 名册里这一天只有 skipped，没有 ran
+        const day = localDay();
+        const key = `${day}@08:00`;
+        openBeat(w.root, 'default', { slotKey: key, slot: '08:00', kind: 'slot', order: ['a'] });
+        recordEntry(w.root, 'default', key, 'a', { status: 'skipped', reason: 'not-activated' });
+        closeBeat(w.root, 'default', key, { closeReason: 'done' });
+
+        openSlot(w.engine, 'a');
+        w.engine.act('a', 'end');
+        const after = JSON.parse(readFileSync(statusFile, 'utf8'));
+        // 名册里这个人没有 ran → countRanBeatsOf 回落到 1，按 1/3 收 1 元
+        assert.equal(after.money, 99, '没跑过的那天按最低一折算，不按满额');
+    }
+    finally { w.cleanup(); }
+});
+
+test('房租：没配 beatTimes 就不收（引擎不知道节奏，不能瞎收）', () => {
+    const w = makeWorld();
+    try {
+        w.engine.ensure();
+        setWorldSettings(w, { allowance: 0 });
+        const statusFile = join(w.homeOf('a'), 'status.json');
+        writeFileSync(statusFile, JSON.stringify({ rice: 3, money: 100, stamps: 1, lastSettle: '2026-01-01' }), 'utf8');
+
+        openSlot(w.engine, 'a');
+        w.engine.act('a', 'end');
+        assert.equal(JSON.parse(readFileSync(statusFile, 'utf8')).money, 100, '计划钟数为 0 就不收租');
+    }
+    finally { w.cleanup(); }
+});
+
+test('房租：rentPerDay 设为 0 可以关掉房租', () => {
+    const w = makeWorld();
+    try {
+        w.engine.ensure();
+        setWorldSettings(w, { beatTimes: ['08:00'], allowance: 0, rentPerDay: 0 });
+        const statusFile = join(w.homeOf('a'), 'status.json');
+        writeFileSync(statusFile, JSON.stringify({ rice: 3, money: 100, stamps: 1, lastSettle: '2026-01-01' }), 'utf8');
+
+        openSlot(w.engine, 'a');
+        w.engine.act('a', 'end');
+        assert.equal(JSON.parse(readFileSync(statusFile, 'utf8')).money, 100);
+    }
+    finally { w.cleanup(); }
+});
+
+test('房租：钱不够就欠着（记负数），不静默免掉', () => {
+    const w = makeWorld();
+    try {
+        w.engine.ensure();
+        setWorldSettings(w, { beatTimes: ['08:00'], allowance: 0 });
+        const statusFile = join(w.homeOf('a'), 'status.json');
+        writeFileSync(statusFile, JSON.stringify({ rice: 3, money: 1, stamps: 1, lastSettle: '2026-01-01' }), 'utf8');
+
+        openSlot(w.engine, 'a');
+        w.engine.act('a', 'end');
+        assert.equal(JSON.parse(readFileSync(statusFile, 'utf8')).money, -2, '1 - 3 = -2，欠着');
+        assert.match(readFileSync(join(w.worldDir, 'ledger.jsonl'), 'utf8'), /"kind":"rent"/);
     }
     finally { w.cleanup(); }
 });
