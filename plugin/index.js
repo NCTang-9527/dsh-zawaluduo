@@ -46,6 +46,10 @@ import {
     readDiary as readDiaryFile, renderFacts, shouldCheckpointOnPressure,
     staleCheckpoints, writeCheckpoint,
 } from './lib/checkpoint.mjs';
+import {
+    DEFAULT_AUTO_RECONNECT, DEFAULT_RECONNECT_LIMIT, HEALTH,
+    healthOf, markReconnected, reconnectBudget, shouldAutoReconnect,
+} from './lib/session-health.mjs';
 
 const PREFIX = '/dsh-zawaluduo';
 const IMAGE_EXT = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif']);
@@ -1360,6 +1364,12 @@ function loadSettings() {
         // T2.7：token 上限。世界总额 + 单居民上限，两头都看。不配就是不限。
         tokenWorldLimit: positive(tokens.worldLimit),
         tokenAgentLimit: positive(tokens.agentLimit),
+        // T2.9：会话中断自动续接。**默认关**——中断只是「今天少一轮」，
+        // 而自动续接判断失误可能半夜连开好几轮、烧掉一整天额度。
+        autoReconnect: raw.autoReconnect === true || DEFAULT_AUTO_RECONNECT,
+        reconnectLimit: positive(raw.reconnectLimit) !== undefined
+            ? Math.floor(raw.reconnectLimit)
+            : DEFAULT_RECONNECT_LIMIT,
         lastClockDay: typeof raw.lastClockDay === 'string' ? raw.lastClockDay : undefined,
         budgetRemindedDay: typeof raw.budgetRemindedDay === 'string' ? raw.budgetRemindedDay : undefined,
     };
@@ -1555,6 +1565,109 @@ function readDayCheckpoint(world, day) {
     if (!root)
         return undefined;
     return readCheckpoint(worldDir(world), day);
+}
+
+/**
+ * T2.9：会话中断检测 + 可选自动续接。
+ *
+ * 只处理**一种**中断：`UNRESOLVED`（有 sessionId 但 resolveAgent 拿不到，
+ * 典型是 DSH 重启后内存里的 agent 没了）。其余三种一律不动手：
+ *   - `MISSING`：没有会话可连，得先去建（建会话要人点，或者走 /agents）；
+ *   - `WORKSPACE_MISMATCH`：连上就是两个角色共用一份上下文，**绝不能自动做**；
+ *   - `OK`：本来就好的。
+ *
+ * `attachSession` 失败同样不重试——08 文档定的：会话是存在的，只是没挂进工作区，
+ * 下次唤醒/开始世界自然会重挂。为它单独跑重试循环是浪费。
+ *
+ * 默认**关**：中断只是「今天少一轮」，而自动续接判断失误可能半夜连开好几轮、
+ * 烧掉一整天额度。要让用户显式打开。
+ *
+ * @returns `{ ok, reconnected, health, reason? }`
+ */
+async function tryReconnectSession(ctx, world, agent, meta, home) {
+    const settings = loadSettings();
+    if (!settings.autoReconnect)
+        return { ok: false, reconnected: false, reason: 'disabled' };
+    let status;
+    try {
+        status = await sessionStatus(ctx, home, meta);
+    }
+    catch (error) {
+        return { ok: false, reconnected: false, reason: String(error && error.message || error) };
+    }
+    const health = healthOf(status);
+    const verdict = shouldAutoReconnect(health, { enabled: settings.autoReconnect });
+    if (!verdict.reconnect)
+        return { ok: false, reconnected: false, health, reason: verdict.reason };
+    // 每日重试上限：防「连不上→重试→再连不上」的死循环烧钱
+    const day = localDay();
+    const used = countReconnects(Object.values(loadRoster(baseRoot(), world, day).beats ?? {})
+        .flatMap((beat) => Object.values(beat.entries ?? {})));
+    const budget = reconnectBudget(used, settings.reconnectLimit ?? DEFAULT_RECONNECT_LIMIT);
+    if (!budget.retry)
+        return { ok: false, reconnected: false, health, reason: budget.reason };
+    // 续接 = 给它挂回工作区，再试一次 resolve
+    try {
+        const registry = ctx.get('workspaceRegistry');
+        if (registry && typeof registry.list === 'function') {
+            const expected = resolve(join(home, 'workspace'));
+            const record = registry.list().find((item) => {
+                try {
+                    return resolve(item.path) === expected;
+                }
+                catch {
+                    return false;
+                }
+            });
+            if (record && typeof record.attachSession === 'function' && meta.sessionId)
+                await record.attachSession(meta.sessionId);
+        }
+        const after = await sessionStatus(ctx, home, meta);
+        const ok = healthOf(after) === HEALTH.OK;
+        if (ok) {
+            try {
+                ctx.logger?.info?.(`dsh-zawaluduo: ${world}/${agent} 的会话已自动续接`);
+            }
+            catch { /* 没日志就算了 */ }
+        }
+        return { ok, reconnected: ok, health: healthOf(after), reason: ok ? undefined : 'reconnect-failed' };
+    }
+    catch (error) {
+        return { ok: false, reconnected: false, health, reason: String(error && error.message || error) };
+    }
+}
+
+/**
+ * T2.9：会话健康巡检。给控制台用，也是冒烟脚本能用的入口。
+ *
+ * 只**看**不改：把所有居民的会话状态归一个类，指出「该人工处理的有哪几个」。
+ */
+async function sessionHealthReport(ctx, world) {
+    const out = [];
+    for (const item of listAgents(world)) {
+        const home = agentDir(world, item.id);
+        const meta = readJsonSafe(join(home, 'agent.json')) ?? {};
+        let status;
+        try {
+            status = await sessionStatus(ctx, home, meta);
+        }
+        catch (error) {
+            status = { id: null, valid: false, reason: String(error && error.message || error) };
+        }
+        const health = healthOf(status);
+        out.push({
+            agent: item.id,
+            name: item.name,
+            health,
+            sessionId: status.id ?? null,
+            attached: status.attached,
+            running: status.running,
+            reason: status.reason ?? null,
+            // 自动续接能不能救它——比单纯报个红黄绿有用
+            autoFixable: shouldAutoReconnect(health, { enabled: true }).reconnect,
+        });
+    }
+    return out;
 }
 
 /**
@@ -2044,11 +2157,23 @@ async function runSlotLocked(ctx, slot, options = {}) {
                 results.push({ world, agent: item.agent, ok: false, error: String(error.message || error) });
                 continue;
             }
+            // T2.9：断了就先试着续接（默认关；只有「解析不出来」那种才动手）
+            let reconnected = false;
             if (!session.valid) {
-                recordEntry(baseRoot(), world, slotKey, item.agent, {
+                const fix = await tryReconnectSession(ctx, world, item.agent, meta, home);
+                if (fix.ok && fix.reconnected) {
+                    reconnected = true;
+                    try {
+                        session = await sessionStatus(ctx, home, meta);
+                    }
+                    catch { /* 还是不行就按没会话处理 */ }
+                }
+            }
+            if (!session.valid) {
+                recordEntry(baseRoot(), world, slotKey, item.agent, markReconnected({
                     status: STATUS.SKIPPED, name: item.name, reason: REASON.NO_SESSION,
                     error: session.reason || 'no-session',
-                });
+                }, reconnected));
                 results.push({ world, agent: item.agent, ok: false, skipped: REASON.NO_SESSION, error: session.reason });
                 markSlot(day, slot, item.agent);
                 continue;
@@ -2142,11 +2267,11 @@ async function runSlotLocked(ctx, slot, options = {}) {
             }
             if (!lastError) {
                 const final = readJsonSafe(file) ?? {};
-                recordEntry(baseRoot(), world, slotKey, agent.id, {
+                recordEntry(baseRoot(), world, slotKey, agent.id, markReconnected({
                     status: STATUS.RAN, name: item.name, attempts,
                     ap: final.ap, closeReason: final.closeReason,
-                });
-                results.push({ world, agent: agent.id, ok: true, closed, ap: final.ap, attempts });
+                }, reconnected));
+                results.push({ world, agent: agent.id, ok: true, closed, ap: final.ap, attempts, reconnected });
             }
             else {
                 results.push({ world, agent: agent.id, ok: false, error: lastError, attempts, closed });
@@ -2919,6 +3044,26 @@ export function apply(ctx) {
                 if (path === '/clock/run' && method === 'POST') {
                     const result = await runClock(ctx, { force: true });
                     sendJson(res, result.ok === false ? 409 : 200, result);
+                    return;
+                }
+                // T2.9：会话健康。只报告、不自动修——该人工处理的那几个要看得见。
+                if (path === '/session-health' && method === 'GET') {
+                    if (!baseRoot()) {
+                        sendJson(res, 409, { error: 'CONFIG_REQUIRED' });
+                        return;
+                    }
+                    const target = url.searchParams.get('world') || world || (listWorlds()[0] ?? '');
+                    if (!validId(target)) {
+                        sendJson(res, 400, { error: 'BAD_WORLD' });
+                        return;
+                    }
+                    const settings = loadSettings();
+                    sendJson(res, 200, {
+                        world: target,
+                        autoReconnect: settings.autoReconnect,
+                        reconnectLimit: settings.reconnectLimit,
+                        agents: await sessionHealthReport(ctx, target),
+                    });
                     return;
                 }
                 // 检查点：一天的事实摘要 + 她当天写的日记（T2.3）
