@@ -50,6 +50,7 @@ import {
     DEFAULT_AUTO_RECONNECT, DEFAULT_RECONNECT_LIMIT, HEALTH,
     healthOf, markReconnected, reconnectBudget, shouldAutoReconnect,
 } from './lib/session-health.mjs';
+import { audit, auditDays, budgetAudit, needsAudit, readAudit } from './lib/audit.mjs';
 
 const PREFIX = '/dsh-zawaluduo';
 const IMAGE_EXT = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif']);
@@ -1568,7 +1569,30 @@ function readDayCheckpoint(world, day) {
 }
 
 /**
- * 把计划钟点同步进世界级 settings（T2.4）。
+ * T2.8：把「创世」级别的动作写进审计。
+ *
+ * 只对 `GENESIS_ACTIONS` 里的动作生效——普通的读写、发说说、看名册都不进，
+ * 否则审计会被噪声淹掉，真出事时反而找不到关键那条。
+ *
+ * 审计失败绝不影响主流程（和网关一致）：记录丢了是次要的，操作本身要能做完。
+ */
+function auditGenesis(ctx, entry) {
+    if (!entry || !needsAudit(entry.action))
+        return undefined;
+    const root = baseRoot();
+    if (!root)
+        return undefined;
+    const record = audit(root, entry);
+    try {
+        if (record)
+            ctx.logger?.info?.(`dsh-zawaluduo: 审计 ${entry.action}${entry.world ? ` world=${entry.world}` : ''}${entry.agent ? ` agent=${entry.agent}` : ''}`);
+    }
+    catch { /* 没日志就算了 */ }
+    return record;
+}
+
+/**
+ * 同步计划钟点进世界级 settings（T2.4）。
  *
  * 为什么要抄一份：节奏表在**根** `<root>/settings.json` 的 `schedule.times`，
  * 而房租是**世界**自己的经济规则，引擎（`gateway/world.mjs`）只读
@@ -3069,11 +3093,39 @@ export function apply(ctx) {
                             patch.dailyBudget = budget;
                         }
                     }
+                    // T2.8：额度是创世级设置，改了必须留痕（尤其是「恢复只能改上限」）
+                    const before = loadSettings();
                     saveSettings(patch);
+                    if (body.dailyBudget !== undefined)
+                        auditGenesis(ctx, budgetAudit({
+                            world: url.searchParams.get('world') || null,
+                            field: 'dailyBudget',
+                            before: before.dailyBudget,
+                            after: patch.dailyBudget,
+                            reason: typeof body.reason === 'string' ? body.reason : undefined,
+                        }));
+                    if (body.tokenWorldLimit !== undefined || body.tokenAgentLimit !== undefined) {
+                        const tokens = { ...(readJsonSafe(settingsFile())?.tokens ?? {}) };
+                        if (body.tokenWorldLimit !== undefined)
+                            tokens.worldLimit = Number(body.tokenWorldLimit) || undefined;
+                        if (body.tokenAgentLimit !== undefined)
+                            tokens.agentLimit = Number(body.tokenAgentLimit) || undefined;
+                        const raw = readJsonSafe(settingsFile()) ?? {};
+                        writeFileAtomic(settingsFile(), JSON.stringify({ ...raw, tokens }, null, 2) + '\n');
+                        auditGenesis(ctx, budgetAudit({
+                            world: url.searchParams.get('world') || null,
+                            field: body.tokenWorldLimit !== undefined ? 'tokenWorldLimit' : 'tokenAgentLimit',
+                            before: before.tokenWorldLimit ?? before.tokenAgentLimit,
+                            after: body.tokenWorldLimit ?? body.tokenAgentLimit,
+                            reason: typeof body.reason === 'string' ? body.reason : undefined,
+                        }));
+                    }
                     sendJson(res, 200, { ok: true });
                     return;
                 }
                 if (path === '/clock/run' && method === 'POST') {
+                    // T2.8：手动开钟会真花钱，留痕
+                    auditGenesis(ctx, { action: 'clock.run', world: url.searchParams.get('world') || null });
                     const result = await runClock(ctx, { force: true });
                     sendJson(res, result.ok === false ? 409 : 200, result);
                     return;
@@ -3096,6 +3148,25 @@ export function apply(ctx) {
                         reconnectLimit: settings.reconnectLimit,
                         agents: await sessionHealthReport(ctx, target),
                     });
+                    return;
+                }
+                // T2.8：审计。创世动作（建删世界/角色、改额度、手动开钟…）都在这里。
+                if (path === '/audit' && method === 'GET') {
+                    if (!baseRoot()) {
+                        sendJson(res, 409, { error: 'CONFIG_REQUIRED' });
+                        return;
+                    }
+                    const wanted = url.searchParams.get('day');
+                    if (wanted && !/^\d{4}-\d{2}-\d{2}$/.test(wanted)) {
+                        sendJson(res, 400, { error: 'BAD_DAY', message: 'day 要写成 YYYY-MM-DD' });
+                        return;
+                    }
+                    const days = auditDays(baseRoot());
+                    const day = wanted || days[0] || localDay();
+                    const rows = readAudit(baseRoot(), day);
+                    // 只看创世动作：审计文件里也可能有别的写入者（网关），别混着返回
+                    const genesis = rows.filter((row) => row && needsAudit(row.action));
+                    sendJson(res, 200, { days, day, total: rows.length, genesis });
                     return;
                 }
                 // 检查点：一天的事实摘要 + 她当天写的日记（T2.3）
@@ -3641,6 +3712,8 @@ export function apply(ctx) {
                         sendJson(res, 404, { error: 'NOT_FOUND' });
                         return;
                     }
+                    // T2.8：删角色不可逆（家、日记、相册一起走），必须留痕
+                    auditGenesis(ctx, { action: 'agent.delete', world, agent });
                     sendJson(res, 200, { ok: true, agent });
                     return;
                 }
@@ -3819,6 +3892,8 @@ export function apply(ctx) {
                         const meta = readJson(metaFile) ?? {};
                         writeFileSync(metaFile, JSON.stringify({ ...meta, workspaceId, sessionId, woke, wokeAt: woke ? new Date().toISOString() : undefined, wakeError, wakeEvents }, null, 2) + '\n');
                     }
+                    // T2.8：建角色是创世动作
+                    auditGenesis(ctx, { action: 'agent.create', world: targetWorld, agent: created.id, name: created.name });
                     sendJson(res, 201, {
                         ok: true,
                         agent: { id: created.id, name: created.name },
@@ -3831,8 +3906,7 @@ export function apply(ctx) {
                         wakeEvents,
                         wakeError,
                         sessionError,
-                    });
-                    return;
+                    });                    return;
                 }
                 if (!baseRoot()) {
                     sendJson(res, 409, { error: 'CONFIG_REQUIRED', message: '请先指定世界根目录' });
@@ -3901,6 +3975,10 @@ export function apply(ctx) {
                             createdAgent = { ...createdAgent, sessionError: String(error && error.message || error) };
                         }
                     }
+                    // T2.8：建世界是创世动作（连带的首个角色也记一笔）
+                    auditGenesis(ctx, { action: 'world.create', world: id, name: name || id });
+                    if (createdAgent)
+                        auditGenesis(ctx, { action: 'agent.create', world: id, agent: createdAgent.id, name: createdAgent.name });
                     sendJson(res, 201, {
                         ok: true,
                         world: { id, name: name || id },
