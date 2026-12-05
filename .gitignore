@@ -9,3 +9,7 @@ gateway/config.json
 moments/moments.json
 *.token
 .gateway-token
+
+# 测试脚本误把「世界根」当相对路径时会在仓库里落一份数据树，别让它进库
+/x/
+/worlds/

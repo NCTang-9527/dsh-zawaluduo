@@ -1,0 +1,315 @@
+/**
+ * 检查点模块的单元测试（node:test，零依赖）。
+ *
+ * 检查点的价值全在「不依赖模型」：事实摘要必须能从磁盘**确定性地**算出来。
+ * 所以这里每个断言都对着真文件，而不是 mock。
+ *
+ * 跑：node --test --test-isolation=none tests/checkpoint.test.mjs
+ */
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+import {
+    activeDays, buildFacts, checkpointDays, checkpointFile, hasCheckpoint,
+    readCheckpoint, readDiary, renderFacts, shouldCheckpointOnPressure,
+    staleCheckpoints, turnsOfDay, writeCheckpoint,
+} from '../plugin/lib/checkpoint.mjs';
+
+const DAY = '2026-12-05';
+/** 本地时区：测试要造 `at` 时间戳，得和模块用同一套日历日。 */
+const TZ = Intl.DateTimeFormat().resolvedOptions().timeZone;
+
+/** 造一个 `at` 落在 DAY 的记录时间戳。 */
+function atOnDay(day, hour = 12) {
+    // 用本地时间构造，再转成 UTC ISO——这样 dayOf() 解析回来一定是同一天
+    const [y, m, d] = day.split('-').map(Number);
+    return new Date(y, m - 1, d, hour, 0, 0).toISOString();
+}
+
+function makeWorld() {
+    const root = mkdtempSync(join(tmpdir(), 'zawaluduo-ck-'));
+    const worldDir = join(root, 'worlds', 'default');
+    mkdirSync(join(worldDir, 'homes', 'a', 'diary'), { recursive: true });
+    mkdirSync(join(worldDir, 'homes', 'b', 'diary'), { recursive: true });
+    mkdirSync(join(worldDir, 'turns'), { recursive: true });
+    return { root, worldDir, cleanup: () => rmSync(root, { recursive: true, force: true }) };
+}
+
+function writeEvents(worldDir, records) {
+    writeFileSync(join(worldDir, 'events.jsonl'), records.map((r) => JSON.stringify(r)).join('\n') + '\n', 'utf8');
+}
+
+function writeLedger(worldDir, records) {
+    writeFileSync(join(worldDir, 'ledger.jsonl'), records.map((r) => JSON.stringify(r)).join('\n') + '\n', 'utf8');
+}
+
+function writeTurn(worldDir, id, turn) {
+    writeFileSync(join(worldDir, 'turns', `${id}.json`), JSON.stringify(turn), 'utf8');
+}
+
+// ---------- 事实摘要 ----------
+
+test('buildFacts：从事件里数出行动、走动、说话、寄信、挨饿', () => {
+    const w = makeWorld();
+    try {
+        writeEvents(w.worldDir, [
+            { at: atOnDay(DAY, 8), kind: 'turn/open', agent: 'a', place: 'home-a', ap: 10, turnKind: 'slot' },
+            { at: atOnDay(DAY, 9), kind: 'arrive', agent: 'a', place: 'rice-shop' },
+            { at: atOnDay(DAY, 9), kind: 'talk', from: 'a', to: 'b', agent: 'b' },
+            { at: atOnDay(DAY, 10), kind: 'letter', from: 'b', to: 'a' },
+            { at: atOnDay(DAY, 11), kind: 'hungry', agent: 'b' },
+            { at: atOnDay(DAY, 12), kind: 'turn/open', agent: 'b', place: 'home-b', ap: 10, turnKind: 'slot' },
+        ]);
+        const facts = buildFacts({ worldDir: w.worldDir, day: DAY, agents: ['a', 'b'], timeZone: TZ });
+        assert.deepEqual(facts.acted, ['a', 'b'], '开过回合的才算行动过');
+        assert.deepEqual(facts.moves, [{ agent: 'a', place: 'rice-shop' }]);
+        assert.equal(facts.talks.length, 1);
+        assert.equal(facts.letters.length, 1);
+        assert.deepEqual(facts.hungry, ['b']);
+        assert.equal(facts.factsConfidence, 'from-events');
+        assert.deepEqual(facts.agents, ['a', 'b']);
+    }
+    finally { w.cleanup(); }
+});
+
+test('buildFacts：只算当天，别把别的事件混进来', () => {
+    const w = makeWorld();
+    try {
+        writeEvents(w.worldDir, [
+            { at: atOnDay('2026-12-04', 9), kind: 'arrive', agent: 'a', place: 'dock' },
+            { at: atOnDay(DAY, 9), kind: 'arrive', agent: 'a', place: 'studio' },
+        ]);
+        const facts = buildFacts({ worldDir: w.worldDir, day: DAY, timeZone: TZ });
+        assert.deepEqual(facts.moves, [{ agent: 'a', place: 'studio' }], '前一天的走动不算今天的');
+        assert.equal(facts.events, 1);
+    }
+    finally { w.cleanup(); }
+});
+
+test('buildFacts：钱按 kind 分桶，不把零花和消费混成一个数', () => {
+    const w = makeWorld();
+    try {
+        writeLedger(w.worldDir, [
+            { at: atOnDay(DAY, 8), kind: 'allowance', agent: 'a', amount: 10, days: 1 },
+            { at: atOnDay(DAY, 9), kind: 'buy', agent: 'a', item: 'rice', qty: 2, cost: 10 },
+            { at: atOnDay(DAY, 10), kind: 'buy', agent: 'a', item: 'stamp', qty: 1, cost: 2 },
+        ]);
+        const facts = buildFacts({ worldDir: w.worldDir, day: DAY, timeZone: TZ });
+        assert.equal(facts.spent, 12, '两笔 buy 加起来');
+        assert.equal(facts.earned, 10, '零花单独算');
+        assert.equal(facts.money.buy.count, 2);
+        assert.equal(facts.money.allowance.count, 1);
+    }
+    finally { w.cleanup(); }
+});
+
+test('buildFacts：没走完的回合要记下来（重启补写最有用的信息）', () => {
+    const w = makeWorld();
+    try {
+        writeTurn(w.worldDir, 'a', { id: 'a', day: DAY, kind: 'slot', ap: 7, openedAt: atOnDay(DAY, 8) });
+        writeTurn(w.worldDir, 'b', {
+            id: 'b', day: DAY, kind: 'slot', ap: 3,
+            openedAt: atOnDay(DAY, 8), closedAt: atOnDay(DAY, 8), closeReason: 'model',
+        });
+        const facts = buildFacts({ worldDir: w.worldDir, day: DAY, timeZone: TZ });
+        assert.deepEqual(facts.turns.open, ['a'], '没有 closedAt 的就是没收尾');
+        assert.equal(facts.turns.total, 2);
+        assert.equal(facts.turns.closed, 1);
+    }
+    finally { w.cleanup(); }
+});
+
+test('buildFacts：异常收尾单独列（超时 / 僵尸 / 报错），正常的 end/wait 不算', () => {
+    const w = makeWorld();
+    try {
+        writeEvents(w.worldDir, [
+            { at: atOnDay(DAY, 9), kind: 'turn/close', agent: 'a', reason: 'timeout' },
+            { at: atOnDay(DAY, 10), kind: 'turn/close', agent: 'b', reason: 'model' },
+            { at: atOnDay(DAY, 11), kind: 'turn/close', agent: 'a', reason: 'wait' },
+            { at: atOnDay(DAY, 12), kind: 'turn/close', agent: 'b', reason: 'stale' },
+        ]);
+        const facts = buildFacts({ worldDir: w.worldDir, day: DAY, timeZone: TZ });
+        assert.deepEqual(facts.turns.badCloses, [
+            { agent: 'a', reason: 'timeout' },
+            { agent: 'b', reason: 'stale' },
+        ]);
+    }
+    finally { w.cleanup(); }
+});
+
+test('buildFacts：空世界不崩，confidence 标 empty', () => {
+    const w = makeWorld();
+    try {
+        const facts = buildFacts({ worldDir: w.worldDir, day: DAY, timeZone: TZ });
+        assert.equal(facts.events, 0);
+        assert.deepEqual(facts.acted, []);
+        assert.equal(facts.spent, 0);
+        assert.equal(facts.factsConfidence, 'empty');
+        assert.ok(renderFacts(facts).includes('没有记录'));
+    }
+    finally { w.cleanup(); }
+});
+
+test('turnsOfDay：只取当天开的回合，旧的不算', () => {
+    const w = makeWorld();
+    try {
+        writeTurn(w.worldDir, 'a', { id: 'a', day: '2026-12-04', closedAt: atOnDay('2026-12-04') });
+        writeTurn(w.worldDir, 'a2', { id: 'a2', day: DAY });
+        const turns = turnsOfDay(w.worldDir, DAY);
+        assert.equal(turns.length, 1);
+        assert.equal(turns[0].id, 'a2');
+    }
+    finally { w.cleanup(); }
+});
+
+// ---------- 渲染 ----------
+
+test('renderFacts：短、可读、有金额与异常', () => {
+    const w = makeWorld();
+    try {
+        writeEvents(w.worldDir, [
+            { at: atOnDay(DAY, 8), kind: 'turn/open', agent: 'a' },
+            { at: atOnDay(DAY, 9), kind: 'arrive', agent: 'a', place: 'rice-shop' },
+            { at: atOnDay(DAY, 9), kind: 'turn/close', agent: 'a', reason: 'timeout' },
+        ]);
+        writeLedger(w.worldDir, [{ at: atOnDay(DAY, 9), kind: 'buy', agent: 'a', item: 'rice', qty: 1, cost: 5 }]);
+        const text = renderFacts(buildFacts({ worldDir: w.worldDir, day: DAY, timeZone: TZ }));
+        assert.ok(text.includes('行动：a'));
+        assert.ok(text.includes('a→rice-shop'));
+        assert.ok(text.includes('花 5 元'));
+        assert.ok(text.includes('a(timeout)'));
+    }
+    finally { w.cleanup(); }
+});
+
+test('renderFacts：null 不崩', () => {
+    assert.equal(renderFacts(null), '');
+    assert.equal(renderFacts(undefined), '');
+});
+
+// ---------- 落盘 ----------
+
+test('writeCheckpoint：事实与她写的日记分开存', () => {
+    const w = makeWorld();
+    try {
+        const facts = buildFacts({ worldDir: w.worldDir, day: DAY, timeZone: TZ });
+        const record = writeCheckpoint(w.worldDir, { day: DAY, facts, diary: '今天我去了粮店。', source: 'summary' });
+        assert.equal(record.source, 'summary');
+        assert.ok(record.factsText, '渲染好的摘要也留一份，方便直接看');
+        assert.equal(record.diary, '今天我去了粮店。');
+        assert.ok(existsSync(checkpointFile(w.worldDir, DAY)));
+    }
+    finally { w.cleanup(); }
+});
+
+test('writeCheckpoint：同一天再写一次，保留已写下的日记（重启补写不能把它抹掉）', () => {
+    const w = makeWorld();
+    try {
+        writeCheckpoint(w.worldDir, { day: DAY, facts: { day: DAY }, diary: '她写的原文', source: 'summary' });
+        const again = writeCheckpoint(w.worldDir, { day: DAY, facts: { day: DAY, events: 3 }, source: 'resume' });
+        assert.equal(again.diary, '她写的原文', 'diary 不该被空值覆盖');
+        assert.equal(again.source, 'resume', 'source 记为最后触发的那个');
+        assert.equal(again.facts.events, 3, '事实按新算的更新');
+        assert.ok(again.createdAt);
+    }
+    finally { w.cleanup(); }
+});
+
+test('writeCheckpoint：新日记能覆盖旧日记（她后来补写了）', () => {
+    const w = makeWorld();
+    try {
+        writeCheckpoint(w.worldDir, { day: DAY, diary: '旧' });
+        const next = writeCheckpoint(w.worldDir, { day: DAY, diary: '新补的' });
+        assert.equal(next.diary, '新补的');
+    }
+    finally { w.cleanup(); }
+});
+
+test('readCheckpoint / hasCheckpoint / checkpointDays：读写与列表', () => {
+    const w = makeWorld();
+    try {
+        assert.equal(hasCheckpoint(w.worldDir, DAY), false);
+        assert.equal(readCheckpoint(w.worldDir, DAY), undefined);
+
+        writeCheckpoint(w.worldDir, { day: '2026-12-04', diary: 'x' });
+        writeCheckpoint(w.worldDir, { day: DAY, diary: 'y' });
+
+        assert.equal(hasCheckpoint(w.worldDir, DAY), true);
+        assert.equal(readCheckpoint(w.worldDir, DAY).diary, 'y');
+        assert.deepEqual(checkpointDays(w.worldDir), ['2026-12-05', '2026-12-04'], '新的在前');
+        assert.deepEqual(checkpointDays(w.worldDir, 1), ['2026-12-05']);
+    }
+    finally { w.cleanup(); }
+});
+
+test('readDiary：读她写的那份，没有就 undefined', () => {
+    const w = makeWorld();
+    try {
+        assert.equal(readDiary(w.worldDir, 'a', DAY), undefined);
+        writeFileSync(join(w.worldDir, 'homes', 'a', 'diary', `${DAY}.md`), '# 今天\n\n去了粮店。\n', 'utf8');
+        assert.match(readDiary(w.worldDir, 'a', DAY), /去了粮店/);
+    }
+    finally { w.cleanup(); }
+});
+
+// ---------- 重启补写 ----------
+
+test('staleCheckpoints：找有活动但没检查点的日子，跳过今天', () => {
+    const out = staleCheckpoints({
+        daysWithActivity: ['2026-12-01', '2026-12-03', DAY, '2026-12-02'],
+        has: (day) => day === '2026-12-03',
+        today: DAY,
+    });
+    assert.deepEqual(out, ['2026-12-02', '2026-12-01'], '新的在前；12-03 已有、今天不补');
+});
+
+test('staleCheckpoints：中途停了几天，要补的是停之前那个日子，不是日历昨天', () => {
+    // 12-01 跑过，之后一直关机，12-05 才启动
+    const out = staleCheckpoints({
+        daysWithActivity: ['2026-12-01'],
+        has: () => false,
+        today: DAY,
+    });
+    assert.deepEqual(out, ['2026-12-01'], '补的是有活动的最后一天');
+});
+
+test('staleCheckpoints：空输入与脏日期安全', () => {
+    assert.deepEqual(staleCheckpoints({ daysWithActivity: [], has: () => false, today: DAY }), []);
+    assert.deepEqual(staleCheckpoints({ daysWithActivity: ['nope', '', null], has: () => false, today: DAY }), []);
+});
+
+test('activeDays：从事件里抽出出现过的日子', () => {
+    const w = makeWorld();
+    try {
+        writeEvents(w.worldDir, [
+            { at: atOnDay('2026-12-03', 9), kind: 'arrive', agent: 'a', place: 'dock' },
+            { at: atOnDay(DAY, 9), kind: 'arrive', agent: 'a', place: 'studio' },
+            { at: atOnDay(DAY, 10), kind: 'arrive', agent: 'b', place: 'dock' },
+        ]);
+        assert.deepEqual(activeDays(w.worldDir, TZ), ['2026-12-03', '2026-12-05']);
+    }
+    finally { w.cleanup(); }
+});
+
+// ---------- 上下文阈值 ----------
+
+test('shouldCheckpointOnPressure：按窗口比例判，默认 70%', () => {
+    assert.equal(shouldCheckpointOnPressure({ pressureTokens: 100_000, contextWindow: 200_000 }), false, '50% 不触发');
+    assert.equal(shouldCheckpointOnPressure({ pressureTokens: 140_000, contextWindow: 200_000 }), true, '70% 正好触发');
+    assert.equal(shouldCheckpointOnPressure({ pressureTokens: 150_000, contextWindow: 200_000 }), true);
+});
+
+test('shouldCheckpointOnPressure：阈值可调', () => {
+    assert.equal(shouldCheckpointOnPressure({ pressureTokens: 90_000, contextWindow: 200_000, ratio: 0.4 }), true);
+    assert.equal(shouldCheckpointOnPressure({ pressureTokens: 90_000, contextWindow: 200_000, ratio: 0.5 }), false);
+});
+
+test('shouldCheckpointOnPressure：非法输入一律不触发', () => {
+    assert.equal(shouldCheckpointOnPressure({ pressureTokens: undefined, contextWindow: 200_000 }), false);
+    assert.equal(shouldCheckpointOnPressure({ pressureTokens: 100, contextWindow: 0 }), false);
+    assert.equal(shouldCheckpointOnPressure({ pressureTokens: 100, contextWindow: 100, ratio: 0 }), false);
+    assert.equal(shouldCheckpointOnPressure({ pressureTokens: 100, contextWindow: 100, ratio: 2 }), false);
+});

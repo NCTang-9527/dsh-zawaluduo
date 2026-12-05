@@ -40,6 +40,11 @@ import {
     beatOf, buildRosterView, closeBeat, fileDeadLetter, listBeats, loadDeadLetters,
     loadLegacySlots, loadRoster, openBeat, recordEntry,
 } from './lib/roster.mjs';
+import {
+    activeDays, buildFacts, checkpointDays, hasCheckpoint, readCheckpoint,
+    readDiary as readDiaryFile, renderFacts, shouldCheckpointOnPressure,
+    staleCheckpoints, writeCheckpoint,
+} from './lib/checkpoint.mjs';
 
 const PREFIX = '/dsh-zawaluduo';
 const IMAGE_EXT = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif']);
@@ -1421,6 +1426,123 @@ function nextClockAt(time = '23:59', now = new Date()) {
     return next.toISOString();
 }
 /**
+ * T2.3 触发③：上下文超阈值。
+ *
+ * 用 DSH 自己的 `ctx.tokenMeter.contextPressure(session)` 读当前压力与窗口，
+ * 按**比例**判（默认 70%），不写死 token 数——不同模型窗口差很多，写死一定会错。
+ *
+ * 触发时机是**回合收尾**：`assistant/message` 上带 usage，那时压力才是这一段对话的真实值。
+ * 超了就写一份检查点（`source: 'pressure'`），并让后续回合的提示词带上摘要——
+ * 这样压缩掉旧上下文时，事实不会跟着没。
+ *
+ * 只在「这段会话属于世界」时做，普通工作区会话不管。
+ */
+function checkpointOnPressure(ctx, session, day) {
+    try {
+        const meter = ctx.get?.('tokenMeter');
+        if (!meter || typeof meter.contextPressure !== 'function')
+            return undefined;
+        const projection = meter.contextPressure(session);
+        if (!projection)
+            return undefined;
+        const pressure = projection.projectedTokens ?? projection.pressureTokens;
+        if (!shouldCheckpointOnPressure({
+            pressureTokens: pressure,
+            contextWindow: projection.contextWindow,
+            ratio: 0.7,
+        }))
+            return undefined;
+        // 找出这段会话属于哪个世界：cwd 在 worlds/<id>/homes/ 下
+        const cwd = session && session.header && session.header.cwd;
+        const root = baseRoot();
+        if (typeof cwd !== 'string' || !root)
+            return undefined;
+        const worldsRootPath = resolve(join(root, 'worlds'));
+        const rel = resolve(cwd).slice(worldsRootPath.length + 1).split(/[\\/]/);
+        const world = rel[0];
+        if (!world || !validId(world))
+            return undefined;
+        return writeDailyCheckpoint(world, day ?? localDay(), 'pressure');
+    }
+    catch {
+        return undefined;
+    }
+}
+
+/**
+ * 读一天的检查点（控制台与提示词用）。
+ *
+ * 不存在时返回 `undefined` 而不是空对象——「没写过」和「写了但为空」是两件事。
+ */
+function readDayCheckpoint(world, day) {
+    const root = baseRoot();
+    if (!root)
+        return undefined;
+    return readCheckpoint(worldDir(world), day);
+}
+
+/**
+ * T2.3 触发②：重启补写。
+ *
+ * 判据不是「昨天」而是「**上一个有活动的日子**」：中途关机三天再启动，
+ * 要补的是停机前那一天，日历上的「昨天」那几天压根没运行。
+ *
+ * 只补事实摘要就够了——她的日记当时没写，现在也变不出来；硬让她补写等于
+ * 让她回忆一件已经过去好几天的事，那才是编造。所以 `source: 'resume'`。
+ */
+function backfillCheckpoints() {
+    const root = baseRoot();
+    if (!root)
+        return [];
+    const today = localDay();
+    const done = [];
+    for (const world of listWorlds()) {
+        const dir = worldDir(world);
+        const days = activeDays(dir, systemZone());
+        const stale = staleCheckpoints({
+            daysWithActivity: days,
+            has: (day) => hasCheckpoint(dir, day),
+            today,
+        });
+        for (const day of stale) {
+            writeDailyCheckpoint(world, day, 'resume');
+            done.push(`${world}/${day}`);
+        }
+    }
+    return done;
+}
+
+/**
+ * 写一天的检查点（T2.3）。
+ *
+ * 两件事分开记，这是这个文件存在的全部理由：
+ *   - **事实摘要**：`events.jsonl` / `ledger.jsonl` / `turns/` 里算出来的，代码写，可复算；
+ *   - **她的日记**：`homes/<id>/diary/<day>.md`，模型写，不可复算。
+ *
+ * 事实能不能算出来，决定了「重启后还记不记得今天发生过什么」；
+ * 日记写得好不好，只影响可读性。把它们混成一个字段，前者就被后者绑架了。
+ *
+ * `source` 记的是谁触发的：`summary`（日结）/ `resume`（重启补写）/ `pressure`（上下文超阈值）。
+ */
+function writeDailyCheckpoint(world, day, source = 'summary') {
+    const root = baseRoot();
+    if (!root)
+        return undefined;
+    const dir = worldDir(world);
+    const agents = listAgents(world).map((item) => item.id);
+    const facts = buildFacts({ worldDir: dir, day, agents, timeZone: systemZone() });
+    // 日记：把所有激活居民的当天日记拼成一份，标清是谁写的
+    const diaryParts = [];
+    for (const id of agents) {
+        const text = readDiaryFile(dir, id, day);
+        if (text && text.trim())
+            diaryParts.push(`### ${id}\n\n${text.trim()}`);
+    }
+    const diary = diaryParts.length ? diaryParts.join('\n\n') : undefined;
+    return writeCheckpoint(dir, { day, facts, diary, source });
+}
+
+/**
  * 钟响：给每个激活的居民开一个**总结回合**，让她把今天记下来。
  * force = 从控制台手动点一次，不写 lastClockDay（不算今天的定时已完成）。
  *
@@ -1516,6 +1638,17 @@ async function runClockLocked(ctx, options, settings, day) {
                 // 总结回合也要收尾，否则留下没有 closedAt 的文件，引擎会一直当它开着
                 closeTurnFile(world, item.id, 'summary');
             }
+        }
+        // T2.3 触发①：日结。总结回合跑完，把这一天的事实摘要 + 她的日记落成检查点。
+        // 事实是代码算的（可复算），日记是模型写的（不可复算），分开存。
+        try {
+            writeDailyCheckpoint(world, day);
+        }
+        catch (error) {
+            try {
+                ctx.logger?.warn?.(`dsh-zawaluduo: 检查点没写成：${String(error && error.message || error)}`);
+            }
+            catch { /* 没日志就算了 */ }
         }
     }
     const next = loadSettings();
@@ -1660,6 +1793,16 @@ function turnPrompt(world, agent, slot, turn) {
             lines.push(`- ${message.from}（${message.kind === 'letter' ? '信' : '当面'}）：${String(message.text ?? '').slice(0, 40)}`);
     }
     lines.push('用 world 工具行动：state 看状态、look 看这里、go 移动、buy 买东西、talk 当面说话、letter 寄信、mail 收信、wait 用掉行动值、end 结束回合。');
+    // T2.3：带上最近一份检查点的事实摘要。
+    // 这是「压缩掉旧上下文之后，事实还在」的唯一保险——摘要很短（几行），
+    // 但它保证她不必靠回忆来知道前天自己去过哪。
+    try {
+        const recent = checkpointDays(worldDir(world), 1)[0];
+        const point = recent ? readCheckpoint(worldDir(world), recent) : undefined;
+        if (point && point.factsText)
+            lines.push(`【${recent} 的世界记录】\n${point.factsText}`);
+    }
+    catch { /* 没有检查点就不带 */ }
     lines.push('只做这一回合该做的事；行动值用完就结束，不用汇报。');
     return lines.join('\n');
 }
@@ -2354,6 +2497,9 @@ export function apply(ctx) {
                 addSpend(event.data.usage, source && source.model);
             }
             catch { /* 记不下就算了，别影响会话 */ }
+            // T2.3 触发③：上下文超阈值时就地写一份检查点。
+            // 放在这里是因为 `assistant/message` 之后压力值才是这段对话的真实值。
+            checkpointOnPressure(ctx, session);
         });
     }
     catch { /* 没有事件服务就只靠面板看 */ }
@@ -2361,6 +2507,24 @@ export function apply(ctx) {
     armSchedule(ctx);
     // 钟：每天到点让每个角色记一笔日记（和上面的回合节奏是两件事，别混）
     armClock(ctx);
+    // T2.3 触发②：重启补写。开机时把「有活动但没写检查点」的日子补上。
+    // 不阻塞启动：它只读盘、写盘，最多几百毫秒，出错也只记日志。
+    try {
+        ctx.effect(() => {
+            try {
+                const done = backfillCheckpoints();
+                if (done.length)
+                    ctx.logger?.info?.(`dsh-zawaluduo: 补写了 ${done.length} 天的检查点（${done.join(', ')}）`);
+            }
+            catch (error) {
+                try {
+                    ctx.logger?.warn?.(`dsh-zawaluduo: 补写检查点失败：${String(error && error.message || error)}`);
+                }
+                catch { /* 没日志就算了 */ }
+            }
+        });
+    }
+    catch { /* 没有 effect 就不补写，手动接口仍可用 */ }
     // 插件卸载时清掉两本账；agent 自己那份 section 会随 agent.ctx 一起销毁
     ctx.effect(() => () => {
         for (const dispose of injectedSections.values()) {
@@ -2639,6 +2803,28 @@ export function apply(ctx) {
                 if (path === '/clock/run' && method === 'POST') {
                     const result = await runClock(ctx, { force: true });
                     sendJson(res, result.ok === false ? 409 : 200, result);
+                    return;
+                }
+                // 检查点：一天的事实摘要 + 她当天写的日记（T2.3）
+                if (path === '/checkpoint' && method === 'GET') {
+                    if (!baseRoot()) {
+                        sendJson(res, 409, { error: 'CONFIG_REQUIRED' });
+                        return;
+                    }
+                    const wantWorld = url.searchParams.get('world') || (listWorlds()[0] ?? '');
+                    if (!validId(wantWorld)) {
+                        sendJson(res, 400, { error: 'BAD_WORLD' });
+                        return;
+                    }
+                    const days = checkpointDays(worldDir(wantWorld));
+                    const wanted = url.searchParams.get('day');
+                    if (wanted && !CHRONICLE_DAY.test(wanted)) {
+                        sendJson(res, 400, { error: 'BAD_DAY', message: 'day 要写成 YYYY-MM-DD' });
+                        return;
+                    }
+                    const day = wanted || days[0] || null;
+                    const point = day ? readDayCheckpoint(wantWorld, day) : undefined;
+                    sendJson(res, 200, { world: wantWorld, days, day, checkpoint: point ?? null });
                     return;
                 }
                 // 名册：一天里每一拍谁上了、谁没上、为什么。控制台「运行」分区用。
