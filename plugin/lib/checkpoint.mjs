@@ -159,6 +159,8 @@ export function buildFacts({ worldDir, day, agents, timeZone }) {
     const letters = [];
     // 谁饿了
     const hungry = new Set();
+    // T4.4：谁失信了（答应了到期没做）
+    const brokenPromises = [];
     // 哪些回合超时 / 僵尸收尾
     const badCloses = [];
     for (const event of events) {
@@ -173,6 +175,8 @@ export function buildFacts({ worldDir, day, agents, timeZone }) {
             letters.push({ from: event.from, to: event.to });
         else if (kind === 'hungry')
             hungry.add(event.agent);
+        else if (kind === 'broken-promise')
+            brokenPromises.push({ agent: event.agent, to: event.to, what: event.what, due: event.due });
         else if (kind === 'turn/close' && event.reason && event.reason !== 'model' && event.reason !== 'done' && event.reason !== 'wait')
             badCloses.push({ agent: event.agent, reason: event.reason });
     }
@@ -235,6 +239,8 @@ export function buildFacts({ worldDir, day, agents, timeZone }) {
         // T3.4：主人来找她说话（用户回合）——名册、事件、回合文件里都没有它，
         // 只有 says/ 下那份记录。日记要「城主交互与自主醒来同记」，事实侧就从这里来。
         saidBy: countSaysByDay(worldDir, day),
+        // T4.4：失信（答应了、到期没做）。它是一天里的事实，写进检查点而不是每轮提示词。
+        brokenPromises,
         money,
         spent: Math.round(spent * 100) / 100,
         earned: Math.round(earned * 100) / 100,
@@ -275,7 +281,8 @@ export function renderFacts(facts) {
     // 真的什么都没发生就直说，不要列一堆「没有人 / 0 次」——
     // 检查点会被塞进后续上下文，全是空项等于白占位置。
     const nothing = !acted.length && !moves.length && !talks.length && !letters.length
-        && !hungry.length && !openTurns.length && !badCloses.length && !spent && !earned && !saidTotal;
+        && !hungry.length && !openTurns.length && !badCloses.length && !spent && !earned && !saidTotal
+        && !(Array.isArray(facts.brokenPromises) && facts.brokenPromises.length);
     if (nothing)
         return '- 今天没有记录。';
     lines.push(`- 行动：${acted.length ? acted.join('、') : '没有人'}`);
@@ -302,6 +309,8 @@ export function renderFacts(facts) {
         lines.push(`- 钱：花 ${spent} 元，进 ${earned} 元`);
     if (hungry.length)
         lines.push(`- 饿过：${hungry.join('、')}`);
+    if (Array.isArray(facts.brokenPromises) && facts.brokenPromises.length)
+        lines.push(`- 失信：${facts.brokenPromises.length} 次（${facts.brokenPromises.map((item) => `${item.agent}→${item.to}`).join('、')}）`);
     if (openTurns.length)
         lines.push(`- 没走完的回合：${openTurns.join('、')}`);
     if (badCloses.length)
@@ -350,6 +359,8 @@ export function renderFactsForAgent(facts, agent, { placeName } = {}) {
         .filter((letter) => letter && (letter.from === agent || letter.to === agent));
     const hungry = (Array.isArray(facts.hungry) ? facts.hungry : []).includes(agent);
     const said = Number(facts.saidBy && facts.saidBy[agent]) || 0;
+    const broken = (Array.isArray(facts.brokenPromises) ? facts.brokenPromises : [])
+        .filter((item) => item && item.agent === agent);
 
     const lines = [];
     if (moves.length)
@@ -363,6 +374,8 @@ export function renderFactsForAgent(facts, agent, { placeName } = {}) {
         lines.push(`- 你收到或寄出了 ${letters.length} 封信`);
     if (hungry)
         lines.push('- 你今天饿过');
+    if (broken.length)
+        lines.push(`- 你答应了没做到：${broken.length} 次`);
     if (said)
         lines.push(`- 城主来找过你：${said} 次`);
     return lines.join('\n');

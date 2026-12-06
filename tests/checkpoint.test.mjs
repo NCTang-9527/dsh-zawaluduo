@@ -416,3 +416,26 @@ test('renderFacts 与 renderFactsForAgent 是两份：世界档案不因为按�
     assert.match(world, /行动：jingjing、probeagent/);
     assert.match(world, /probeagent→dock/);
 });
+
+// ---------- T4.4：失信进事实 ----------
+
+test('renderFacts：失信单独一行', () => {
+    const text = renderFacts({
+        acted: ['jingjing'],
+        brokenPromises: [{ agent: 'jingjing', to: 'probeagent', what: '去码头' }],
+    });
+    assert.match(text, /失信：1 次（jingjing→probeagent）/);
+});
+
+test('renderFactsForAgent：只说她自己的失信', () => {
+    const facts = {
+        acted: ['jingjing'],
+        brokenPromises: [
+            { agent: 'jingjing', to: 'probeagent', what: '去码头' },
+            { agent: 'probeagent', to: 'jingjing', what: '还书' },
+        ],
+    };
+    const mine = renderFactsForAgent(facts, 'jingjing');
+    assert.match(mine, /你答应了没做到：1 次/);
+    assert.ok(!renderFactsForAgent({ brokenPromises: [{ agent: 'probeagent', to: 'a' }] }, 'jingjing').includes('做不到'));
+});
