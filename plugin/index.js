@@ -55,6 +55,7 @@ import {
     describeGap, describeMoment, humanizeGap, renderTimeBlock,
 } from './lib/clockface.mjs';
 import { mergeCityLordSection } from './lib/citylord.mjs';
+import { externalChannel, primaryAgentOf } from './lib/primary.mjs';
 import { appendSay, readSays, renderSaysForDiary } from './lib/says.mjs';
 import { rotatedMeta, shouldRotateSession } from './lib/session-rotate.mjs';
 
@@ -2173,6 +2174,11 @@ function readUnread(world, agent) {
 
 // ─── T3 · 认知契约：现在几点、世界第几天、上一次是什么时候 ───────────────────
 
+/** 这个世界的主 agent（城外通道只开给它）；没配就是 null。 */
+function primaryAgentOfWorld(world) {
+    return primaryAgentOf(readJsonSafe(worldPath(world, 'settings.json')) ?? {});
+}
+
 /** 「她上一次真的有过回合」存在这里（T3 · Q3）。 */
 function seenFile(world) {
     return worldPath(world, 'seen.json');
@@ -2432,7 +2438,7 @@ function userTurnPrompt(world, agent, text, turn) {
     // 对话回合也带时间：她要知道现在是哪一天、离上次醒着过了多久。
     // 这条几乎不花钱（3 行），但少了它，压缩之后她会把「刚才」当成「上次醒着」。
     lines.push(timeBlockFor(world, agent).text);
-    lines.push(`城主跟你说话（有人叫他主人，是同一个人）。你是 ${meta.name || agent}，现在在${place.name}。`);
+    lines.push(`城外送来一封信。写信的是城主——镇上的人也有叫他主人的，是同一个人。你是 ${meta.name || agent}，现在在${place.name}。`);
     lines.push(`你身上：米 ${status.rice ?? 0} 袋，钱 ¥${status.money ?? 0}，邮票 ${status.stamps ?? 0} 张。`);
     // T3.6 之后这条从「保险」变成了「必需」：会话每天换新，轮换后的第一句对话
     // 是新会话里的第一句话，她手上只有人设和这段事实。没有它，昨天买的米、
@@ -2446,15 +2452,18 @@ function userTurnPrompt(world, agent, text, turn) {
     }
     catch { /* 没有检查点就不带 */ }
     lines.push('');
-    lines.push(`主人说：「${text}」`);
+    lines.push(`信上写：「${text}」`);
     lines.push('');
-    lines.push('这一轮只能说话：不能出门、不能买东西、不能给别人留言或寄信（这些留到你自己的回合）。');
+    // 「信」不是修辞：城主不在这个世界里（world.md 的城主段就是这么写的），
+    // 所以这里不能说「他跟你说话」，否则又变成两层提示词打架。
+    lines.push('他不在这个世界里，你们之间只有信——这一封从城外递进来，你的回话就是回信，会有人带出去。');
+    lines.push('这一轮只回信：不能出门、不能买东西、不能给别人留言或寄信（这些留到你自己的回合）。');
     if (unread.length) {
         lines.push(`另外有 ${unread.length} 条别人留的话，你已经看到了，下一轮再回：`);
         for (const message of unread.slice(-UNREAD_LIMIT))
             lines.push(`- ${message.from}：${String(message.text ?? '').slice(0, 80)}`);
     }
-    lines.push('直接回主人，不用汇报、不用结束回合。');
+    lines.push('直接写回信，不用汇报、不用结束回合。');
     return lines.join('\n');
 }
 /** 把回合文件收尾（已有 closedAt 就不动）。 */
@@ -2764,6 +2773,11 @@ async function runSlotLocked(ctx, slot, options = {}) {
 async function runUserTurn(ctx, world, agent, text, options = {}) {
     if (!baseRoot())
         return { ok: false, error: 'CONFIG_REQUIRED' };
+    // 城外通道只开给主 agent（见 lib/primary.mjs 的说明）：一条通道就是一份持续花费，
+    // 而用户的情感带宽也不是平均分的。判定放在这里=唯一的出口，路由层绕不过去。
+    const channel = externalChannel({ primaryAgent: primaryAgentOfWorld(world), agent });
+    if (!channel.allowed)
+        return { ok: false, error: 'NO_EXTERNAL_CHANNEL', primary: channel.primary, world, agent };
     const home = agentDir(world, agent);
     const meta = readJsonSafe(join(home, 'agent.json')) ?? {};
     let session;
@@ -4546,6 +4560,17 @@ export function apply(ctx) {
                             sendJson(res, 500, { error: 'AGENT_FAILED', message: String(error.message || error) });
                             return;
                         }
+                        // 第一个角色默认就是主 agent：他拿到城外通道（信 / 以后的外部通讯）。
+                        // 只在没配过的时候写，避免「建第二个角色把主 agent 抢走」。
+                        try {
+                            const settingsPath = worldPath(id, 'settings.json');
+                            const worldSettings = readJsonSafe(settingsPath) ?? {};
+                            if (!worldSettings.primaryAgent) {
+                                worldSettings.primaryAgent = agentId;
+                                writeFileAtomic(settingsPath, JSON.stringify(worldSettings, null, 2) + '\n');
+                            }
+                        }
+                        catch { /* 写不进去就等控制台配，不影响建角色 */ }
                         try {
                             const first = await createAgentSession(ctx, createdAgent.home, createdAgent.name);
                             const wake = first.sessionId ? await wakeAgent(ctx, first.sessionId, WAKE_TEXT) : { ok: false, error: 'no-session' };

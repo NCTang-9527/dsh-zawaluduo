@@ -43,6 +43,13 @@ test('CITY_LORD_SECTION：主人和城主必须说成同一个人（v2 的核心
     assert.match(CITY_LORD_SECTION, /镇上的人都知道他|镇上的人都认得/);
 });
 
+test('CITY_LORD_SECTION：城主不在世界里，只通信（v3 的核心）', () => {
+    assert.match(CITY_LORD_SECTION, /不进这个世界/);
+    assert.match(CITY_LORD_SECTION, /只有信/);
+    // 反过来盯一句：绝不能再出现「他直接跟你说话」——那样对话提示词就没法自洽
+    assert.ok(!/直接跟你说话/.test(CITY_LORD_SECTION), 'v3 删掉了「城主直接跟你说话」');
+});
+
 test('CITY_LORD_SECTION：够短——它在 system prompt 里，每个请求都带着', () => {
     assert.ok(CITY_LORD_SECTION.length < 600, `实际 ${CITY_LORD_SECTION.length} 字`);
 });
