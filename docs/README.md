@@ -109,7 +109,7 @@ node --test --test-isolation=none tests/world.test.mjs tests/world-p0.test.mjs t
   日志压缩、收件箱不丢已读、UTF-8 BOM）；
 - `tests/gateway-paths.test.mjs`：网关路径策略（`my:`/`world:`/`town:` 边界、`..` 穿越、保留目录）。
 
-合计 **189 例**。三者都只覆盖**确定性代码**，不碰模型、不花钱。它们**不替代** [17](17-重启后的测试清单.md)
+合计 **192 例**。三者都只覆盖**确定性代码**，不碰模型、不花钱。它们**不替代** [17](17-重启后的测试清单.md)
 的手工验收（界面、相册灯箱、唤醒这类还得人眼看）。
 
 > `--test-isolation=none` 不是可选优化：本机（以及 DSH 的沙箱）不允许测试运行器为每个文件
