@@ -3023,6 +3023,14 @@ function armSchedule(ctx) {
         ctx.effect(() => {
             let timer = null;
             let stopped = false;
+            /**
+             * 今天已经跑过的钟点（`<day>@<time>`）。
+             *
+             * 为什么需要：改成每分钟重算之后，同一个钟点会被「看见」两三次
+             * （容错窗口是 120 秒），不记的话会把刚关掉的拍重新开一遍，
+             * 名册上就会出现一拍「重开又全跳过」的垃圾记录。
+             */
+            const firedSlots = new Set();
             const schedule = () => {
                 if (stopped)
                     return;
@@ -3034,8 +3042,12 @@ function armSchedule(ctx) {
                         const next = config.times
                             .map((time) => Date.parse(nextClockAt(time, now)))
                             .sort((a, b) => a - b)[0];
+                        // **最多等一分钟就重算一次**：以前这里直接等到下一个钟点，
+                        // 于是「在控制台改了节奏表」要等下一次触发（可能几小时后）才生效——
+                        // 2026-12-06 真机测试时踩到了：加了 14:20 的拍，等到 19:00 才会有反应。
+                        // 重算便宜（读一个 JSON），代价是每分钟醒一次。
                         if (next)
-                            delay = Math.max(5000, next - now.getTime());
+                            delay = Math.max(5000, Math.min(next - now.getTime(), 60_000));
                     }
                 }
                 catch { /* 配置没写好就稍后再看 */ }
@@ -3053,8 +3065,20 @@ function armSchedule(ctx) {
                             const delta = now.getTime() - at.getTime();
                             return delta >= 0 && delta < 120000;
                         });
-                        for (const time of due)
+                        // 因为现在每分钟都会醒一次，同一个钟点会被「看见」两三次
+                        // （120 秒窗口）。必须记住已经跑过的，否则会把刚关的拍重新开一遍。
+                        const day = localDay();
+                        for (const key of [...firedSlots]) {
+                            if (!key.startsWith(`${day}@`))
+                                firedSlots.delete(key);
+                        }
+                        for (const time of due) {
+                            const slotKey = `${day}@${time}`;
+                            if (firedSlots.has(slotKey))
+                                continue;
+                            firedSlots.add(slotKey);
                             await runSlot(ctx, time);
+                        }
                     }
                     catch (error) {
                         try { ctx.logger?.warn?.(`dsh-zawaluduo: 节奏没跑成：${String(error.message || error)}`); } catch { }

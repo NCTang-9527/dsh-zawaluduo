@@ -44,7 +44,13 @@ export function turnWindow(turn, now = Date.now()) {
     return { from, to };
 }
 
-/** 摘要文件名：`<day>-<NN>.md`（行动钟用 slotIndex，城主小钟用 `manual-N`）。 */
+/**
+ * 摘要文件名：`<day>-<HHMM>.md`（行动钟）/ `<day>-manual-N.md`（城主小钟）。
+ *
+ * **为什么不用 `slotIndex`**：2026-12-06 真机测试时，先跑了一拍 14:20（第 3 轮），
+ * 又把节奏表改成 14:34 再跑一拍（也是第 3 轮）——两份摘要同名，前一份被覆盖。
+ * 时段名（HHMM）唯一的依据是「哪一刻」，改表也不会撞。
+ */
 export function summaryName(turn) {
     const day = String(turn?.day ?? '');
     if (!day)
@@ -54,7 +60,10 @@ export function summaryName(turn) {
         const tail = key.includes('@') ? key.slice(key.indexOf('@') + 1) : '';
         return `${day}-${tail || 'manual'}.md`;
     }
-    const index = Number(turn.slotIndex);
+    const clock = String(turn?.slot ?? '');
+    if (/^([01]\d|2[0-3]):[0-5]\d$/.test(clock))
+        return `${day}-${clock.replace(':', '')}.md`;
+    const index = Number(turn?.slotIndex);
     const nn = Number.isFinite(index) && index > 0 ? index : 1;
     return `${day}-${String(nn).padStart(2, '0')}.md`;
 }
@@ -170,8 +179,19 @@ function buysText(facts) {
 function talksText(facts) {
     if (!facts.talks.length)
         return '';
-    const parts = facts.talks.map((talk) => (talk.place ? `在${talk.place}跟 ${talk.to} 说了话` : `跟 ${talk.to} 说了话`));
-    return parts.join('；');
+    // 同一个人、同一个地方说了多次要合成一句。
+    // 真机第一份摘要就撞上了：「在码头跟 probeagent 说了话；在码头跟 probeagent 说了话。」
+    const groups = new Map();
+    for (const talk of facts.talks) {
+        const key = `${talk.to}|${talk.place ?? ''}`;
+        const row = groups.get(key) ?? { to: talk.to, place: talk.place, count: 0 };
+        row.count += 1;
+        groups.set(key, row);
+    }
+    return [...groups.values()].map((row) => {
+        const where = row.place ? `在${row.place}` : '';
+        return row.count > 1 ? `${where}跟 ${row.to} 说了 ${row.count} 次话` : `${where}跟 ${row.to} 说了话`;
+    }).join('；');
 }
 
 function lettersText(facts) {

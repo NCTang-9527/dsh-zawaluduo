@@ -112,14 +112,18 @@ export function describeRelation(row, { placeName, moment } = {}) {
         parts.push(row.letters === 1 ? '通过一封信' : `通过 ${row.letters} 封信`);
     if (!parts.length)
         return '';
-    // 「最近一次」只在真有过往来的时候才有意义；时间/地点拿不到就省掉那半句
+    // 「最近一次」只在真有过往来的时候才有意义；时间/地点拿不到就省掉那一半。
+    // 时间和地点之间要有逗号——真机第一版拼出来是「最近一次是今天 14:20在码头」。
     let last = '';
-    if (row.lastAt) {
-        const when = typeof moment === 'function' ? moment(row.lastAt) : '';
-        const place = row.lastPlace ? `在${where(row.lastPlace)}` : '';
-        const tail = `${when ? `是${when}` : ''}${place}`;
-        if (tail)
-            last = `，最近一次${tail}`;
+    if (row.lastAt || row.lastPlace) {
+        const when = row.lastAt && typeof moment === 'function' ? moment(row.lastAt) : '';
+        const place = row.lastPlace ? where(row.lastPlace) : '';
+        if (when && place)
+            last = `，最近一次是${when}，在${place}`;
+        else if (when)
+            last = `，最近一次是${when}`;
+        else if (place)
+            last = `，最近一次在${place}`;
     }
     return `你和 ${row.agent} ${parts.join('、')}${last}。`;
 }

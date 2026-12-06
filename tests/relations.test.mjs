@@ -114,7 +114,14 @@ test('describeRelation：一句话，说清说过几次、见过几次', () => {
         { agent: OTHER, met: 3, talked: 5, letters: 0, lastAt: AT(2), lastPlace: 'rice-shop' },
         { moment: () => '今天 12:30', placeName: (id) => (id === 'rice-shop' ? '粮店' : id) },
     );
-    assert.equal(text, '你和 probeagent 说过 5 次话、见过 3 次，最近一次是今天 12:30在粮店。');
+    assert.equal(text, '你和 probeagent 说过 5 次话、见过 3 次，最近一次是今天 12:30，在粮店。');
+});
+
+test('describeRelation：只有时间或只有地点时不会拼出「12:30在码头」', () => {
+    const onlyTime = describeRelation({ agent: OTHER, talked: 1, lastAt: AT(2) }, { moment: () => '今天 12:30' });
+    assert.equal(onlyTime, '你和 probeagent 说过 1 次话，最近一次是今天 12:30。');
+    const onlyPlace = describeRelation({ agent: OTHER, talked: 1, lastPlace: 'dock' }, { placeName: () => '码头' });
+    assert.equal(onlyPlace, '你和 probeagent 说过 1 次话，最近一次在码头。');
 });
 
 test('describeRelation：没有来往就空串；单数信有单数说法', () => {

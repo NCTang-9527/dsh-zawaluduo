@@ -93,12 +93,20 @@ test('turnWindow：没有 openedAt 就算不出窗口', () => {
     assert.equal(turnWindow(undefined), undefined);
 });
 
-test('summaryName：行动钟用 slotIndex 补两位，城主小钟用 manual-N', () => {
-    assert.equal(summaryName(TURN), `${DAY}-02.md`);
-    assert.equal(summaryName({ ...TURN, slotIndex: 1 }), `${DAY}-01.md`);
+test('summaryName：行动钟用 HHMM，城主小钟用 manual-N', () => {
+    assert.equal(summaryName(TURN), `${DAY}-1230.md`);
+    assert.equal(summaryName({ ...TURN, slot: '08:00' }), `${DAY}-0800.md`);
     assert.equal(summaryName({ ...TURN, kind: 'manual', slotKey: `${DAY}@manual-3` }), `${DAY}-manual-3.md`);
     assert.equal(summaryName({ ...TURN, kind: 'manual', slotKey: undefined }), `${DAY}-manual.md`);
     assert.equal(summaryName({}), undefined);
+});
+
+test('summaryName：同一时刻的两次拍不会撞名（真机踩过：14:20 与 14:34 都算第 3 轮）', () => {
+    const a = summaryName({ ...TURN, slot: '14:20', slotIndex: 3 });
+    const b = summaryName({ ...TURN, slot: '14:34', slotIndex: 3 });
+    assert.notEqual(a, b);
+    assert.equal(a, `${DAY}-1420.md`);
+    assert.equal(b, `${DAY}-1434.md`);
 });
 
 test('summaryLabel：第 N 轮 / 城主小钟', () => {
@@ -164,6 +172,24 @@ test('renderTurnSummary：四行，第二人称，带余额', () => {
     assert.match(text, /给 probeagent 寄了信/);
     assert.match(text, /读到 1 条留言（probeagent）/);
     assert.match(text, /这一轮还剩 3 点行动值；现在米 3 袋、钱 ¥20、邮票 2 张/);
+});
+
+test('renderTurnSummary：同一个人同一地点说多次，合成一句', () => {
+    const f = buildTurnFacts({
+        turn: TURN,
+        events: [
+            { kind: 'talk', from: 'jingjing', to: 'probeagent', place: 'dock', at: AT(1) },
+            { kind: 'talk', from: 'jingjing', to: 'probeagent', place: 'dock', at: AT(2) },
+            { kind: 'talk', from: 'jingjing', to: 'probeagent', place: 'rice-shop', at: AT(3) },
+        ],
+        status: STATUS,
+        placeName,
+        now: Date.parse(TURN.closedAt),
+    });
+    const text = renderTurnSummary(f);
+    assert.match(text, /在码头跟 probeagent 说了 2 次话/);
+    assert.match(text, /在粮店跟 probeagent 说了话/);
+    assert.equal((text.match(/跟 probeagent/g) ?? []).length, 2, '码头合成一句，粮店另算一句');
 });
 
 test('renderTurnSummary：空回合也写，但写的是「你没做什么」', () => {
