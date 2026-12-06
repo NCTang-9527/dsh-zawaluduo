@@ -1,0 +1,103 @@
+#!/usr/bin/env bash
+# 立刻起一拍真回合：临时把节奏表加一个「几分钟后」的时间点，让调度器自己触发。
+#
+# 为什么这么做：
+#   - 手动小钟有每日配额（默认 3 次），测几次就没了；
+#   - 真等到下一个钟点又要几小时。
+#   - 改表是**用户本来就能做的事**（控制台里就能改），不是作弊。
+#
+# 两个坑（都踩过）：
+#   1. **时区**：VM 的系统时区是 UTC，时间点必须用 `date` 算，别用别的语言的 now()；
+#   2. **调度器**：老版本只在启动时算「下一次」，改表要重启才生效。
+#      2026-12-06 起改成每分钟重算，所以这里不再重启（要兼容老版本就加 `--restart`）。
+set -uo pipefail
+cd "$(dirname "$0")"
+# shellcheck source=./lib.sh
+. ./lib.sh
+
+MINUTES="${BEAT_IN_MINUTES:-3}"
+SETTINGS="$ROOT/settings.json"
+BACKUP="/tmp/dsh-settings-backup.json"
+
+login || exit 1
+cp "$SETTINGS" "$BACKUP"
+
+SLOT="$(date -d "+$MINUTES minutes" +%H:%M)"
+echo "== 现在 $(date '+%H:%M:%S %Z')，目标 $SLOT（$MINUTES 分钟后）"
+
+python3 - "$SETTINGS" "$SLOT" <<'PY'
+import json, sys
+path, slot = sys.argv[1], sys.argv[2]
+data = json.load(open(path))
+schedule = data.setdefault('schedule', {})
+times = schedule.get('times') or ['08:00', '12:30', '19:00']
+schedule['times'] = sorted(set(times + [slot]))
+json.dump(data, open(path, 'w'), ensure_ascii=False, indent=2)
+print('   times =', json.load(open(path))['schedule']['times'])
+PY
+
+restore() {
+    cp "$BACKUP" "$SETTINGS" 2>/dev/null || true
+    echo "== 已还原节奏表"
+}
+trap restore EXIT
+
+echo "== 等它自己触发（最多 $((MINUTES + 6)) 分钟）"
+DEADLINE=$((($(date +%s)) + (MINUTES + 6) * 60))
+FIRED=0
+while [ "$(date +%s)" -lt "$DEADLINE" ]; do
+    sleep 10
+    if api "$VM_BASE/dsh-zawaluduo/roster?world=$WORLD" | grep -q "@$SLOT"; then
+        FIRED=1
+        echo "   $(date +%H:%M:%S) 这一拍出现了"
+        break
+    fi
+done
+if [ "$FIRED" != 1 ]; then
+    bad "这一拍没起起来" "看 $LOG 与 settings.json 的 schedule"
+    summary
+    exit 1
+fi
+
+echo "== 等它跑完"
+while [ "$(date +%s)" -lt "$((DEADLINE + 600))" ]; do
+    DONE="$(api "$VM_BASE/dsh-zawaluduo/roster?world=$WORLD" | python3 -c "
+import json,sys
+try: d=json.load(sys.stdin)
+except Exception: sys.exit(0)
+w=(d.get('worlds') or {}).get('$WORLD') or {}
+for b in (w.get('beats') or []):
+    if b.get('slotKey','').endswith('@$SLOT') and b.get('endedAt'):
+        print(json.dumps({k:(v or {}).get('status') for k,v in (b.get('entries') or {}).items()}, ensure_ascii=False))
+" 2>/dev/null)"
+    if [ -n "$DONE" ]; then
+        echo "   跑完：$DONE"
+        break
+    fi
+    sleep 10
+done
+
+echo
+echo "== 这一拍的结果"
+api "$VM_BASE/dsh-zawaluduo/roster?world=$WORLD" | python3 -c "
+import json,sys
+d=json.load(sys.stdin); w=(d.get('worlds') or {}).get('$WORLD') or {}
+for b in (w.get('beats') or []):
+    if b.get('slotKey','').endswith('@$SLOT'):
+        for who, e in (b.get('entries') or {}).items():
+            print('   {0}: {1} attempts={2} ap={3}'.format(who, (e or {}).get('status'), (e or {}).get('attempts'), (e or {}).get('ap')))
+"
+
+echo
+echo "== 新摘要"
+for f in $(ls -1t "$ROOT"/worlds/"$WORLD"/homes/*/turns/*.md 2>/dev/null | head -2); do
+    echo "--- $f"
+    cat "$f"
+done
+
+echo
+echo "== 她的原话（speech/ 最新几条）"
+find "$ROOT/worlds/$WORLD/homes" -path '*/speech/*.jsonl' 2>/dev/null | head -2 | while read -r f; do
+    echo "--- $f"
+    tail -2 "$f"
+done
