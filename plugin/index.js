@@ -39,7 +39,7 @@ import {
 } from './lib/timetable.mjs';
 import {
     beatOf, buildRosterView, closeBeat, fileDeadLetter, listBeats, loadDeadLetters,
-    loadLegacySlots, loadRoster, openBeat, recordEntry,
+    loadLegacySlots, loadRoster, openBeat, recentRosterDays, recordEntry,
 } from './lib/roster.mjs';
 import {
     activeDays, buildFacts, checkpointDays, hasCheckpoint, readCheckpoint,
@@ -51,6 +51,10 @@ import {
     healthOf, markReconnected, reconnectBudget, shouldAutoReconnect,
 } from './lib/session-health.mjs';
 import { audit, auditDays, budgetAudit, needsAudit, readAudit } from './lib/audit.mjs';
+import {
+    describeGap, humanizeGap, renderTimeBlock,
+} from './lib/clockface.mjs';
+import { mergeCityLordSection } from './lib/citylord.mjs';
 
 const PREFIX = '/dsh-zawaluduo';
 const IMAGE_EXT = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif']);
@@ -1893,6 +1897,7 @@ async function runClockLocked(ctx, options, settings, day) {
             };
             writeFileAtomic(file, JSON.stringify(turn, null, 2) + '\n');
             const lines = [
+                timeBlockFor(world, item.id).text,
                 `现在是 ${day} 的日结时间。你是 ${meta.name || item.id}。`,
                 '这一轮只做一件事：把今天过完的记下来——做了什么、见了谁、有什么想留下的，写进日记。',
                 '这一轮不能出门、不能买东西、不能给别人说话或寄信；写完就 end。',
@@ -1907,6 +1912,9 @@ async function runClockLocked(ctx, options, settings, day) {
                 recordEntry(baseRoot(), world, slotKey, item.id, lastError
                     ? { status: STATUS.FAILED, name: item.name, attempts: 1, error: lastError }
                     : { status: STATUS.RAN, name: item.name, attempts: 1, closed, closeReason: 'summary' });
+                // 日结钟也是她活着的时候（Q3 的理由），所以它同样刷新「上一次醒着」。
+                if (!lastError)
+                    markSeen(world, item.id, 'summary');
                 results.push({ world, agent: item.id, ok: Boolean(wake && wake.ok), closed, error: lastError });
             }
             catch (error) {
@@ -2079,6 +2087,207 @@ function readUnread(world, agent) {
     }
 }
 
+// ─── T3 · 认知契约：现在几点、世界第几天、上一次是什么时候 ───────────────────
+
+/** 「她上一次真的有过回合」存在这里（T3 · Q3）。 */
+function seenFile(world) {
+    return worldPath(world, 'seen.json');
+}
+
+/**
+ * 名册里她最后一次真的跑完的拍是什么时候。
+ *
+ * 这是 `seen.json` 的**兜底**：`seen.json` 是 T3 才加的，老世界（比如 VM 上
+ * 已经跑了四天的那个）没有这个文件。没有就按名册推——名册从 T2.2 起就在写，
+ * 所以老世界也能立刻算出「上一次醒着」而不是显示「这是你第一次醒来」。
+ */
+function lastRanAtFromRoster(world, agent) {
+    const root = baseRoot();
+    if (!root)
+        return undefined;
+    let latest;
+    for (const day of recentRosterDays(root, world, 14)) {
+        let roster;
+        try {
+            roster = loadRoster(root, world, day);
+        }
+        catch {
+            continue;
+        }
+        for (const beat of listBeats(roster)) {
+            const entry = beat.entries && beat.entries[agent];
+            if (!entry || entry.status !== STATUS.RAN)
+                continue;
+            const at = beat.endedAt ?? beat.startedAt;
+            if (typeof at !== 'string')
+                continue;
+            if (!latest || Date.parse(at) > Date.parse(latest))
+                latest = at;
+        }
+    }
+    return latest;
+}
+
+/** 上一次醒着：先看 `seen.json`，再退回名册。 */
+function readSeen(world, agent) {
+    const all = readJsonSafe(seenFile(world)) ?? {};
+    const at = all.agents && all.agents[agent] && all.agents[agent].at;
+    if (typeof at === 'string' && Number.isFinite(Date.parse(at)))
+        return at;
+    return lastRanAtFromRoster(world, agent);
+}
+
+/**
+ * 记下「她刚刚真的醒过」。
+ *
+ * 三处都调：行动钟跑完、日结钟跑完、主人说话跑完。
+ * **不写失败/跳过的拍**——那不是她活过的时候，写了会让「雾」永远算不出来。
+ */
+function markSeen(world, agent, kind) {
+    try {
+        const file = seenFile(world);
+        const all = readJsonSafe(file) ?? {};
+        const agents = all.agents && typeof all.agents === 'object' ? all.agents : {};
+        agents[agent] = { at: new Date().toISOString(), kind };
+        writeFileAtomic(file, JSON.stringify({ schemaVersion: 1, agents }, null, 2) + '\n');
+    }
+    catch { /* 记不下就靠名册兜底，别影响回合 */ }
+}
+
+/** 这一天**本来该跑**的拍（行动钟 + 日结钟），带绝对时刻。 */
+function expectedBeatsOf(day) {
+    const schedule = loadSchedule();
+    const settings = loadSettings();
+    const out = schedule.times.map((slot) => ({
+        day,
+        slot,
+        slotKey: `${day}@${slot}`,
+        at: new Date(`${day}T${slot}:00`).toISOString(),
+    }));
+    // 日结钟的 slotKey 是 `<day>@summary`（不是 `@23:59`），时刻另取 settings.clock.time。
+    // 名字对不上就会把它当成「一次都没跑」，于是每天早上都判成雾。
+    if (settings.clock && settings.clock.enabled !== false) {
+        out.push({
+            day,
+            slot: 'summary',
+            slotKey: `${day}@summary`,
+            at: new Date(`${day}T${settings.clock.time}:00`).toISOString(),
+        });
+    }
+    return out;
+}
+
+/** 从 `lastSeenAt` 到 `now` 之间该跑而没跑的拍，并标上名册里她的记录（没有就留空）。 */
+function missedBeats(world, agent, lastSeenAt, now = new Date()) {
+    const last = Date.parse(lastSeenAt ?? '');
+    if (!Number.isFinite(last))
+        return [];
+    const root = baseRoot();
+    const today = localDay(now);
+    const from = localDay(new Date(last));
+    const days = [];
+    for (let cursor = Date.parse(`${from}T00:00:00Z`); cursor <= Date.parse(`${today}T00:00:00Z`); cursor += 86400000)
+        days.push(new Date(cursor).toISOString().slice(0, 10));
+    const rosters = new Map();
+    const out = [];
+    for (const day of days) {
+        for (const beat of expectedBeatsOf(day)) {
+            const at = Date.parse(beat.at);
+            if (!(at > last && at <= now.getTime()))
+                continue;
+            if (root && !rosters.has(day)) {
+                try {
+                    rosters.set(day, loadRoster(root, world, day));
+                }
+                catch {
+                    rosters.set(day, undefined);
+                }
+            }
+            const roster = rosters.get(day);
+            const recorded = roster ? beatOf(roster, beat.slotKey) : undefined;
+            const entry = recorded && recorded.entries ? recorded.entries[agent] : undefined;
+            out.push({
+                at: beat.at,
+                slot: beat.slot,
+                slotKey: beat.slotKey,
+                // 名册里**有这一拍**才填 status；没有就是「世界压根没跑」，留给 clockface 判雾
+                status: entry ? entry.status : undefined,
+                reason: entry ? entry.reason : undefined,
+            });
+        }
+    }
+    return out;
+}
+
+/**
+ * 拼「【时间】」段，顺带在雾刚散时往编年史记一条 `world/fog`（T3.3）。
+ *
+ * 为什么在这里记：雾是**她醒来那一刻才被发现**的——世界停着的时候没有任何人在跑，
+ * 也就没有更好的记账时机。同一次雾只记一条（按「上一次醒着」的时刻去重），
+ * 否则三个居民各自醒来会写三条一样的。
+ *
+ * 编年史只写「起因 / 经过 / 结果」，**不写雾里发生了什么**：那段时间本来就没有事件，
+ * 补造出来就是让她记住没发生过的事。
+ */
+function timeBlockFor(world, agent, now = new Date(), options = {}) {
+    const meta = worldMeta(world);
+    const lastSeenAt = readSeen(world, agent);
+    const block = renderTimeBlock({
+        now,
+        createdAt: meta.createdAt,
+        lastSeenAt,
+        missed: missedBeats(world, agent, lastSeenAt, now),
+    });
+    // 诊断接口（GET /time）只看文本，不该顺手往编年史里写东西。
+    if (block.kind === 'fog' && !options.dryRun)
+        logFogOnce(world, lastSeenAt, block.gapMs, now);
+    return block;
+}
+
+/** 同一次雾只记一条编年史；键用「上一次醒着」的时刻。 */
+function logFogOnce(world, since, gapMs, now) {
+    try {
+        const marker = worldPath(world, 'fog.json');
+        const key = String(since ?? '');
+        const state = readJsonSafe(marker) ?? {};
+        if (state.lastSince === key)
+            return;
+        appendChronicle(world, {
+            day: localDay(now),
+            period: '雾',
+            who: '世界',
+            cause: '世界停摆',
+            middle: `从 ${since ? describeGap({ now, lastSeenAt: since }).since : '更早'} 起，${humanizeGap(gapMs)} 里世界是停的`,
+            result: '城主驱散了雾，日子继续',
+        });
+        writeFileAtomic(marker, JSON.stringify({ lastSince: key, at: new Date().toISOString() }, null, 2) + '\n');
+    }
+    catch { /* 编年史写不进去不该影响回合 */ }
+}
+
+/**
+ * 确保世界设定里有城主那一段（T3.4）。
+ *
+ * 只在**启动时和建世界时**调一次，不在每次渲染提示词时写盘：
+ * `renderIdentity()` 是每个请求都要跑的，顺手写文件迟早撞上并发。
+ * 认标记不认内容，所以控制台里自己改过的措辞不会被覆盖。
+ */
+function ensureCityLord(world) {
+    try {
+        const file = worldPath(world, join('shared', 'world.md'));
+        const current = readTextSafe(file);
+        const merged = mergeCityLordSection(current);
+        if (!merged.changed)
+            return false;
+        mkdirSync(dirname(file), { recursive: true });
+        writeFileAtomic(file, merged.text);
+        return true;
+    }
+    catch {
+        return false;
+    }
+}
+
 /** 拼回合提示词：位置、AP、米钱邮票、看到谁、几封信。 */
 function turnPrompt(world, agent, slot, turn) {
     const map = readJsonSafe(worldPath(world, 'map.json')) ?? { places: [], roads: [] };
@@ -2090,8 +2299,11 @@ function turnPrompt(world, agent, slot, turn) {
     const others = Object.entries(presence).filter(([id, p]) => id !== agent && p.place === here).map(([id]) => id);
     const unread = readUnread(world, agent);
     const lines = [];
-    lines.push(`现在：${localDay()} ${slot}（第 ${turn.slotIndex ?? 1} 轮）。你是 ${meta.name || agent}。`);
-    lines.push(`位置：${place.name}。行动值：${turn.ap}。`);
+    // T3.1/T3.2：先给时间，再给处境。她每一次醒来第一件事就是知道「现在是什么时候、
+    // 我上一次是什么时候」，这是「她还活着」的最小证据，也是压缩掉上下文之后唯一
+    // 还站在她这边的信息。
+    lines.push(timeBlockFor(world, agent).text);
+    lines.push(`你是 ${meta.name || agent}。位置：${place.name}。行动值：${turn.ap}。`);
     lines.push(`你现在：米 ${status.rice ?? 0} 袋，钱 ¥${status.money ?? 0}，邮票 ${status.stamps ?? 0} 张。`);
     lines.push(others.length ? `你看到：${others.join('、')}。` : '你看到：没有人。');
     if (unread.length) {
@@ -2133,6 +2345,9 @@ function userTurnPrompt(world, agent, text, turn) {
     const place = (map.places ?? []).find((p) => p.id === here) ?? { id: here, name: here };
     const unread = readUnread(world, agent);
     const lines = [];
+    // 对话回合也带时间：她要知道现在是哪一天、离上次醒着过了多久。
+    // 这条几乎不花钱（3 行），但少了它，压缩之后她会把「刚才」当成「上次醒着」。
+    lines.push(timeBlockFor(world, agent).text);
     lines.push(`主人跟你说话。你是 ${meta.name || agent}，现在在${place.name}。`);
     lines.push(`你身上：米 ${status.rice ?? 0} 袋，钱 ¥${status.money ?? 0}，邮票 ${status.stamps ?? 0} 张。`);
     lines.push('');
@@ -2421,6 +2636,8 @@ async function runSlotLocked(ctx, slot, options = {}) {
                     status: STATUS.RAN, name: item.name, attempts,
                     ap: final.ap, closeReason: final.closeReason,
                 }, reconnected));
+                // T3 · Q3：这一刻算「她活着」。雾的计时起点就是它。
+                markSeen(world, agent.id, isManual ? 'manual' : 'slot');
                 results.push({ world, agent: agent.id, ok: true, closed, ap: final.ap, attempts, reconnected });
             }
             else {
@@ -2476,6 +2693,9 @@ async function runUserTurn(ctx, world, agent, text, options = {}) {
     };
     const prompt = userTurnPrompt(world, agent, text, turn);
     const wake = await wakeAgent(ctx, session.id, prompt, options.waitMs ?? 0);
+    // 主人说话也算「她活着」——不然聊到半夜，第二天早上会被判成雾。
+    if (wake && wake.ok)
+        markSeen(world, agent, 'user');
     return {
         ok: Boolean(wake && wake.ok),
         world,
@@ -2954,6 +3174,23 @@ export function apply(ctx) {
         });
     }
     catch { /* 没有 effect 就不补写，手动接口仍可用 */ }
+    // T3.4：老世界也要有城主设定。认标记，写过就不再动，用户改过的措辞不会被覆盖。
+    try {
+        ctx.effect(() => {
+            try {
+                const patched = listWorlds().filter((world) => ensureCityLord(world));
+                if (patched.length)
+                    ctx.logger?.info?.(`dsh-zawaluduo: 给 ${patched.join('、')} 补上了城主设定`);
+            }
+            catch (error) {
+                try {
+                    ctx.logger?.warn?.(`dsh-zawaluduo: 城主设定没写成：${String(error && error.message || error)}`);
+                }
+                catch { /* 没日志就算了 */ }
+            }
+        });
+    }
+    catch { /* 没有 effect 就算了 */ }
     // 插件卸载时清掉两本账；agent 自己那份 section 会随 agent.ctx 一起销毁
     ctx.effect(() => () => {
         for (const dispose of injectedSections.values()) {
@@ -3332,6 +3569,35 @@ export function apply(ctx) {
                     const day = wanted || days[0] || null;
                     const point = day ? readDayCheckpoint(wantWorld, day) : undefined;
                     sendJson(res, 200, { world: wantWorld, days, day, checkpoint: point ?? null });
+                    return;
+                }
+                // T3：她现在会看到什么「时间」。诊断用——不调模型，不花钱，
+                // 所以「雾的措辞对不对」可以在 VM 上直接 curl 出来看，不用真跑一回合。
+                if (path === '/time' && method === 'GET') {
+                    if (!baseRoot()) {
+                        sendJson(res, 409, { error: 'CONFIG_REQUIRED' });
+                        return;
+                    }
+                    const wantWorld = url.searchParams.get('world') || (listWorlds()[0] ?? '');
+                    if (!validId(wantWorld)) {
+                        sendJson(res, 400, { error: 'BAD_WORLD' });
+                        return;
+                    }
+                    const only = url.searchParams.get('agent');
+                    const agents = listAgents(wantWorld)
+                        .filter((item) => !only || item.id === only)
+                        .map((item) => {
+                            const block = timeBlockFor(wantWorld, item.id, new Date(), { dryRun: true });
+                            return {
+                                agent: item.id,
+                                name: item.name,
+                                kind: block.kind,
+                                gapMs: block.gapMs,
+                                lastSeenAt: readSeen(wantWorld, item.id) ?? null,
+                                text: block.text,
+                            };
+                        });
+                    sendJson(res, 200, { world: wantWorld, now: new Date().toISOString(), agents });
                     return;
                 }
                 // 名册：一天里每一拍谁上了、谁没上、为什么。控制台「运行」分区用。
@@ -4121,6 +4387,8 @@ export function apply(ctx) {
                     for (const sub of ['shared/lore', 'shared/room', 'shared/album', 'homes'])
                         mkdirSync(join(dir, sub), { recursive: true });
                     writeFileSync(join(dir, 'world.json'), JSON.stringify({ schemaVersion: 2, id, name: name || id, createdAt: new Date().toISOString() }, null, 2) + '\n');
+                    // T3.4：建世界就把城主那一段写进 shared/world.md，居民一入住就有世界观。
+                    ensureCityLord(id);
                     let createdAgent;
                     if (agentId) {
                         try {
