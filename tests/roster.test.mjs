@@ -13,10 +13,13 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import {
-    beatOf, beatClosed, buildRosterView, closeBeat, countActionBeats, countRanBeats, deadLetterFile, fileDeadLetter,
+    archiveOldRosters, beatOf, beatClosed, buildRosterView, closeBeat, countActionBeats, countRanBeats,
+    deadLetterFile, fileDeadLetter,
     listBeats, loadDeadLetters, loadLegacySlots,
-    loadRoster, openBeat, ranBeatKeys, recentRosterDays, recordEntry, rosterFile, saveRoster,
+    loadRoster, openBeat, ranBeatKeys, recentRosterDays, recordEntry, rosterArchiveFile, rosterArchivePlan,
+    rosterFile, saveRoster,
 } from '../plugin/lib/roster.mjs';
+import { nextAction } from '../plugin/lib/timetable.mjs';
 
 function makeRoot() {
     const root = mkdtempSync(join(tmpdir(), 'zawaluduo-roster-'));
@@ -396,3 +399,125 @@ test('buildRosterView：ranBeats 与 actionBeats 分开报（不让人误读房�
     }
     finally { w.cleanup(); }
 });
+
+// ---------- 归档（T2.2 的「归档」） ----------
+
+test('rosterArchivePlan：30 天以内留着，更早的归档', () => {
+    const plan = rosterArchivePlan({
+        days: ['2026-12-06', '2026-11-06', '2026-11-05', '2026-10-01'],
+        today: '2026-12-06',
+        keepDays: 30,
+    });
+    assert.deepEqual(plan.keep, ['2026-11-06', '2026-12-06'], '正好第 30 天的还在热目录');
+    assert.deepEqual(plan.archive, ['2026-10-01', '2026-11-05']);
+});
+
+test('rosterArchivePlan：未来日期不归档（时钟被调过错也别把今天挪走）', () => {
+    const plan = rosterArchivePlan({ days: ['2026-12-07', '2026-12-08'], today: '2026-12-06', keepDays: 0 });
+    assert.deepEqual(plan.archive, []);
+    assert.deepEqual(plan.keep, ['2026-12-07', '2026-12-08']);
+});
+
+test('rosterArchivePlan：非法文件名和坏输入都不碰', () => {
+    const plan = rosterArchivePlan({
+        days: ['别动我.json', '2026-13-99', '', null, undefined, 'notes.txt'],
+        today: '2026-12-06',
+        keepDays: 1,
+    });
+    assert.deepEqual(plan.archive, []);
+    assert.deepEqual(plan.keep, []);
+    assert.deepEqual(rosterArchivePlan({}).archive, []);
+    assert.deepEqual(rosterArchivePlan().keep, []);
+});
+
+test('rosterArchivePlan：keepDays 是坏值时退回默认 30 天', () => {
+    const plan = rosterArchivePlan({ days: ['2026-12-01'], today: '2026-12-06', keepDays: -5 });
+    assert.deepEqual(plan.archive, [], '负数不该把所有东西都归档掉');
+    assert.deepEqual(plan.keep, ['2026-12-01']);
+});
+
+test('archiveOldRosters：真的把文件挪进按年月分的归档目录', () => {
+    const w = makeRoot();
+    try {
+        for (const day of ['2026-12-06', '2026-10-01']) {
+            openBeat(w.root, 'default', { slotKey: `${day}@08:00`, slot: '08:00', kind: 'slot', order: ['a'] });
+        }
+        const result = archiveOldRosters({ root: w.root, keepDays: 30, now: new Date('2026-12-06T12:00:00Z') });
+        assert.equal(result.moved.length, 1, '只挪 10-01 那天');
+        assert.equal(result.moved[0].day, '2026-10-01');
+        assert.equal(result.errors.length, 0);
+
+        assert.equal(existsSync(rosterFile(w.root, 'default', '2026-10-01')), false, '热目录里没了');
+        assert.equal(existsSync(rosterArchiveFile(w.root, 'default', '2026-10-01')), true, '归档里有');
+        assert.ok(rosterArchiveFile(w.root, 'default', '2026-10-01').includes('roster-archive'));
+        assert.ok(rosterArchiveFile(w.root, 'default', '2026-10-01').includes('2026-10'), '按年月分桶');
+
+        assert.equal(existsSync(rosterFile(w.root, 'default', '2026-12-06')), true, '今天的还在热目录');
+    }
+    finally { w.cleanup(); }
+});
+
+test('archiveOldRosters：归档对读的人是透明的', () => {
+    const w = makeRoot();
+    try {
+        openBeat(w.root, 'default', { slotKey: '2026-10-01@08:00', slot: '08:00', kind: 'slot', order: ['a'] });
+        recordEntry(w.root, 'default', '2026-10-01@08:00', 'a', { status: 'ran' });
+        archiveOldRosters({ root: w.root, keepDays: 30, now: new Date('2026-12-06T12:00:00Z') });
+
+        const roster = loadRoster(w.root, 'default', '2026-10-01');
+        assert.equal(roster.beats['2026-10-01@08:00'].entries.a.status, 'ran', '挪走之后照样读得到');
+    }
+    finally { w.cleanup(); }
+});
+
+test('archiveOldRosters：幂等——第二次没有可挪的', () => {
+    const w = makeRoot();
+    try {
+        openBeat(w.root, 'default', { slotKey: '2026-10-01@08:00', slot: '08:00', kind: 'slot', order: ['a'] });
+        const now = new Date('2026-12-06T12:00:00Z');
+        const first = archiveOldRosters({ root: w.root, keepDays: 30, now });
+        const second = archiveOldRosters({ root: w.root, keepDays: 30, now });
+        assert.equal(first.moved.length, 1);
+        assert.equal(second.moved.length, 0);
+        assert.equal(second.errors.length, 0);
+    }
+    finally { w.cleanup(); }
+});
+
+test('archiveOldRosters：没有 root / 没有目录都安全', () => {
+    assert.deepEqual(archiveOldRosters({ root: undefined }).moved, []);
+    const w = makeRoot();
+    try {
+        assert.deepEqual(archiveOldRosters({ root: w.root }).moved, [], '连 data/roster 都没有');
+    }
+    finally { w.cleanup(); }
+});
+
+// ---------- 死信链路（T2.5） ----------
+
+test('死信链路：补跑用尽 → 落死信 → 视图里当天看得到', () => {
+    const w = makeRoot();
+    try {
+        // 决策层：同一拍失败两次就是死信，不是继续重试
+        assert.equal(nextAction({ attempts: 1, turnOpen: true, maxAttempts: 2 }).action, 'retry');
+        assert.equal(nextAction({ attempts: 2, turnOpen: true, maxAttempts: 2 }).action, 'dead-letter');
+
+        // 落盘层
+        fileDeadLetter(w.root, 'default', {
+            day: DAY, slot: '08:00', slotKey: KEY, agent: 'a', name: '甲',
+            attempts: 2, error: 'wake-failed', opened: false,
+        });
+        const all = loadDeadLetters(w.root, 'default');
+        assert.equal(all.length, 1);
+        assert.equal(all[0].agent, 'a');
+        assert.equal(all[0].attempts, 2);
+        assert.ok(all[0].at, '死信自带时间戳');
+
+        // 视图层：当天的死信要能出现在 /roster 里
+        const view = buildRosterView({ root: w.root, day: DAY, worlds: ['default'] });
+        assert.equal(view.worlds.default.deadLetters.length, 1);
+        assert.equal(view.worlds.default.deadLetters[0].error, 'wake-failed');
+    }
+    finally { w.cleanup(); }
+});
+

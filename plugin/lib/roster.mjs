@@ -29,7 +29,7 @@
  * 旧数据兼容：读的时候先看名册，没有就回退到 `data/slots.json` 的扁平数组，
  * 只当作「跑过了」——不迁移、不改写，老世界的账继续能对上。
  */
-import { appendFileSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 
 /** 去掉 UTF-8 BOM：PowerShell 5.1 的 Set-Content -Encoding UTF8 会写。 */
@@ -62,9 +62,15 @@ function emptyRoster(day) {
     return { schemaVersion: 1, day, beats: {} };
 }
 
-/** 读一天的名册；没有就返回一张空名册（不落盘）。 */
+/**
+ * 读一天的名册；没有就返回一张空名册（不落盘）。
+ *
+ * **归档对读的人是透明的**：热文件不在就去看归档里那份。所以归档之后
+ * 控制台翻 40 天前的名册照样翻得到，只是它不再占着热目录。
+ * 这样「归档」才敢做成自动的——如果归档会让历史读不到，那就不是归档是删除。
+ */
 export function loadRoster(root, world, day) {
-    const raw = readJson(rosterFile(root, world, day));
+    const raw = readJson(rosterFile(root, world, day)) ?? readJson(rosterArchiveFile(root, world, day));
     if (!raw || typeof raw !== 'object' || raw.day !== day)
         return emptyRoster(day);
     if (!raw.beats || typeof raw.beats !== 'object')
@@ -290,6 +296,129 @@ export function loadDeadLetters(root, world) {
     catch {
         return [];
     }
+}
+
+// ---------- 归档 ----------
+
+/**
+ * 名册留多少天「热的」。
+ *
+ * 30 天是照着所有读名册的人的口径定的，都比这个大：
+ *   - 房租/基线只数当天（`countRanBeatsOf`）；
+ *   - 控制台的「最近」列表 14 天；
+ *   - T3 的「上一次醒着」兜底 14 天。
+ * 所以 30 天之内一定没有被归档的文件还在被人读。
+ */
+export const DEFAULT_ROSTER_KEEP_DAYS = 30;
+
+/** `YYYY-MM-DD` → 规范化的同一天；不是真日期就空串。 */
+function toIsoDay(day) {
+    const at = Date.parse(`${day}T00:00:00Z`);
+    if (!Number.isFinite(at))
+        return '';
+    return new Date(at).toISOString().slice(0, 10);
+}
+
+function dayDistance(from, to) {
+    const a = Date.parse(`${from}T00:00:00Z`);
+    const b = Date.parse(`${to}T00:00:00Z`);
+    if (!Number.isFinite(a) || !Number.isFinite(b))
+        return undefined;
+    return Math.floor((b - a) / 86400000);
+}
+
+/**
+ * 哪些名册该归档（纯函数，好测）。
+ *
+ * 规矩三条：
+ *   1. 只看合法的 `YYYY-MM-DD`，别的名字不碰（可能有人往里放东西）；
+ *   2. 未来日期不归档——时钟被调过错的时候，别把「今天」挪走；
+ *   3. 超过 keepDays 才归档，正好第 keepDays 天的留着。
+ *
+ * @returns {{ keep: string[], archive: string[] }}
+ */
+export function rosterArchivePlan({ days, today, keepDays = DEFAULT_ROSTER_KEEP_DAYS } = {}) {
+    const keep = [];
+    const archive = [];
+    const limit = Number.isFinite(keepDays) && keepDays >= 0 ? keepDays : DEFAULT_ROSTER_KEEP_DAYS;
+    for (const day of Array.isArray(days) ? days : []) {
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(String(day ?? '')))
+            continue;
+        // 光看格式不够：`2026-13-99` 也合正则，但 Date.parse 出来是 NaN。
+        // 要求「回写一遍还是它自己」，才算真日期。
+        if (toIsoDay(day) !== day)
+            continue;
+        const distance = dayDistance(day, today);
+        if (distance === undefined || distance <= limit)
+            keep.push(day);
+        else
+            archive.push(day);
+    }
+    keep.sort();
+    archive.sort();
+    return { keep, archive };
+}
+
+/** 归档后的位置：按年月分桶，方便一眼看出是哪个月的。 */
+export function rosterArchiveFile(root, world, day) {
+    return join(root, 'data', 'roster-archive', world, String(day).slice(0, 7), `${day}.json`);
+}
+
+/**
+ * 把过期的名册挪到 `data/roster-archive/<world>/<YYYY-MM>/<day>.json`。
+ *
+ * 为什么是「挪」不是「删」：名册回答的是「那天为什么她没吃上饭」，
+ * 这个问题可以隔一个月才问。删了就永远答不出来，挪走只是不再让它出现在热路径上。
+ *
+ * 幂等：跑第二次没有可挪的文件，返回空数组。目标已存在时先删再挪，
+ * 因为 Windows 上 rename 到已存在的文件不一定成功。
+ *
+ * @returns {{ moved: Array<{world: string, day: string, to: string}>, errors: string[] }}
+ */
+export function archiveOldRosters({ root, keepDays = DEFAULT_ROSTER_KEEP_DAYS, now = new Date() } = {}) {
+    const moved = [];
+    const errors = [];
+    if (!root)
+        return { moved, errors };
+    const base = join(root, 'data', 'roster');
+    let worlds = [];
+    try {
+        worlds = readdirSync(base, { withFileTypes: true })
+            .filter((entry) => entry.isDirectory())
+            .map((entry) => entry.name);
+    }
+    catch {
+        return { moved, errors };
+    }
+    // 今天按 UTC 算：名册文件名本来就来自 localDay()，两边时区不一致最多差一天，
+    // 而 keepDays 是 30，差一天不影响结论。
+    const today = now.toISOString().slice(0, 10);
+    for (const world of worlds) {
+        let names = [];
+        try {
+            names = readdirSync(join(base, world));
+        }
+        catch {
+            continue;
+        }
+        const days = names.filter((name) => /^\d{4}-\d{2}-\d{2}\.json$/.test(name)).map((name) => name.slice(0, -5));
+        const { archive } = rosterArchivePlan({ days, today, keepDays });
+        for (const day of archive) {
+            const from = join(base, world, `${day}.json`);
+            const to = rosterArchiveFile(root, world, day);
+            try {
+                mkdirSync(dirname(to), { recursive: true });
+                if (existsSync(to))
+                    rmSync(to);
+                renameSync(from, to);
+                moved.push({ world, day, to });
+            }
+            catch (error) {
+                errors.push(`${world}/${day}: ${String(error && error.message || error)}`);
+            }
+        }
+    }
+    return { moved, errors };
 }
 
 /**

@@ -38,7 +38,7 @@ import {
     planBeat, plannedBeats, tokenGate, tokenUsageOf,
 } from './lib/timetable.mjs';
 import {
-    beatOf, buildRosterView, closeBeat, fileDeadLetter, listBeats, loadDeadLetters,
+    archiveOldRosters, beatOf, buildRosterView, closeBeat, fileDeadLetter, listBeats, loadDeadLetters,
     loadLegacySlots, loadRoster, openBeat, recentRosterDays, recordEntry,
 } from './lib/roster.mjs';
 import {
@@ -2758,10 +2758,37 @@ function armSchedule(ctx) {
     catch { /* 没有 effect 就不定时 */ }
 }
 
+/**
+ * 故障注入（只认环境变量，**默认关**）。
+ *
+ * 为什么要它：T2.5 的死信链（补跑用尽 → 记死信 → 名册标 dead-letter）在真机上
+ * 一直没法触发——它要求「`sessionStatus` 说这个会话好，而 `wakeAgent` 到真去叫的时候失败了」，
+ * 这是个只有生产里才会出现的竞态。想在 VM 上验它，要么等它自然发生，要么花钱制造一个假失败。
+ *
+ * 所以留一个缝：`DSH_ZAWALUDUO_FAULT=wake-fail` 让 `wakeAgent` 直接返回失败。
+ * 几条边界，写清楚免得以后有人拿它当开关用：
+ *   1. **只认环境变量**，没有 HTTP 入口、没有 body 参数——不能从外面打开；
+ *   2. 打开时每次唤醒都会打 warn，日志里一眼能看见；
+ *   3. 生产环境不该出现这个变量（[30 §2](../docs/30-VM测试操作手册.md) 只写进测试步骤）。
+ *
+ * 好处是整条链**不花一分钱**：唤醒在第一行就返回了，模型根本没被调用。
+ */
+function faultEnabled(kind) {
+    const raw = String(process.env.DSH_ZAWALUDUO_FAULT ?? '').trim();
+    if (!raw)
+        return false;
+    return raw.split(',').map((item) => item.trim()).includes(kind);
+}
+
 /** 唤醒一次：发消息并观察这个会话接下来 8 秒内的事件，把真相记下来 */
 async function wakeAgent(ctx, sessionId, text, waitMs = 8000) {
     if (!sessionId)
         return { ok: false, error: 'no-session' };
+    // 故障注入：测试死信链用（见 faultEnabled 的说明），默认永远不生效
+    if (faultEnabled('wake-fail')) {
+        ctx.logger?.warn?.('dsh-zawaluduo: 故障注入生效（DSH_ZAWALUDUO_FAULT=wake-fail）——这次唤醒是假的失败');
+        return { ok: false, error: 'fault-injected' };
+    }
     const sessions = ctx.get('sessionController');
     if (!sessions)
         return { ok: false, error: 'no-session-controller' };
@@ -3191,6 +3218,26 @@ export function apply(ctx) {
         });
     }
     catch { /* 没有 effect 就算了 */ }
+    // T2.2 的「归档」：超过 30 天的名册挪到 data/roster-archive/<world>/<YYYY-MM>/。
+    // 放在启动时做：它是纯文件搬运，不影响任何一拍；放进 runSlot 会让每一拍都多扫一遍目录。
+    try {
+        ctx.effect(() => {
+            try {
+                const archived = archiveOldRosters({ root: baseRoot() });
+                if (archived.moved.length)
+                    ctx.logger?.info?.(`dsh-zawaluduo: 归档了 ${archived.moved.length} 天的旧名册`);
+                if (archived.errors.length)
+                    ctx.logger?.warn?.(`dsh-zawaluduo: 名册归档有 ${archived.errors.length} 处失败：${archived.errors[0]}`);
+            }
+            catch (error) {
+                try {
+                    ctx.logger?.warn?.(`dsh-zawaluduo: 名册归档失败：${String(error && error.message || error)}`);
+                }
+                catch { /* 没日志就算了 */ }
+            }
+        });
+    }
+    catch { /* 没有 effect 就等下次启动 */ }
     // 插件卸载时清掉两本账；agent 自己那份 section 会随 agent.ctx 一起销毁
     ctx.effect(() => () => {
         for (const dispose of injectedSections.values()) {
