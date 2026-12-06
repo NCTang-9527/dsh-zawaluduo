@@ -13,7 +13,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import {
-    beatOf, beatClosed, buildRosterView, closeBeat, countRanBeats, deadLetterFile, fileDeadLetter,
+    beatOf, beatClosed, buildRosterView, closeBeat, countActionBeats, countRanBeats, deadLetterFile, fileDeadLetter,
     listBeats, loadDeadLetters, loadLegacySlots,
     loadRoster, openBeat, ranBeatKeys, recentRosterDays, recordEntry, rosterFile, saveRoster,
 } from '../plugin/lib/roster.mjs';
@@ -364,6 +364,35 @@ test('buildRosterView：空 worlds / 非法 plannedBeats 都安全', () => {
         assert.deepEqual(buildRosterView({ root: w.root, day: DAY, worlds: [] }).worlds, {});
         const view = buildRosterView({ root: w.root, day: DAY, worlds: ['default'], plannedBeats: undefined });
         assert.equal(view.worlds.default.plannedBeats, 0);
+    }
+    finally { w.cleanup(); }
+});
+
+test('countActionBeats：只数 slot / manual，日结不算（房租口径）', () => {
+    const beats = [
+        { kind: 'slot', entries: { a: { status: 'ran' } } },
+        { kind: 'manual', entries: { a: { status: 'ran' } } },
+        { kind: 'summary', entries: { a: { status: 'ran' } } },
+        { kind: 'slot', entries: { a: { status: 'skipped' } } },
+    ];
+    assert.equal(countActionBeats(beats), 2, '日结进了名册，但不进房租分子');
+    assert.equal(countRanBeats({ beats: {} }), 0);
+    assert.equal(countActionBeats([]), 0);
+    assert.equal(countActionBeats(undefined), 0);
+});
+
+test('buildRosterView：ranBeats 与 actionBeats 分开报（不让人误读房租）', () => {
+    const w = makeRoot();
+    try {
+        for (const [slot, kind] of [['08:00', 'slot'], ['summary', 'summary']]) {
+            const key = `${DAY}@${slot}`;
+            openBeat(w.root, 'default', { slotKey: key, slot, kind, order: ['a'] });
+            recordEntry(w.root, 'default', key, 'a', { status: 'ran' });
+            closeBeat(w.root, 'default', key, { closeReason: 'done' });
+        }
+        const view = buildRosterView({ root: w.root, day: DAY, worlds: ['default'], plannedBeats: 3 });
+        assert.equal(view.worlds.default.ranBeats, 2, '总共开了 2 拍');
+        assert.equal(view.worlds.default.actionBeats, 1, '其中行动钟 1 拍（房租按这个收）');
     }
     finally { w.cleanup(); }
 });

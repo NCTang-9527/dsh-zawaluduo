@@ -1823,12 +1823,35 @@ async function runClockLocked(ctx, options, settings, day) {
         baseLines.push('（今天用得有点多，这一轮只记日记，写完就停。）');
     const results = [];
     for (const world of listWorlds()) {
-        for (const item of listAgents(world)) {
+        const agents = listAgents(world).slice().sort((a, b) => (a.id < b.id ? -1 : 1));
+        const slotKey = `${day}@summary`;
+        // T2.2：日结钟也是一「钟」，必须进名册——不然夜里日结失败，
+        // 名册上一点痕迹都没有，只能从 settings.lastClockDay 没更新去倒推。
+        const roster = loadRoster(baseRoot(), world, day);
+        const existing = options.force ? undefined : beatOf(roster, slotKey, loadLegacySlots(baseRoot()));
+        const doneBefore = new Set(Object.entries(existing?.entries ?? {})
+            .filter(([, entry]) => entry && (entry.status === STATUS.RAN || entry.status === STATUS.DEAD_LETTER))
+            .map(([id]) => id));
+        const order = agents.map((item) => item.id);
+        if (order.length)
+            openBeat(baseRoot(), world, { slotKey, slot: 'summary', kind: 'summary', order, startedAt: new Date().toISOString() });
+
+        for (const item of agents) {
             const home = agentDir(world, item.id);
             const meta = readJson(join(home, 'agent.json')) ?? {};
             // 未激活的居民不叫醒：没住进来就没有日记要写，也不该产生花费
             if (!isActivated(meta)) {
+                recordEntry(baseRoot(), world, slotKey, item.id, {
+                    status: STATUS.SKIPPED, name: item.name, reason: REASON.NOT_ACTIVATED,
+                });
                 results.push({ world, agent: item.id, ok: false, skipped: REASON.NOT_ACTIVATED });
+                continue;
+            }
+            if (doneBefore.has(item.id)) {
+                recordEntry(baseRoot(), world, slotKey, item.id, {
+                    status: STATUS.SKIPPED, name: item.name, reason: REASON.ALREADY_DONE,
+                });
+                results.push({ world, agent: item.id, ok: false, error: 'SLOT_DONE' });
                 continue;
             }
             let status;
@@ -1839,14 +1862,20 @@ async function runClockLocked(ctx, options, settings, day) {
                 status = { valid: false, reason: String(error && error.message || error) };
             }
             if (!status.valid) {
+                recordEntry(baseRoot(), world, slotKey, item.id, {
+                    status: STATUS.SKIPPED, name: item.name, reason: REASON.NO_SESSION,
+                    error: status.reason || 'no-session',
+                });
                 results.push({ world, agent: item.id, ok: false, error: status.reason || 'no-session' });
                 continue;
             }
             // 开总结回合：kind='summary' → 引擎只放行总结/写日记，不发 AP
-            const slotKey = `${day}@summary`;
             const file = worldPath(world, join('turns', `${item.id}.json`));
             const previous = readJsonSafe(file);
             if (!options.force && previous && previous.closedAt && previous.slotKey === slotKey) {
+                recordEntry(baseRoot(), world, slotKey, item.id, {
+                    status: STATUS.SKIPPED, name: item.name, reason: REASON.ALREADY_DONE,
+                });
                 results.push({ world, agent: item.id, ok: false, error: 'SLOT_DONE' });
                 continue;
             }
@@ -1870,22 +1899,30 @@ async function runClockLocked(ctx, options, settings, day) {
                 ...baseLines,
             ];
             const text = lines.join('\n\n');
+            let lastError;
             try {
                 const wake = await wakeAgent(ctx, status.id, text, 0);
+                lastError = wake && wake.ok ? undefined : ((wake && wake.error) ?? 'wake-failed');
                 const closed = await waitTurnClosed(world, item.id, TURN_TIMEOUT_MS);
-                results.push({
-                    world, agent: item.id, ok: Boolean(wake && wake.ok), closed,
-                    error: wake && wake.error,
-                });
+                recordEntry(baseRoot(), world, slotKey, item.id, lastError
+                    ? { status: STATUS.FAILED, name: item.name, attempts: 1, error: lastError }
+                    : { status: STATUS.RAN, name: item.name, attempts: 1, closed, closeReason: 'summary' });
+                results.push({ world, agent: item.id, ok: Boolean(wake && wake.ok), closed, error: lastError });
             }
             catch (error) {
-                results.push({ world, agent: item.id, ok: false, error: String(error && error.message || error) });
+                lastError = String(error && error.message || error);
+                recordEntry(baseRoot(), world, slotKey, item.id, {
+                    status: STATUS.FAILED, name: item.name, attempts: 1, error: lastError,
+                });
+                results.push({ world, agent: item.id, ok: false, error: lastError });
             }
             finally {
                 // 总结回合也要收尾，否则留下没有 closedAt 的文件，引擎会一直当它开着
                 closeTurnFile(world, item.id, 'summary');
             }
         }
+        if (order.length)
+            closeBeat(baseRoot(), world, slotKey, { closeReason: 'done' });
         // T2.3 触发①：日结。总结回合跑完，把这一天的事实摘要 + 她的日记落成检查点。
         // 事实是代码算的（可复算），日记是模型写的（不可复算），分开存。
         try {
@@ -1898,8 +1935,12 @@ async function runClockLocked(ctx, options, settings, day) {
             catch { /* 没日志就算了 */ }
         }
     }
-    const next = loadSettings();
-    saveSettings({ ...next, ...(options.force ? {} : { lastClockDay: day }), ...(over ? { budgetRemindedDay: day } : {}) });
+    // 只写这两个字段。以前把整个 loadSettings() 展开进来，会把它算出来的
+    // 默认值（autoReconnect / reconnectLimit / token 上限…）一起落到 settings.json 里，
+    // 用户打开文件会看见一堆自己没写过的键。
+    const settingsPatch = options.force ? {} : { lastClockDay: day, ...(over ? { budgetRemindedDay: day } : {}) };
+    if (Object.keys(settingsPatch).length)
+        saveSettings(settingsPatch);
     return { ok: true, day, spend, dailyBudget: settings.dailyBudget ?? null, budgetReminded: over, results };
 }
 

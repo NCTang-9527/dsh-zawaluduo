@@ -182,6 +182,30 @@ export function countRanBeats(roster) {
     return ran;
 }
 
+/**
+ * 其中「行动钟」跑过几拍（slot / manual，**不含日结**）。
+ *
+ * 为什么要和 `countRanBeats` 分开：日结钟也进名册（T2.2 要求每钟留痕），
+ * 但房租买的是「今天白天在不在」，多写一次日记不该多收钱。
+ * 引擎那边（`gateway/world.mjs` 的 `countRanBeatsOf`）按同一个口径算房租。
+ *
+ * 视图里两个数都给，控制台就能显示「今天跑了 2 拍（其中行动 1 拍）」，
+ * 不会出现「名册说 2、房租按 1 收」这种看不懂的账。
+ */
+export function countActionBeats(beats) {
+    const list = Array.isArray(beats)
+        ? beats
+        : Object.values((beats && beats.beats) ?? {});
+    let ran = 0;
+    for (const beat of list) {
+        if (!beat || (beat.kind !== 'slot' && beat.kind !== 'manual'))
+            continue;
+        if (Object.values(beat.entries ?? {}).some((entry) => entry && entry.status === 'ran'))
+            ran += 1;
+    }
+    return ran;
+}
+
 /** 今天有哪几拍跑过（给控制台和房租用）。 */
 export function ranBeatKeys(roster) {
     const keys = [];
@@ -299,6 +323,8 @@ export function buildRosterView({ root, day, worlds, legacy, plannedBeats, recen
                 .sort()
                 .map((key) => ({ slotKey: key, agents: Array.isArray(legacyAll[key]) ? legacyAll[key] : [] })),
             ranBeats: countRanBeats(roster),
+            // 其中行动钟（房租按这个算，不含日结）
+            actionBeats: countActionBeats(beats),
             plannedBeats: Number.isFinite(plannedBeats) ? plannedBeats : 0,
             recentDays: recentRosterDays(root, world, recentLimit),
             // 死信跨天存在，这里按 day 过滤出当天的

@@ -374,11 +374,14 @@ export function createWorldEngine({ worldDir, agents, homeOf }) {
     }
 
     /**
-     * 这一天这个人真正跑过几拍。
+     * 这一天这个人真正跑过几拍（房租的分子）。
      *
      * 名册在 `<root>/data/roster/<world>/<day>.json`——注意它**不在 worldDir 底下**，
      * 而是和 `data/spend.json` 一样挂在世界根上（`plugin/lib/roster.mjs` 定的）。
      * 所以这里从 worldDir 往上退两层：`<root>/worlds/<world>` → `<root>`。
+     *
+     * **只数行动钟（slot / manual）**：日结钟（summary）也进名册（T2.2 要求每钟都记），
+     * 但它不是「白天过日子」——房租买的是「今天在不在」，不该因为多写了一次日记就多收钱。
      *
      * 读不到就退回「1」——宁可少收，也别因为名册还没建就按满额收。
      */
@@ -391,7 +394,9 @@ export function createWorldEngine({ worldDir, agents, homeOf }) {
             return 1;
         let ran = 0;
         for (const beat of Object.values(roster.beats)) {
-            const entry = beat && beat.entries ? beat.entries[id] : undefined;
+            if (!beat || (beat.kind !== 'slot' && beat.kind !== 'manual'))
+                continue;
+            const entry = beat.entries ? beat.entries[id] : undefined;
             if (entry && entry.status === 'ran')
                 ran += 1;
         }

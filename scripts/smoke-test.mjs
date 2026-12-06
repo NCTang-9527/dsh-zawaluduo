@@ -52,8 +52,9 @@ if (flag('help') || flag('h')) {
   --moments <url>   朋友圈地址（默认 http://127.0.0.1:8790）
   --reader <url>    世界窗户地址（默认 http://127.0.0.1:8080）
   --turn            额外跑一个回合（会花真钱，默认不做）。
-                    注意：它调的是控制台的 POST /schedule/run，会跑**所有**居民，
-                    不受 --agent 限制。
+                    注意：它调的是控制台的 POST /schedule/run，自 T2.6 起是**城主小钟**——
+                    **单人、每日配额（默认 3）、不结算**。不给 --agent 就挑第一个居民，
+                    这样只花一个人的钱。
   --json            以 JSON 输出结果
   -h, --help        显示本帮助
 
@@ -397,7 +398,7 @@ async function checkIdentity(cookie, agents) {
 
 // ---------- 5. 可选：真跑一个回合 ----------
 
-async function checkTurn(cookie) {
+async function checkTurn(cookie, agents) {
     group('5. 回合（--turn）');
     if (!cookie) {
         info('跳过回合检查', '需要 --token');
@@ -407,13 +408,31 @@ async function checkTurn(cookie) {
         info('跳过回合检查', '没给 --turn（跑一轮会花真钱）');
         return;
     }
+    /**
+     * `POST /schedule/run` 自 T2.6 起是**城主小钟**：单人、每日配额（默认 3）、不结算。
+     * 所以这里必须指名一个居民——以前发 `{}` 是「跑全部」，那个语义已经没了。
+     *
+     * 选了 --agent 就用它，否则用第一个居民：只跑一个人，花费最小，也够验「能不能醒」。
+     */
+    const target = onlyAgent || (agents && agents[0]);
+    if (!target) {
+        record(false, '回合跑完', '世界里的居民列表是空的');
+        return;
+    }
+    if (!onlyAgent && agents && agents.length > 1)
+        info('回合对象', `只跑 ${target}（城主小钟是单人回合；要测别人请给 --agent）`);
     const res = await tryFetch(`${CONSOLE}/schedule/run`, {
         method: 'POST',
         headers: { cookie, 'content-type': 'application/json' },
-        body: '{}',
+        body: JSON.stringify({ agent: target }),
     }, 600000);
     if (!res.ok) {
         record(false, '回合跑完', res.error);
+        return;
+    }
+    if (res.status === 409) {
+        // 配额用完 / 没这个人：不是「挂了」，是「这一轮没跑成」，要说清楚
+        record(false, '回合跑完', `HTTP 409 ${res.text.slice(0, 160)}`);
         return;
     }
     if (res.status !== 200 || !res.json) {
@@ -421,11 +440,7 @@ async function checkTurn(cookie) {
         return;
     }
     const list = Array.isArray(res.json.results) ? res.json.results : [];
-    record(list.length > 0, '回合有结果', `${list.length} 个居民`);
-    // 控制台的 /schedule/run 没有「只跑某一个居民」的参数，它按 id 串行跑全部。
-    // 所以 --agent 在这一层只能缩小断言范围，缩不小实际花费。
-    if (onlyAgent)
-        info('注意', `--turn 跑的是全部居民，--agent ${onlyAgent} 只影响断言`);
+    record(list.length > 0, '回合有结果', `${list.length} 条`);
     const wanted = onlyAgent ? list.filter((item) => item.agent === onlyAgent) : list;
     if (onlyAgent && !wanted.length) {
         record(false, `${onlyAgent}: 出现在回合结果里`, `结果里只有 ${list.map((item) => item.agent).join(', ')}`);
@@ -458,7 +473,7 @@ async function main() {
 
     const cookie = await consoleLogin();
     await checkIdentity(cookie, agents);
-    await checkTurn(cookie);
+    await checkTurn(cookie, agents);
 
     const failed = results.filter((item) => !item.ok);
     const passed = results.length - failed.length;

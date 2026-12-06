@@ -663,6 +663,35 @@ test('房租：钱不够就欠着（记负数），不静默免掉', () => {
     finally { w.cleanup(); }
 });
 
+test('房租：日结钟（summary）进名册但**不算**房租分子', () => {
+    // T2.2 要求每钟都进名册（日结也要留痕），但房租买的是「今天在不在」——
+    // 多写一次日记不该多收钱，所以 countRanBeatsOf 只数 slot / manual。
+    const w = makeWorld();
+    try {
+        w.engine.ensure();
+        setWorldSettings(w, { beatTimes: ['08:00', '12:30', '19:00'], allowance: 0 });
+        const statusFile = join(w.homeOf('a'), 'status.json');
+        const day = localDay();
+
+        // 名册里：一拍 slot 跑了 + 一拍 summary 跑了
+        for (const [slot, kind] of [['08:00', 'slot'], ['summary', 'summary']]) {
+            const key = `${day}@${slot}`;
+            openBeat(w.root, 'default', { slotKey: key, slot, kind, order: ['a'] });
+            recordEntry(w.root, 'default', key, 'a', { status: 'ran' });
+            closeBeat(w.root, 'default', key, { closeReason: 'done' });
+        }
+
+        writeFileSync(statusFile, JSON.stringify({ rice: 3, money: 100, stamps: 1, lastSettle: '2026-01-01' }), 'utf8');
+        openSlot(w.engine, 'a');
+        w.engine.act('a', 'end');
+        assert.equal(
+            JSON.parse(readFileSync(statusFile, 'utf8')).money, 99,
+            '只按 1 拍算（3 × 1/3 = 1），summary 不计入',
+        );
+    }
+    finally { w.cleanup(); }
+});
+
 // ---------- 收件箱：已有的坑 ----------
 
 test('mail 标已读时不会把已读的信删掉', () => {
