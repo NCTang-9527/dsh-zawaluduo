@@ -52,9 +52,11 @@ import {
 } from './lib/session-health.mjs';
 import { audit, auditDays, budgetAudit, needsAudit, readAudit } from './lib/audit.mjs';
 import {
-    describeGap, humanizeGap, renderTimeBlock,
+    describeGap, describeMoment, humanizeGap, renderTimeBlock,
 } from './lib/clockface.mjs';
 import { mergeCityLordSection } from './lib/citylord.mjs';
+import { appendSay, readSays, renderSaysForDiary } from './lib/says.mjs';
+import { rotatedMeta, shouldRotateSession } from './lib/session-rotate.mjs';
 
 const PREFIX = '/dsh-zawaluduo';
 const IMAGE_EXT = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif']);
@@ -1237,13 +1239,29 @@ function servePhoto(req, res, world, scope, agent, relPath) {
 }
 
 /** 建工作区 + 会话，并把会话挂进工作区；DSH 服务不在时返回空 */
-async function createAgentSession(ctx, home, name, presetId = 'zawaluduo', model) {
+async function createAgentSession(ctx, home, name, presetId = 'zawaluduo', model, options = {}) {
     const workspacePath = join(home, 'workspace');
     mkdirSync(workspacePath, { recursive: true });
     const registry = ctx.get('workspaceRegistry');
     const sessions = ctx.get('sessionController');
     let record;
-    if (registry?.create)
+    // 轮换（T3.6）时工作区早就存在了：这时候**必须复用它**，
+    // 不能再 registry.create 一次——那会在同一个目录上挂第二条工作区记录，
+    // 之后 resolveAgent / workingDirectory.ensure 就可能挑到旧的那条。
+    if (options.reuseWorkspace && registry && typeof registry.list === 'function') {
+        try {
+            record = registry.list().find((item) => {
+                try {
+                    return resolve(item.path) === resolve(workspacePath);
+                }
+                catch {
+                    return false;
+                }
+            });
+        }
+        catch { /* 读不到就退回新建 */ }
+    }
+    if (!record && registry?.create)
         record = await registry.create(workspacePath, name || 'agent');
     const workspaceId = record?.id ?? record;
     if (!sessions?.create)
@@ -1375,6 +1393,10 @@ function loadSettings() {
         reconnectLimit: positive(raw.reconnectLimit) !== undefined
             ? Math.floor(raw.reconnectLimit)
             : DEFAULT_RECONNECT_LIMIT,
+        // T3.6：日结后换新会话。**默认开**——不开的话上下文只能等 compaction 来压，
+        // 压完还是同一个会话，跨天记忆应该交给检查点和日记，而不是让上下文无限长下去。
+        // 显式写 "rotateSession": false 可以关掉（比如想让她跨天还记得原话）。
+        rotateSession: raw.rotateSession !== false,
         lastClockDay: typeof raw.lastClockDay === 'string' ? raw.lastClockDay : undefined,
         budgetRemindedDay: typeof raw.budgetRemindedDay === 'string' ? raw.budgetRemindedDay : undefined,
     };
@@ -1826,6 +1848,7 @@ async function runClockLocked(ctx, options, settings, day) {
     if (overToken)
         baseLines.push('（今天用得有点多，这一轮只记日记，写完就停。）');
     const results = [];
+    const rotations = [];
     for (const world of listWorlds()) {
         const agents = listAgents(world).slice().sort((a, b) => (a.id < b.id ? -1 : 1));
         const slotKey = `${day}@summary`;
@@ -1900,9 +1923,14 @@ async function runClockLocked(ctx, options, settings, day) {
                 timeBlockFor(world, item.id).text,
                 `现在是 ${day} 的日结时间。你是 ${meta.name || item.id}。`,
                 '这一轮只做一件事：把今天过完的记下来——做了什么、见了谁、有什么想留下的，写进日记。',
+                // T3.4：主人跟她说话不开回合，所以这一轮她自己「看不见」那件事。
+                // 不补这一段，日记里就只有她的自主行动，城主那半份永远缺着。
+                renderSaysForDiary(readSays(worldDir(world), item.id, day), {
+                    timeOf: (iso) => describeMoment(iso, new Date(), undefined),
+                }),
                 '这一轮不能出门、不能买东西、不能给别人说话或寄信；写完就 end。',
                 ...baseLines,
-            ];
+            ].filter((line) => line !== '');
             const text = lines.join('\n\n');
             let lastError;
             try {
@@ -1942,6 +1970,16 @@ async function runClockLocked(ctx, options, settings, day) {
             }
             catch { /* 没日志就算了 */ }
         }
+        // T3.6：日结跑成之后换新会话。放在检查点**之后**——先把她今天的记忆落盘，再换人。
+        try {
+            rotations.push(...await rotateSessionsForWorld(ctx, world, day, results, settings));
+        }
+        catch (error) {
+            try {
+                ctx.logger?.warn?.(`dsh-zawaluduo: 换会话失败：${String(error && error.message || error)}`);
+            }
+            catch { /* 没日志就算了 */ }
+        }
     }
     // 只写这两个字段。以前把整个 loadSettings() 展开进来，会把它算出来的
     // 默认值（autoReconnect / reconnectLimit / token 上限…）一起落到 settings.json 里，
@@ -1949,7 +1987,53 @@ async function runClockLocked(ctx, options, settings, day) {
     const settingsPatch = options.force ? {} : { lastClockDay: day, ...(over ? { budgetRemindedDay: day } : {}) };
     if (Object.keys(settingsPatch).length)
         saveSettings(settingsPatch);
-    return { ok: true, day, spend, dailyBudget: settings.dailyBudget ?? null, budgetReminded: over, results };
+    return { ok: true, day, spend, dailyBudget: settings.dailyBudget ?? null, budgetReminded: over, results, rotations };
+}
+
+/**
+ * T3.6：给这一天跑成日结的居民换一个新会话。
+ *
+ * 只换**日结那一轮真跑成了**的人（`shouldRotateSession` 的硬条件）：
+ * 日结失败就意味着日记没写，这时候换会话等于把她这一天最后的机会也抹掉。
+ *
+ * 新会话建好之后**不叫醒**——下一次行动钟自然会带着回合提示词叫它。
+ * 这里叫醒一次只会多花一分钱，还让当天多出一个没有回合的空转。
+ */
+async function rotateSessionsForWorld(ctx, world, day, results, settings) {
+    const out = [];
+    if (!settings.rotateSession)
+        return out;
+    const done = new Set((results ?? []).filter((item) => item && item.world === world && item.ok).map((item) => item.agent));
+    for (const item of listAgents(world)) {
+        if (!done.has(item.id))
+            continue;
+        const home = agentDir(world, item.id);
+        const meta = readJson(join(home, 'agent.json')) ?? {};
+        if (!shouldRotateSession({ enabled: true, summaryOk: true, activated: isActivated(meta) }))
+            continue;
+        try {
+            const fresh = await createAgentSession(ctx, home, item.name, meta.presetId, meta.model, { reuseWorkspace: true });
+            if (!fresh || !fresh.sessionId) {
+                out.push({ world, agent: item.id, ok: false, error: 'no-new-session' });
+                continue;
+            }
+            const next = rotatedMeta(meta, {
+                sessionId: fresh.sessionId,
+                workspaceId: fresh.workspaceId,
+                at: new Date().toISOString(),
+            });
+            writeFileAtomic(join(home, 'agent.json'), JSON.stringify(next, null, 2) + '\n');
+            out.push({ world, agent: item.id, ok: true, sessionId: fresh.sessionId, previous: meta.sessionId ?? null });
+            try {
+                ctx.logger?.info?.(`dsh-zawaluduo: ${item.id} 的会话已轮换（${String(meta.sessionId).slice(0, 18)}… → ${String(fresh.sessionId).slice(0, 18)}…）`);
+            }
+            catch { /* 没日志就算了 */ }
+        }
+        catch (error) {
+            out.push({ world, agent: item.id, ok: false, error: String(error && error.message || error) });
+        }
+    }
+    return out;
 }
 
 /** 每天到点跑一次；时间或开关改了，下一轮循环自动生效。 */
@@ -2350,6 +2434,17 @@ function userTurnPrompt(world, agent, text, turn) {
     lines.push(timeBlockFor(world, agent).text);
     lines.push(`主人跟你说话。你是 ${meta.name || agent}，现在在${place.name}。`);
     lines.push(`你身上：米 ${status.rice ?? 0} 袋，钱 ¥${status.money ?? 0}，邮票 ${status.stamps ?? 0} 张。`);
+    // T3.6 之后这条从「保险」变成了「必需」：会话每天换新，轮换后的第一句对话
+    // 是新会话里的第一句话，她手上只有人设和这段事实。没有它，昨天买的米、
+    // 昨天欠的那句话，她一概答不上来——而主人问的往往正是这些。
+    // 只带事实摘要（几行、约 40 token），不带日记正文。
+    try {
+        const recent = checkpointDays(worldDir(world), 1)[0];
+        const point = recent ? readCheckpoint(worldDir(world), recent) : undefined;
+        if (point && point.factsText)
+            lines.push(`【${recent} 的世界记录】\n${point.factsText}`);
+    }
+    catch { /* 没有检查点就不带 */ }
     lines.push('');
     lines.push(`主人说：「${text}」`);
     lines.push('');
@@ -2694,8 +2789,12 @@ async function runUserTurn(ctx, world, agent, text, options = {}) {
     const prompt = userTurnPrompt(world, agent, text, turn);
     const wake = await wakeAgent(ctx, session.id, prompt, options.waitMs ?? 0);
     // 主人说话也算「她活着」——不然聊到半夜，第二天早上会被判成雾。
-    if (wake && wake.ok)
+    if (wake && wake.ok) {
         markSeen(world, agent, 'user');
+        // T3.4：记下「城主来找过她」。日结那一轮会把它连同她的自主行动一起交给日记。
+        // 只在真叫醒时记：没醒就没听见，写进日记等于让她编造。
+        appendSay(worldDir(world), agent, text, { day: localDay() });
+    }
     return {
         ok: Boolean(wake && wake.ok),
         world,

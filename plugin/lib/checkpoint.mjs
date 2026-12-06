@@ -23,6 +23,10 @@
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 
+// 「城主来找过她」不算世界事件（它是她自己的回合，不开回合、不改世界），
+// 但它确实是这一天发生过的事——所以由检查点单独统计，见 `saidBy`。
+import { countSaysByDay } from './says.mjs';
+
 function stripBom(text) {
     return text.charCodeAt(0) === 0xFEFF ? text.slice(1) : text;
 }
@@ -228,6 +232,9 @@ export function buildFacts({ worldDir, day, agents, timeZone }) {
         talks,
         letters,
         hungry: [...hungry].sort(),
+        // T3.4：主人来找她说话（用户回合）——名册、事件、回合文件里都没有它，
+        // 只有 says/ 下那份记录。日记要「城主交互与自主醒来同记」，事实侧就从这里来。
+        saidBy: countSaysByDay(worldDir, day),
         money,
         spent: Math.round(spent * 100) / 100,
         earned: Math.round(earned * 100) / 100,
@@ -261,15 +268,21 @@ export function renderFacts(facts) {
     const badCloses = Array.isArray(turns.badCloses) ? turns.badCloses : [];
     const spent = Number(facts.spent) || 0;
     const earned = Number(facts.earned) || 0;
+    const saidBy = facts.saidBy && typeof facts.saidBy === 'object' ? facts.saidBy : {};
+    const saidTotal = Object.values(saidBy).reduce((sum, n) => sum + (Number(n) || 0), 0);
 
     const lines = [];
     // 真的什么都没发生就直说，不要列一堆「没有人 / 0 次」——
     // 检查点会被塞进后续上下文，全是空项等于白占位置。
     const nothing = !acted.length && !moves.length && !talks.length && !letters.length
-        && !hungry.length && !openTurns.length && !badCloses.length && !spent && !earned;
+        && !hungry.length && !openTurns.length && !badCloses.length && !spent && !earned && !saidTotal;
     if (nothing)
         return '- 今天没有记录。';
     lines.push(`- 行动：${acted.length ? acted.join('、') : '没有人'}`);
+    // 「城主来过」单独一行：它不是世界内事件，混进上面任何一行都会误导
+    // （既不是行动，也不是走动，更不是她跟别的居民说话）。
+    if (saidTotal)
+        lines.push(`- 城主来找过：${Object.entries(saidBy).map(([id, n]) => `${id} ${n} 次`).join('、')}`);
     if (moves.length) {
         const byAgent = {};
         for (const move of moves) {
