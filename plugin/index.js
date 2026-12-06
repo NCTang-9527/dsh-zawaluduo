@@ -2054,6 +2054,31 @@ function markSlot(day, time, agent) {
 function worldPath(world, rel) {
     return join(worldDir(world), rel);
 }
+/**
+ * 读未读留言。
+ *
+ * 列表上限和每条多少字都在这里定——两处提示词（定时回合 / 对话回合）共用一份，
+ * 免得改了这处忘了那处。
+ */
+const UNREAD_LIMIT = 3;
+const UNREAD_CHARS = 200;
+
+function readUnread(world, agent) {
+    const file = join(agentDir(world, agent), 'inbox.jsonl');
+    if (!existsSync(file))
+        return [];
+    try {
+        return readFileSync(file, 'utf8')
+            .split('\n')
+            .filter(Boolean)
+            .map((line) => JSON.parse(line))
+            .filter((message) => !message.read);
+    }
+    catch {
+        return [];
+    }
+}
+
 /** 拼回合提示词：位置、AP、米钱邮票、看到谁、几封信。 */
 function turnPrompt(world, agent, slot, turn) {
     const map = readJsonSafe(worldPath(world, 'map.json')) ?? { places: [], roads: [] };
@@ -2063,13 +2088,7 @@ function turnPrompt(world, agent, slot, turn) {
     const here = presence[agent]?.place ?? turn.place;
     const place = (map.places ?? []).find((p) => p.id === here) ?? { id: here, name: here };
     const others = Object.entries(presence).filter(([id, p]) => id !== agent && p.place === here).map(([id]) => id);
-    const unread = (() => {
-        const file = join(agentDir(world, agent), 'inbox.jsonl');
-        if (!existsSync(file)) return [];
-        try {
-            return readFileSync(file, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)).filter((m) => !m.read);
-        } catch { return []; }
-    })();
+    const unread = readUnread(world, agent);
     const lines = [];
     lines.push(`现在：${localDay()} ${slot}（第 ${turn.slotIndex ?? 1} 轮）。你是 ${meta.name || agent}。`);
     lines.push(`位置：${place.name}。行动值：${turn.ap}。`);
@@ -2077,8 +2096,8 @@ function turnPrompt(world, agent, slot, turn) {
     lines.push(others.length ? `你看到：${others.join('、')}。` : '你看到：没有人。');
     if (unread.length) {
         lines.push(`你有 ${unread.length} 条没看：`);
-        for (const message of unread.slice(-3))
-            lines.push(`- ${message.from}（${message.kind === 'letter' ? '信' : '当面'}）：${String(message.text ?? '').slice(0, 40)}`);
+        for (const message of unread.slice(-UNREAD_LIMIT))
+            lines.push(`- ${message.from}（${message.kind === 'letter' ? '信' : '当面'}）：${String(message.text ?? '').slice(0, UNREAD_CHARS)}`);
     }
     lines.push('用 world 工具行动：state 看状态、look 看这里、go 移动、buy 买东西、talk 当面说话、letter 寄信、mail 收信、wait 用掉行动值、end 结束回合。');
     // T2.3：带上最近一份检查点的事实摘要。
@@ -2092,6 +2111,40 @@ function turnPrompt(world, agent, slot, turn) {
     }
     catch { /* 没有检查点就不带 */ }
     lines.push('只做这一回合该做的事；行动值用完就结束，不用汇报。');
+    return lines.join('\n');
+}
+
+/**
+ * 主人说话的回合提示词。
+ *
+ * 和 `turnPrompt` 是**两份东西**，不是加个参数：定时回合要背位置/AP/资源/邻居/工具说明
+ * 一大套（约 500 token），对话回合只需要「你在哪 + 主人说了什么 + 这一轮不能动」。
+ * 固定成本直接砍一半，回得也快。
+ *
+ * 为什么不能动世界：不然「多聊两句」就是免费行动力，回合制的稀缺性归零。
+ * 引擎那边也拦（`USER_TURN`），这里是提前告诉她，免得她白试一次。
+ */
+function userTurnPrompt(world, agent, text, turn) {
+    const map = readJsonSafe(worldPath(world, 'map.json')) ?? { places: [] };
+    const presence = readJsonSafe(worldPath(world, 'presence.json')) ?? {};
+    const status = readJsonSafe(join(agentDir(world, agent), 'status.json')) ?? {};
+    const meta = readJsonSafe(join(agentDir(world, agent), 'agent.json')) ?? {};
+    const here = presence[agent]?.place ?? turn.place;
+    const place = (map.places ?? []).find((p) => p.id === here) ?? { id: here, name: here };
+    const unread = readUnread(world, agent);
+    const lines = [];
+    lines.push(`主人跟你说话。你是 ${meta.name || agent}，现在在${place.name}。`);
+    lines.push(`你身上：米 ${status.rice ?? 0} 袋，钱 ¥${status.money ?? 0}，邮票 ${status.stamps ?? 0} 张。`);
+    lines.push('');
+    lines.push(`主人说：「${text}」`);
+    lines.push('');
+    lines.push('这一轮只能说话：不能出门、不能买东西、不能给别人留言或寄信（这些留到你自己的回合）。');
+    if (unread.length) {
+        lines.push(`另外有 ${unread.length} 条别人留的话，你已经看到了，下一轮再回：`);
+        for (const message of unread.slice(-UNREAD_LIMIT))
+            lines.push(`- ${message.from}：${String(message.text ?? '').slice(0, 80)}`);
+    }
+    lines.push('直接回主人，不用汇报、不用结束回合。');
     return lines.join('\n');
 }
 /** 把回合文件收尾（已有 closedAt 就不动）。 */
@@ -2381,6 +2434,55 @@ async function runSlotLocked(ctx, slot, options = {}) {
         closeBeat(baseRoot(), world, slotKey, { closeReason: 'done' });
     }
     return { ok: true, day, slot, results };
+}
+
+/**
+ * 主人说话：一个**只读的额外回合**，不计入世界轮次、不占定时名额（doc 29 §2）。
+ *
+ * 和 slot 回合的区别只有三处：`kind`、`ap = 0`、提示词。位置/资源/留言照常给，
+ * 因为「她知道自己现在什么样」是对话质量的一部分，而那几乎不花钱。
+ *
+ * **不写 `turns/<id>.json`**（这是关键）：写回合文件就等于「占了一轮」，
+ * 也就等于白送一份行动力。引擎那边会因为没有开着的 slot 回合，按 `kind='user'`、
+ * `ap=0` 现开——于是 `go/buy/talk/letter` 全被 `USER_TURN` 挡住。
+ *
+ * 不加 `withTurnLock`：对话不写回合文件，不需要和调度器互斥；真加了反而会让
+ * 主人一句话排在一个三分钟的回合后面。
+ */
+async function runUserTurn(ctx, world, agent, text, options = {}) {
+    if (!baseRoot())
+        return { ok: false, error: 'CONFIG_REQUIRED' };
+    const home = agentDir(world, agent);
+    const meta = readJsonSafe(join(home, 'agent.json')) ?? {};
+    let session;
+    try {
+        session = await sessionStatus(ctx, home, meta);
+    }
+    catch (error) {
+        return { ok: false, error: String(error && error.message || error) };
+    }
+    if (!session.valid)
+        return { ok: false, error: session.reason || 'no-session' };
+
+    const map = readJsonSafe(worldPath(world, 'map.json')) ?? { start: 'home' };
+    const presence = readJsonSafe(worldPath(world, 'presence.json')) ?? {};
+    // 只用来拼提示词，不落盘：对话回合不开回合、不改世界。
+    const turn = {
+        id: agent,
+        day: localDay(),
+        kind: 'user',
+        ap: 0,
+        place: presence[agent]?.place ?? map.start,
+    };
+    const prompt = userTurnPrompt(world, agent, text, turn);
+    const wake = await wakeAgent(ctx, session.id, prompt, options.waitMs ?? 0);
+    return {
+        ok: Boolean(wake && wake.ok),
+        world,
+        agent,
+        turnKind: 'user',
+        wake: wake && wake.error,
+    };
 }
 /** 到点跑一轮；时间或开关改了，下一轮循环自动生效。 */
 function armSchedule(ctx) {
@@ -3338,6 +3440,39 @@ export function apply(ctx) {
                     // 配额用完 / 没有这个人，都不是 500，是「这一轮没跑成」
                     const failed = (result.results ?? []).find((item) => item.error === 'MANUAL_QUOTA' || item.error === 'NO_SUCH_AGENT');
                     sendJson(res, failed ? 409 : 200, result);
+                    return;
+                }
+                /**
+                 * 主人跟她说话（doc 29 §2 的用户额外回合）：**不开回合、不给 AP、不结算**。
+                 *
+                 * body `{ world?, agent, text }`。这是给控制台/脚本用的入口；
+                 * DSH 聊天框里直接说话不经过这里，但引擎对两者一视同仁（都按 `kind='user'`）。
+                 *
+                 * 返回 `200` + `{ ok, world, agent, turnKind: 'user', wake }`：
+                 * `wake` 是唤醒失败的原因（会话在、但叫不醒），不要把这种情况变成 500。
+                 */
+                if (path === '/agent-say' && method === 'POST') {
+                    if (!baseRoot()) {
+                        sendJson(res, 409, { error: 'CONFIG_REQUIRED' });
+                        return;
+                    }
+                    let body;
+                    try {
+                        body = await readBody(req);
+                    }
+                    catch {
+                        sendJson(res, 400, { error: 'BAD_JSON' });
+                        return;
+                    }
+                    const targetWorld = String(body.world ?? 'default').trim();
+                    const targetAgent = String(body.agent ?? '').trim();
+                    const text = typeof body.text === 'string' ? body.text.trim() : '';
+                    if (!validId(targetWorld) || !validId(targetAgent) || !text) {
+                        sendJson(res, 400, { error: 'BAD_INPUT', message: '要 world、agent 和 text' });
+                        return;
+                    }
+                    const result = await runUserTurn(ctx, targetWorld, targetAgent, text.slice(0, 2000), { waitMs: 0 });
+                    sendJson(res, result.ok ? 200 : 409, result);
                     return;
                 }
                 if (path === '/agent-world' && method === 'GET') {
