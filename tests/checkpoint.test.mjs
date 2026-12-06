@@ -165,6 +165,55 @@ test('turnsOfDay：只取当天开的回合，旧的不算', () => {
     finally { w.cleanup(); }
 });
 
+test('buildFacts：只有回合文件、没有 turn/open 事件时，也要算进「行动」', () => {
+    // 2026-12-06 端到端实测抓到的真 bug：
+    // 调度器**先写好 turns/<id>.json 再叫醒**，引擎 openTurn() 读到已存在的回合就直接返回，
+    // 不会再记一条 `turn/open`。只数那条事件的话，摘要会永远说「行动：没有人」。
+    const w = makeWorld();
+    try {
+        writeTurn(w.worldDir, 'a', {
+            id: 'a', day: DAY, kind: 'slot', ap: 7, openedAt: atOnDay(DAY, 8), closedAt: atOnDay(DAY, 8),
+        });
+        writeTurn(w.worldDir, 'b', {
+            id: 'b', day: DAY, kind: 'manual', ap: 10, openedAt: atOnDay(DAY, 9),
+        });
+        // 事件里只有 arrive / turn/close，一条 turn/open 都没有
+        writeEvents(w.worldDir, [
+            { at: atOnDay(DAY, 9), kind: 'arrive', agent: 'a', place: 'rice-shop' },
+            { at: atOnDay(DAY, 9), kind: 'turn/close', agent: 'a', reason: 'model' },
+        ]);
+
+        const facts = buildFacts({ worldDir: w.worldDir, day: DAY, timeZone: TZ });
+        assert.deepEqual(facts.acted, ['a', 'b'], '回合文件是权威，事件只作补充');
+        assert.ok(renderFacts(facts).includes('行动：a、b'), '摘要里要真的写出人名');
+    }
+    finally { w.cleanup(); }
+});
+
+test('buildFacts：纯聊天的 user 回合不算「行动过」', () => {
+    const w = makeWorld();
+    try {
+        writeTurn(w.worldDir, 'a', { id: 'a', day: DAY, kind: 'user', ap: 0, openedAt: atOnDay(DAY, 10) });
+        const facts = buildFacts({ worldDir: w.worldDir, day: DAY, timeZone: TZ });
+        assert.deepEqual(facts.acted, [], 'user 只是说话，不是过日子');
+    }
+    finally { w.cleanup(); }
+});
+
+test('buildFacts：回合文件被覆盖、只剩 turn/close 事件时仍算行动过', () => {
+    const w = makeWorld();
+    try {
+        // turns/ 里是后来那一拍的 user 回合（覆盖掉了世界回合）
+        writeTurn(w.worldDir, 'a', { id: 'a', day: DAY, kind: 'user', ap: 0, openedAt: atOnDay(DAY, 20) });
+        writeEvents(w.worldDir, [
+            { at: atOnDay(DAY, 8), kind: 'turn/close', agent: 'a', reason: 'model' },
+        ]);
+        const facts = buildFacts({ worldDir: w.worldDir, day: DAY, timeZone: TZ });
+        assert.ok(facts.acted.includes('a'), 'close 事件兜住「文件被覆盖」的情况');
+    }
+    finally { w.cleanup(); }
+});
+
 // ---------- 渲染 ----------
 
 test('renderFacts：短、可读、有金额与异常', () => {

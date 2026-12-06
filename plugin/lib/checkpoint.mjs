@@ -172,6 +172,28 @@ export function buildFacts({ worldDir, day, agents, timeZone }) {
         else if (kind === 'turn/close' && event.reason && event.reason !== 'model' && event.reason !== 'done' && event.reason !== 'wait')
             badCloses.push({ agent: event.agent, reason: event.reason });
     }
+    /**
+     * 行动过的人：以**回合文件**为准，事件只作补充。
+     *
+     * 为什么不能只看 `turn/open` 事件：调度器是**先写好 `turns/<id>.json` 再叫醒**的
+     * （这样中途被杀也能看出「这一拍开过」），引擎的 `openTurn()` 读到已存在的回合
+     * 就直接返回——**不会**再记一条 `turn/open`。所以生产环境里那条事件几乎从不出现，
+     * 只数它的话，事实摘要会永远报「没有人行动」。
+     *
+     * 2026-12-06 端到端实测发现：一天跑了五拍、走动三条、有房租，摘要却说「行动：没有人」。
+     *
+     * 口径：当天有回合文件、且不是 `user`（纯聊天不算「过日子」）的居民，
+     * 就算行动过。`turn/open` 事件仍然收——它覆盖「回合文件已被删/被覆盖」的边角情况。
+     */
+    for (const turn of turns) {
+        if (turn && turn.id && turn.kind !== 'user')
+            acted.add(turn.id);
+    }
+    // 收尾过的居民也算：万一回合文件被新的一拍覆盖了，close 事件还在
+    for (const event of events) {
+        if (event.kind === 'turn/close' && event.agent)
+            acted.add(event.agent);
+    }
 
     // 钱：按 kind 分桶，别把零花和消费混成一个数
     const money = {};
