@@ -740,7 +740,8 @@ export function createWorldEngine({ worldDir, agents, homeOf }) {
                     saveStatus(id, s);
                     inboxOf(to, { from: id, kind: 'letter', text: String(args.text ?? '').slice(0, 2000), place: here });
                     saveTurn(turn);
-                    logEvent({ kind: 'letter', from: id, to });
+                    // 事件已经由 inboxOf 记过了（它统一给 talk/letter 落一条）。这里**不要**再补一条：
+                    // 补了之后一封信在 events.jsonl 里出现两次，检查点的「寄信：N 封」就是两倍。
                     return { ok: true, delivered: true, stamps: s.stamps, ap: turn.ap };
                 }
                 case 'mail': {
@@ -786,7 +787,10 @@ export function createWorldEngine({ worldDir, agents, homeOf }) {
     }
     function inboxOf(id, message) {
         appendLine(inboxFile(id), { read: false, ...message });
-        logEvent({ kind: message.kind, to: id, from: message.from });
+        // 事件里带上 place：回合摘要（T4.1）和关系投影（T4.2）都要知道「在哪儿说的」。
+        // **这条也是 talk/letter 唯一的事件来源**——调用方不要再补 logEvent，
+        // 以前 letter 补了一条，结果每封信在事件流里出现两次、检查点「寄信：N 封」翻倍。
+        logEvent({ kind: message.kind, to: id, from: message.from, place: message.place });
     }
 
     return {

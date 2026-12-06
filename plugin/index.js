@@ -56,6 +56,10 @@ import {
 } from './lib/clockface.mjs';
 import { mergeCityLordSection } from './lib/citylord.mjs';
 import { externalChannel, primaryAgentOf } from './lib/primary.mjs';
+import {
+    SUMMARY_KINDS, buildTurnFacts, packForPrompt, readSummaryForPrompt, renderTurnSummary,
+    summaryName,
+} from './lib/turn-summary.mjs';
 import { appendSay, readSays, renderSaysForDiary } from './lib/says.mjs';
 import { rotatedMeta, shouldRotateSession } from './lib/session-rotate.mjs';
 
@@ -2378,8 +2382,129 @@ function ensureCityLord(world) {
     }
 }
 
-/** 拼回合提示词：位置、AP、米钱邮票、看到谁、几封信。 */
-function turnPrompt(world, agent, slot, turn) {
+// ─── T4.1 · 回合摘要：让「上一轮」跟着她走 ───────────────────────────────────
+
+/** 读一个 jsonl，坏行跳过。 */
+function readJsonLines(file) {
+    try {
+        return stripBom(readFileSync(file, 'utf8'))
+            .split('\n')
+            .map((line) => line.trim())
+            .filter(Boolean)
+            .map((line) => {
+                try {
+                    return JSON.parse(line);
+                }
+                catch {
+                    return undefined;
+                }
+            })
+            .filter(Boolean);
+    }
+    catch {
+        return [];
+    }
+}
+
+/**
+ * 把这一轮写成摘要，落在 `homes/<id>/turns/<day>-<NN>.md`。
+ *
+ * 只在**回合关闭之后**调，而且只对 `slot` / `manual` 写：
+ * `summary` 是收束、`user` 是城外来信，都不是「过日子」。
+ *
+ * 读盘全部在调用方（这里），计算全在 `lib/turn-summary.mjs` 的纯函数里——
+ * 那条边界和 T2.3 的检查点一样：能测的都拿出去测。
+ */
+function writeTurnSummary(world, agent) {
+    try {
+        const file = worldPath(world, join('turns', `${agent}.json`));
+        const turn = readJsonSafe(file);
+        if (!turn || !turn.closedAt || !SUMMARY_KINDS.has(turn.kind))
+            return undefined;
+        const day = typeof turn.day === 'string' && turn.day ? turn.day : localDay();
+        const map = readJsonSafe(worldPath(world, 'map.json')) ?? { places: [] };
+        const places = new Map((map.places ?? []).map((place) => [place.id, place.name]));
+        const ofDay = (item) => {
+            const at = Date.parse(item && item.at ? item.at : '');
+            return Number.isFinite(at) && localDay(new Date(at)) === day;
+        };
+        const facts = buildTurnFacts({
+            turn: { ...turn, day },
+            events: readJsonLines(worldPath(world, 'events.jsonl')).filter(ofDay),
+            ledger: readJsonLines(worldPath(world, 'ledger.jsonl')).filter(ofDay),
+            inbox: readJsonLines(join(agentDir(world, agent), 'inbox.jsonl')),
+            status: readJsonSafe(join(agentDir(world, agent), 'status.json')) ?? {},
+            placeName: (id) => places.get(id) ?? id,
+            now: Date.parse(turn.closedAt),
+        });
+        if (!facts)
+            return undefined;
+        const name = summaryName({ ...turn, day });
+        if (!name)
+            return undefined;
+        const dir = join(agentDir(world, agent), 'turns');
+        mkdirSync(dir, { recursive: true });
+        writeFileAtomic(join(dir, name), `${renderTurnSummary(facts)}\n`);
+        return name;
+    }
+    catch {
+        /* 摘要写不进去不该影响回合本身 */
+        return undefined;
+    }
+}
+
+function backfillTurnSummaries() {
+    const root = baseRoot();
+    if (!root)
+        return [];
+    const day = localDay();
+    const done = [];
+    for (const world of listWorlds()) {
+        for (const item of listAgents(world)) {
+            const turn = readJsonSafe(worldPath(world, join('turns', `${item.id}.json`)));
+            if (!turn || !turn.closedAt || !SUMMARY_KINDS.has(turn.kind))
+                continue;
+            if ((turn.day || day) !== day)
+                continue;
+            const name = summaryName({ ...turn, day });
+            if (!name)
+                continue;
+            if (existsSync(join(agentDir(world, item.id), 'turns', name)))
+                continue;
+            if (writeTurnSummary(world, item.id))
+                done.push(`${world}/${item.id}/${name}`);
+        }
+    }
+    return done;
+}
+
+/** 今天还能注入的摘要（按文件名排序，旧的在前；空回合的已经被过滤掉）。 */
+function recentSummaries(world, agent) {
+    const dir = join(agentDir(world, agent), 'turns');
+    const day = localDay();
+    try {
+        return readdirSync(dir)
+            .filter((name) => name.startsWith(`${day}-`) && name.endsWith('.md'))
+            .sort()
+            .map((name) => ({ name, text: readSummaryForPrompt(readTextSafe(join(dir, name))) }))
+            .filter((item) => item.text);
+    }
+    catch {
+        return [];
+    }
+}
+
+/**
+ * 拼「你上一轮」。**不跨天**：第二天靠检查点，不靠摘要。
+ *
+ * 这条不只是省钱——轮换（T3.6）之后第二天早上最近的一份摘要会是
+ * 「昨晚那一拍」，带上它等于把跨天的记忆交给摘要，而跨天已经有检查点了。
+ */
+function previousTurnBlock(world, agent) {
+    return packForPrompt(recentSummaries(world, agent));
+}
+
+/** 拼回合提示词：位置、AP、米钱邮票、看到谁、几封信。 */function turnPrompt(world, agent, slot, turn) {
     const map = readJsonSafe(worldPath(world, 'map.json')) ?? { places: [], roads: [] };
     const presence = readJsonSafe(worldPath(world, 'presence.json')) ?? {};
     const status = readJsonSafe(join(agentDir(world, agent), 'status.json')) ?? {};
@@ -2395,6 +2520,10 @@ function turnPrompt(world, agent, slot, turn) {
     lines.push(timeBlockFor(world, agent).text);
     lines.push(`你是 ${meta.name || agent}。位置：${place.name}。行动值：${turn.ap}。`);
     lines.push(`你现在：米 ${status.rice ?? 0} 袋，钱 ¥${status.money ?? 0}，邮票 ${status.stamps ?? 0} 张。`);
+    // T4.1：她上一轮做过什么。日结轮换（T3.6）之后，新会话里只有这一条能证明「她昨天下午在场」。
+    const previous = previousTurnBlock(world, agent);
+    if (previous)
+        lines.push(previous);
     lines.push(others.length ? `你看到：${others.join('、')}。` : '你看到：没有人。');
     if (unread.length) {
         lines.push(`你有 ${unread.length} 条没看：`);
@@ -2451,6 +2580,10 @@ function userTurnPrompt(world, agent, text, turn) {
             lines.push(`【${recent} 的世界记录】\n${point.factsText}`);
     }
     catch { /* 没有检查点就不带 */ }
+    // T4.1：写信的时候她也在「过日子」，上一轮做过什么同样该在手上。
+    const previousTurn = previousTurnBlock(world, agent);
+    if (previousTurn)
+        lines.push(previousTurn);
     lines.push('');
     lines.push(`信上写：「${text}」`);
     lines.push('');
@@ -2750,6 +2883,10 @@ async function runSlotLocked(ctx, slot, options = {}) {
             // 失败的回合也要「结束」，否则留一个没有 closedAt 的文件，
             // 引擎的 peekTurn() 会一直把它当成开着的回合。
             closeTurnFile(world, agent.id, lastError ? 'error' : 'done');
+            // T4.1：回合关了就写摘要。只写跑成的——唤醒就失败的那一轮什么都没发生，
+            // 写一份「你没做什么」只会给后面几轮添噪声。
+            if (!lastError)
+                writeTurnSummary(world, agent.id);
             markSlot(day, slot, agent.id);
         }
         closeBeat(baseRoot(), world, slotKey, { closeReason: 'done' });
@@ -3333,6 +3470,24 @@ export function apply(ctx) {
         });
     }
     catch { /* 没有 effect 就算了 */ }
+    // T4.1：重启补写今天的回合摘要。回合文件每天被下一拍覆盖，所以只有启动这一下能补——
+    // 中途重启（改代码、机器重启）之后，上一拍的摘要不该凭空消失。
+    try {
+        ctx.effect(() => {
+            try {
+                const done = backfillTurnSummaries();
+                if (done.length)
+                    ctx.logger?.info?.(`dsh-zawaluduo: 补写了 ${done.length} 份回合摘要（${done.join('、')}）`);
+            }
+            catch (error) {
+                try {
+                    ctx.logger?.warn?.(`dsh-zawaluduo: 补写回合摘要失败：${String(error && error.message || error)}`);
+                }
+                catch { /* 没日志就算了 */ }
+            }
+        });
+    }
+    catch { /* 没有 effect 就等下一拍自然写 */ }
     // T2.2 的「归档」：超过 30 天的名册挪到 data/roster-archive/<world>/<YYYY-MM>/。
     // 放在启动时做：它是纯文件搬运，不影响任何一拍；放进 runSlot 会让每一拍都多扫一遍目录。
     try {
@@ -4761,6 +4916,42 @@ export function apply(ctx) {
                         assembleError: assembleError ?? null,
                         systemPrompt: systemPrompt ?? null,
                         systemPromptLength: systemPrompt ? systemPrompt.length : null,
+                    });
+                    return;
+                }
+                // T4.1 诊断：把「行动钟这一轮会收到什么」原样打出来。
+                // 不调模型、不花钱，所以「你上一轮」有没有带上，curl 一下就知道。
+                if (path === '/prompt/turn' && method === 'GET') {
+                    const wantWorld = url.searchParams.get('world') || world || (listWorlds()[0] ?? '');
+                    if (!validId(wantWorld)) {
+                        sendJson(res, 400, { error: 'BAD_WORLD' });
+                        return;
+                    }
+                    const wantAgent = url.searchParams.get('agent') || listAgents(wantWorld)[0]?.id;
+                    if (!validId(wantAgent)) {
+                        sendJson(res, 400, { error: 'agent required' });
+                        return;
+                    }
+                    const slot = CLOCK_TIME.test(url.searchParams.get('slot') ?? '') ? url.searchParams.get('slot') : '08:00';
+                    const presence = readJsonSafe(worldPath(wantWorld, 'presence.json')) ?? {};
+                    const map = readJsonSafe(worldPath(wantWorld, 'map.json')) ?? { start: 'home' };
+                    const preview = {
+                        id: wantAgent,
+                        day: localDay(),
+                        kind: 'slot',
+                        slot,
+                        slotKey: `${localDay()}@${slot}`,
+                        slotIndex: 1,
+                        ap: 10,
+                        place: presence[wantAgent]?.place ?? map.start,
+                        openedAt: new Date().toISOString(),
+                    };
+                    sendJson(res, 200, {
+                        world: wantWorld,
+                        agent: wantAgent,
+                        slot,
+                        preview: true,
+                        text: turnPrompt(wantWorld, wantAgent, slot, preview),
                     });
                     return;
                 }
