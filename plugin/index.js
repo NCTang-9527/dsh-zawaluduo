@@ -2365,7 +2365,7 @@ function ensureCityLord(world) {
             return false;
         mkdirSync(dirname(file), { recursive: true });
         writeFileAtomic(file, merged.text);
-        return true;
+        return merged.from ? `v${merged.from}→v${merged.to}` : `v${merged.to}`;
     }
     catch {
         return false;
@@ -2432,7 +2432,7 @@ function userTurnPrompt(world, agent, text, turn) {
     // 对话回合也带时间：她要知道现在是哪一天、离上次醒着过了多久。
     // 这条几乎不花钱（3 行），但少了它，压缩之后她会把「刚才」当成「上次醒着」。
     lines.push(timeBlockFor(world, agent).text);
-    lines.push(`主人跟你说话。你是 ${meta.name || agent}，现在在${place.name}。`);
+    lines.push(`城主跟你说话（有人叫他主人，是同一个人）。你是 ${meta.name || agent}，现在在${place.name}。`);
     lines.push(`你身上：米 ${status.rice ?? 0} 袋，钱 ¥${status.money ?? 0}，邮票 ${status.stamps ?? 0} 张。`);
     // T3.6 之后这条从「保险」变成了「必需」：会话每天换新，轮换后的第一句对话
     // 是新会话里的第一句话，她手上只有人设和这段事实。没有它，昨天买的米、
@@ -3304,9 +3304,11 @@ export function apply(ctx) {
     try {
         ctx.effect(() => {
             try {
-                const patched = listWorlds().filter((world) => ensureCityLord(world));
+                const patched = listWorlds()
+                    .map((world) => [world, ensureCityLord(world)])
+                    .filter(([, result]) => result);
                 if (patched.length)
-                    ctx.logger?.info?.(`dsh-zawaluduo: 给 ${patched.join('、')} 补上了城主设定`);
+                    ctx.logger?.info?.(`dsh-zawaluduo: 城主设定已更新 —— ${patched.map(([world, version]) => `${world}（${version}）`).join('、')}`);
             }
             catch (error) {
                 try {
