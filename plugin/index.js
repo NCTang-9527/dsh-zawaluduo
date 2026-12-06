@@ -43,7 +43,7 @@ import {
 } from './lib/roster.mjs';
 import {
     activeDays, buildFacts, checkpointDays, hasCheckpoint, readCheckpoint,
-    readDiary as readDiaryFile, renderFacts, shouldCheckpointOnPressure,
+    readDiary as readDiaryFile, renderFacts, renderFactsForAgent, shouldCheckpointOnPressure,
     staleCheckpoints, writeCheckpoint,
 } from './lib/checkpoint.mjs';
 import {
@@ -60,6 +60,8 @@ import {
     SUMMARY_KINDS, buildTurnFacts, packForPrompt, readSummaryForPrompt, renderTurnSummary,
     summaryName,
 } from './lib/turn-summary.mjs';
+import { openPromises, renderPromisesForPrompt } from '../gateway/promises.mjs';
+import { RELATION_WINDOW_DAYS, buildRelations, renderRelations } from './lib/relations.mjs';
 import { appendSay, readSays, renderSaysForDiary } from './lib/says.mjs';
 import { rotatedMeta, shouldRotateSession } from './lib/session-rotate.mjs';
 
@@ -2504,6 +2506,68 @@ function previousTurnBlock(world, agent) {
     return packForPrompt(recentSummaries(world, agent));
 }
 
+/**
+ * 拼「镇上的人」（T4.2 关系投影）。一行，最多三个人。
+ *
+ * 只读事件流、不落盘：关系是**投影**，模型只能通过行动改变它。
+ * 所以这里没有缓存也没有写回——想「关系好」就得真的去见、真的去说。
+ */
+function relationsBlock(world, agent) {
+    try {
+        const since = Date.now() - RELATION_WINDOW_DAYS * 86400000;
+        const events = readJsonLines(worldPath(world, 'events.jsonl')).filter((event) => {
+            const at = Date.parse(event && event.at ? event.at : '');
+            return Number.isFinite(at) && at >= since;
+        });
+        if (!events.length)
+            return '';
+        const map = readJsonSafe(worldPath(world, 'map.json')) ?? { places: [] };
+        const places = new Map((map.places ?? []).map((place) => [place.id, place.name]));
+        return renderRelations(buildRelations({ events, agent, since }), {
+            limit: 3,
+            placeName: (id) => places.get(id) ?? id,
+            moment: (iso) => describeMoment(iso, new Date(), undefined),
+        });
+    }
+    catch {
+        return '';
+    }
+}
+
+/** 拼「你答应了什么」（T4.4）。只带未了结的，最多三条。 */
+function promisesBlock(world, agent) {
+    try {
+        return renderPromisesForPrompt(openPromises(agentDir(world, agent)), { today: localDay() });
+    }
+    catch {
+        return '';
+    }
+}
+
+/**
+ * 拼「你这一天的记录」——**按人过滤**（T4.3 的落地）。
+ *
+ * 检查点里那份是世界级档案：`- 行动：jingjing、probeagent`、`- 走动：…；probeagent→…`。
+ * 它给控制台和观察者看没问题，但**不该整段进她的提示词**——那会让她知道别人今天去了哪。
+ * 用户定的规矩：只知道镇上有谁；和对方有关的事必须自己经历过才知道。
+ */
+function dayFactsBlock(world, agent) {
+    try {
+        const recent = checkpointDays(worldDir(world), 1)[0];
+        const point = recent ? readCheckpoint(worldDir(world), recent) : undefined;
+        // 只有结构化 facts 才能按人过滤；老检查点没有 facts 就干脆不带（宁可少，不可越界）
+        if (!point || !point.facts)
+            return '';
+        const map = readJsonSafe(worldPath(world, 'map.json')) ?? { places: [] };
+        const places = new Map((map.places ?? []).map((place) => [place.id, place.name]));
+        const text = renderFactsForAgent(point.facts, agent, { placeName: (id) => places.get(id) ?? id });
+        return text ? `【${recent} 你这一天的记录】\n${text}` : '';
+    }
+    catch {
+        return '';
+    }
+}
+
 /** 拼回合提示词：位置、AP、米钱邮票、看到谁、几封信。 */function turnPrompt(world, agent, slot, turn) {
     const map = readJsonSafe(worldPath(world, 'map.json')) ?? { places: [], roads: [] };
     const presence = readJsonSafe(worldPath(world, 'presence.json')) ?? {};
@@ -2524,6 +2588,12 @@ function previousTurnBlock(world, agent) {
     const previous = previousTurnBlock(world, agent);
     if (previous)
         lines.push(previous);
+    const relations = relationsBlock(world, agent);
+    if (relations)
+        lines.push(relations);
+    const promises = promisesBlock(world, agent);
+    if (promises)
+        lines.push(promises);
     lines.push(others.length ? `你看到：${others.join('、')}。` : '你看到：没有人。');
     if (unread.length) {
         lines.push(`你有 ${unread.length} 条没看：`);
@@ -2531,16 +2601,13 @@ function previousTurnBlock(world, agent) {
             lines.push(`- ${message.from}（${message.kind === 'letter' ? '信' : '当面'}）：${String(message.text ?? '').slice(0, UNREAD_CHARS)}`);
     }
     lines.push('用 world 工具行动：state 看状态、look 看这里、go 移动、buy 买东西、talk 当面说话、letter 寄信、mail 收信、wait 用掉行动值、end 结束回合。');
-    // T2.3：带上最近一份检查点的事实摘要。
-    // 这是「压缩掉旧上下文之后，事实还在」的唯一保险——摘要很短（几行），
-    // 但它保证她不必靠回忆来知道前天自己去过哪。
-    try {
-        const recent = checkpointDays(worldDir(world), 1)[0];
-        const point = recent ? readCheckpoint(worldDir(world), recent) : undefined;
-        if (point && point.factsText)
-            lines.push(`【${recent} 的世界记录】\n${point.factsText}`);
-    }
-    catch { /* 没有检查点就不带 */ }
+    // T4.4：她答应别人的事要自己记下来——不记就永远不存在（见 34 §5.5 的边界说明）
+    lines.push('答应别人的事用 promise 记下来（add 记一条、done 标完成），不然到期会算失信。');
+    // T2.3 + T4.3：带上最近一份检查点，但**只带她自己那份**（按人过滤，见 dayFactsBlock）。
+    // 这条以前带的是世界档案，于是她知道探针今天去了哪——那正是 T4.3 要削掉的。
+    const dayFacts = dayFactsBlock(world, agent);
+    if (dayFacts)
+        lines.push(dayFacts);
     lines.push('只做这一回合该做的事；行动值用完就结束，不用汇报。');
     return lines.join('\n');
 }
@@ -2572,14 +2639,10 @@ function userTurnPrompt(world, agent, text, turn) {
     // T3.6 之后这条从「保险」变成了「必需」：会话每天换新，轮换后的第一句对话
     // 是新会话里的第一句话，她手上只有人设和这段事实。没有它，昨天买的米、
     // 昨天欠的那句话，她一概答不上来——而主人问的往往正是这些。
-    // 只带事实摘要（几行、约 40 token），不带日记正文。
-    try {
-        const recent = checkpointDays(worldDir(world), 1)[0];
-        const point = recent ? readCheckpoint(worldDir(world), recent) : undefined;
-        if (point && point.factsText)
-            lines.push(`【${recent} 的世界记录】\n${point.factsText}`);
-    }
-    catch { /* 没有检查点就不带 */ }
+    // 只带事实摘要（几行、约 40 token），不带日记正文；而且只带**她自己那份**（T4.3）。
+    const dayFacts = dayFactsBlock(world, agent);
+    if (dayFacts)
+        lines.push(dayFacts);
     // T4.1：写信的时候她也在「过日子」，上一轮做过什么同样该在手上。
     const previousTurn = previousTurnBlock(world, agent);
     if (previousTurn)

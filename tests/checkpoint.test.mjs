@@ -14,7 +14,7 @@ import { join } from 'node:path';
 
 import {
     activeDays, buildFacts, checkpointDays, checkpointFile, hasCheckpoint,
-    readCheckpoint, readDiary, renderFacts, shouldCheckpointOnPressure,
+    readCheckpoint, readDiary, renderFacts, renderFactsForAgent, shouldCheckpointOnPressure,
     staleCheckpoints, turnsOfDay, writeCheckpoint,
 } from '../plugin/lib/checkpoint.mjs';
 
@@ -361,4 +361,58 @@ test('shouldCheckpointOnPressure：非法输入一律不触发', () => {
     assert.equal(shouldCheckpointOnPressure({ pressureTokens: 100, contextWindow: 0 }), false);
     assert.equal(shouldCheckpointOnPressure({ pressureTokens: 100, contextWindow: 100, ratio: 0 }), false);
     assert.equal(shouldCheckpointOnPressure({ pressureTokens: 100, contextWindow: 100, ratio: 2 }), false);
+});
+
+// ---------- T4.3：按人过滤的事实 ----------
+
+const SHARED_FACTS = {
+    day: '2026-12-06',
+    acted: ['jingjing', 'probeagent'],
+    moves: [
+        { agent: 'jingjing', place: 'rice-shop' },
+        { agent: 'jingjing', place: 'dock' },
+        { agent: 'probeagent', place: 'dock' },
+    ],
+    talks: [
+        { from: 'jingjing', to: 'probeagent' },
+        { from: 'probeagent', to: 'jingjing' },
+        { from: 'probeagent', to: 'third' },
+    ],
+    letters: [{ from: 'jingjing', to: 'probeagent' }, { from: 'third', to: 'probeagent' }],
+    hungry: ['probeagent'],
+    saidBy: { jingjing: 2 },
+};
+
+test('renderFactsForAgent：只留她自己的，别人的动作一个字都不出现', () => {
+    const text = renderFactsForAgent(SHARED_FACTS, 'jingjing', {
+        placeName: (id) => (id === 'rice-shop' ? '粮店' : id),
+    });
+    assert.match(text, /你走到：粮店、dock/);
+    assert.match(text, /你跟他们说了话：probeagent（2 次）/);
+    assert.match(text, /你收到或寄出了 1 封信/, '只数牵涉她的那封');
+    assert.match(text, /城主来找过你：2 次/);
+    assert.ok(!text.includes('third'), '跟她无关的人不出现');
+    assert.ok(!text.includes('饿过'), '别人饿过不该让她知道');
+});
+
+test('renderFactsForAgent：没她的事就是空串（调用方据此跳过）', () => {
+    const facts = {
+        moves: [{ agent: 'probeagent', place: 'dock' }],
+        talks: [], letters: [], hungry: ['probeagent'], saidBy: {},
+    };
+    assert.equal(renderFactsForAgent(facts, 'jingjing'), '');
+});
+
+test('renderFactsForAgent：坏输入不崩', () => {
+    assert.equal(renderFactsForAgent(undefined, 'jingjing'), '');
+    assert.equal(renderFactsForAgent({}, ''), '');
+    assert.equal(renderFactsForAgent({
+        moves: null, talks: null, letters: null, hungry: null, saidBy: null,
+    }, 'x'), '');
+});
+
+test('renderFacts 与 renderFactsForAgent 是两份：世界档案不因为按人过滤而变短', () => {
+    const world = renderFacts(SHARED_FACTS);
+    assert.match(world, /行动：jingjing、probeagent/);
+    assert.match(world, /probeagent→dock/);
 });

@@ -19,6 +19,7 @@ import { existsSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 
 import { appendLine, compactJsonl, readJson, readJsonl, writeJson, writeTextAtomic } from './io.mjs';
+import { addPromise, closePromise, openPromises, sweepPromises } from './promises.mjs';
 
 const DEFAULT_AP = 10;
 const DEFAULT_RICE_PRICE = 5;
@@ -355,11 +356,17 @@ export function createWorldEngine({ worldDir, agents, homeOf }) {
             logEvent({ kind: 'hungry', agent: id, rice: s.rice });
         if (rent > 0)
             logEvent({ kind: 'rent', agent: id, amount: rent });
+        // T4.4：到期没做的承诺记一次失信。挂在 settle 上——它本来就是「跨天」的唯一时刻，
+        // 不新增定时器；`lastSettle` 保证一天只扫一次，所以不会每天重复记。
+        try {
+            for (const item of sweepPromises(homeOf(id), { today: day }))
+                logEvent({ kind: 'broken-promise', agent: id, to: item.to, what: item.what, due: item.due });
+        }
+        catch { /* 承诺出问题不该挡住结算 */ }
         return s;
     }
 
-    /** 这一天的房租金额：满额按「跑过的拍 ÷ 计划拍」折。 */
-    function rentOf(cfg, id, day) {
+    /** 这一天的房租金额：满额按「跑过的拍 ÷ 计划拍」折。 */    function rentOf(cfg, id, day) {
         const perDay = Number(cfg.rentPerDay);
         if (!Number.isFinite(perDay) || perDay <= 0)
             return 0;
@@ -677,10 +684,13 @@ export function createWorldEngine({ worldDir, agents, homeOf }) {
                     p[id] = { place: target, at: new Date().toISOString() };
                     writeJson(presenceFile, p);
                     saveTurn(turn);
-                    logEvent({ kind: 'arrive', agent: id, place: target });
+                    // T4.2b：`witnesses` = 到达时已经在这个地点的人。
+                    // 关系投影靠它算「见过几次」（注意：T4.3 的可见性**不用**它，那是另一回事）。
+                    const seen = whoIsAt(target).filter((x) => x !== id);
+                    logEvent({ kind: 'arrive', agent: id, place: target, witnesses: seen });
                     return {
                         ok: true, at: target, ap: turn.ap,
-                        seen: whoIsAt(target).filter((x) => x !== id),
+                        seen,
                         neighbors: neighbors(target),
                     };
                 }
@@ -724,7 +734,9 @@ export function createWorldEngine({ worldDir, agents, homeOf }) {
                     if (poor)
                         return poor;
                     spend(1);
-                    inboxOf(to, { from: id, kind: 'talk', text: String(args.text ?? '').slice(0, 500), place: here });
+                    const spoken = String(args.text ?? '').slice(0, 500);
+                    inboxOf(to, { from: id, kind: 'talk', text: spoken, place: here });
+                    keepSpeech(id, { kind: 'talk', to, place: here, text: spoken });
                     saveTurn(turn);
                     return { ok: true, delivered: true, ap: turn.ap };
                 }
@@ -739,6 +751,7 @@ export function createWorldEngine({ worldDir, agents, homeOf }) {
                     s.stamps -= 1;
                     saveStatus(id, s);
                     inboxOf(to, { from: id, kind: 'letter', text: String(args.text ?? '').slice(0, 2000), place: here });
+                    keepSpeech(id, { kind: 'letter', to, place: here, text: String(args.text ?? '').slice(0, 2000) });
                     saveTurn(turn);
                     // 事件已经由 inboxOf 记过了（它统一给 talk/letter 落一条）。这里**不要**再补一条：
                     // 补了之后一封信在 events.jsonl 里出现两次，检查点的「寄信：N 封」就是两倍。
@@ -768,6 +781,30 @@ export function createWorldEngine({ worldDir, agents, homeOf }) {
     function inboxFile(id) {
         return join(homeOf(id), 'inbox.jsonl');
     }
+
+    /**
+     * T4.2b：**她说过的话**自己留一份。
+     *
+     * 以前只有收件人那边有留底——她想回顾自己说过什么，得去翻别人的信箱，
+     * 而 `town:` 只给看 `public`，等于翻不到。现在两边都全。
+     *
+     * 单独存、不进摘要：摘要是事实流水（「跟谁说了话」），原话会随轮次累积、
+     * 把 200 字封顶占满。她要看就自己 `read_file my:speech/<day>.jsonl`。
+     */
+    function speechFile(id, day) {
+        return join(homeOf(id), 'speech', `${day}.jsonl`);
+    }
+    function keepSpeech(id, message) {
+        try {
+            appendLine(speechFile(id, today()), {
+                kind: message.kind,
+                to: message.to,
+                place: message.place,
+                text: message.text,
+            });
+        }
+        catch { /* 留不下自己的话不该挡住发送 */ }
+    }
     function readInbox(id) {
         return readJsonl(inboxFile(id)).filter((m) => !m.read);
     }
@@ -793,9 +830,43 @@ export function createWorldEngine({ worldDir, agents, homeOf }) {
         logEvent({ kind: message.kind, to: id, from: message.from, place: message.place });
     }
 
+    // ---------- 承诺（T4.4） ----------
+
+    /**
+     * 承诺的入口：`add` / `done` / `list`。
+     *
+     * 只允许对**镇上真实存在的居民**承诺（`agents()`）——否则她会记下
+     * 「答应了一个不存在的人」，到期后变成一条永远查不清的失信。
+     * 也不许对自己承诺：那不叫承诺，叫打算。
+     */
+    function promiseAction(id, body = {}) {
+        const home = homeOf(id);
+        const action = String((body && body.action) || 'list');
+        if (action === 'list')
+            return { ok: true, items: openPromises(home) };
+        if (action === 'add') {
+            const to = String(body.to ?? '').trim();
+            if (to && !agents().includes(to))
+                return { error: 'NO_SUCH_AGENT', to };
+            if (to === id)
+                return { error: 'SELF_PROMISE' };
+            const result = addPromise(home, { to, what: body.what, due: body.due, today: today() });
+            if (!result.ok)
+                return { error: result.error };
+            return { ok: true, id: result.item.id, item: result.item, duplicate: Boolean(result.duplicate) };
+        }
+        if (action === 'done') {
+            const result = closePromise(home, { id: body.id });
+            if (!result.ok)
+                return { error: result.error };
+            return { ok: true, item: result.item };
+        }
+        return { error: 'UNKNOWN_ACTION', action };
+    }
+
     return {
         ensure, state, act, openTurn, readInbox, isWorldTurn,
-        recover, compactLogs, appliedOf, settle,
+        recover, compactLogs, appliedOf, settle, promise: promiseAction,
     };
 }
 

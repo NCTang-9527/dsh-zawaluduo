@@ -4,7 +4,7 @@
   "private": true,
   "description": "THE WORLD：一个共享世界、多位居民的持久化 AI 环境（仓库根；组件各自的 package.json 在 plugin/ 和 agent/ 下）",
   "scripts": {
-    "test": "node --test --test-isolation=none tests/world.test.mjs tests/world-p0.test.mjs tests/gateway-paths.test.mjs tests/timetable.test.mjs tests/roster.test.mjs tests/checkpoint.test.mjs tests/session-health.test.mjs tests/audit.test.mjs tests/clockface.test.mjs tests/citylord.test.mjs tests/says.test.mjs tests/session-rotate.test.mjs tests/primary.test.mjs tests/turn-summary.test.mjs",
+    "test": "node --test --test-isolation=none tests/world.test.mjs tests/world-p0.test.mjs tests/gateway-paths.test.mjs tests/timetable.test.mjs tests/roster.test.mjs tests/checkpoint.test.mjs tests/session-health.test.mjs tests/audit.test.mjs tests/clockface.test.mjs tests/citylord.test.mjs tests/says.test.mjs tests/session-rotate.test.mjs tests/primary.test.mjs tests/turn-summary.test.mjs tests/relations.test.mjs tests/promises.test.mjs",
     "smoke": "node scripts/smoke-test.mjs",
     "webui": "node scripts/webui.mjs",
     "webui:check": "node scripts/webui.mjs --check",

@@ -239,6 +239,26 @@ export function apply(ctx) {
             action_id: args.action_id,
         }, exec?.signal)));
 
+        // 承诺（T4.4）：答应别人的事记下来，到期没做会被记成失信。
+        // 一个工具三个动作而不是三个工具：schema 每轮都要发，多一个就多一份钱。
+        tools.register(tool('promise', '答应别人的事记在这里。到期没做的会被记成失信。', {
+            action: {
+                type: 'string', required: true,
+                enum: ['add', 'done', 'list'],
+                description: 'add 记一条（to, what, due）| done 标完成（id）| list 看还欠着什么',
+            },
+            to: { type: 'string', description: 'add：答应谁（镇上居民的 id，先 town_list 看有谁）' },
+            what: { type: 'string', description: 'add：答应了什么，一句话，40 字以内' },
+            due: { type: 'string', description: 'add：什么时候到期，today / tomorrow / YYYY-MM-DD；不填就不过期' },
+            id: { type: 'string', description: 'done：list 里那条的 id' },
+        }, async (b, args) => callGateway(b, 'POST', '/v1/promise', null, {
+            action: args.action,
+            to: args.to,
+            what: args.what,
+            due: args.due,
+            id: args.id,
+        })));
+
         tools.register(tool('list_files', '列出我自己的家或世界目录', {
             path: { type: 'string', required: true, description: 'my: 或 world:' },
         }, async (b, args) => callGateway(b, 'GET', '/v1/list', { path: args.path })));

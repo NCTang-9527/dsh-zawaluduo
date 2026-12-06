@@ -312,6 +312,63 @@ export function renderFacts(facts) {
 }
 
 /**
+ * 按人过滤的事实（T4.3 的落地）。
+ *
+ * 世界级事实里有「行动：jingjing、probeagent」「走动：jingjing→…；probeagent→…」——
+ * 这些进了鲸鲸的提示词，她就知道探针今天去了哪。用户定的规矩是：
+ * **只知道镇上有谁；和对方有关的事必须自己经历过才知道。**
+ *
+ * 所以进她提示词的这一份只留三样：她自己走过的、跟她有关的说话/通信、城主来找过她。
+ * 世界级那份（`renderFacts`）不动——它给控制台和观察者看，那是档案，不该被削。
+ *
+ * @param {object} facts  `buildFacts()` 的结果
+ * @param {string} agent
+ * @param {object} [options]
+ * @param {(id: string) => string} [options.placeName]
+ * @returns {string} 空串 = 这一份没什么可说的
+ */
+export function renderFactsForAgent(facts, agent, { placeName } = {}) {
+    if (!facts || typeof facts !== 'object' || !agent)
+        return '';
+    const where = (id) => {
+        if (!id)
+            return '';
+        if (typeof placeName === 'function') {
+            const named = placeName(id);
+            if (typeof named === 'string' && named)
+                return named;
+        }
+        return id;
+    };
+    const moves = (Array.isArray(facts.moves) ? facts.moves : [])
+        .filter((move) => move && move.agent === agent)
+        .map((move) => where(move.place))
+        .filter(Boolean);
+    const talks = (Array.isArray(facts.talks) ? facts.talks : [])
+        .filter((talk) => talk && (talk.from === agent || talk.to === agent));
+    const letters = (Array.isArray(facts.letters) ? facts.letters : [])
+        .filter((letter) => letter && (letter.from === agent || letter.to === agent));
+    const hungry = (Array.isArray(facts.hungry) ? facts.hungry : []).includes(agent);
+    const said = Number(facts.saidBy && facts.saidBy[agent]) || 0;
+
+    const lines = [];
+    if (moves.length)
+        lines.push(`- 你走到：${[...new Set(moves)].join('、')}`);
+    if (talks.length) {
+        const others = [...new Set(talks.map((talk) => (talk.from === agent ? talk.to : talk.from)).filter(Boolean))];
+        if (others.length)
+            lines.push(`- 你跟他们说了话：${others.join('、')}（${talks.length} 次）`);
+    }
+    if (letters.length)
+        lines.push(`- 你收到或寄出了 ${letters.length} 封信`);
+    if (hungry)
+        lines.push('- 你今天饿过');
+    if (said)
+        lines.push(`- 城主来找过你：${said} 次`);
+    return lines.join('\n');
+}
+
+/**
  * 写检查点。
  *
  * 一个文件两种内容：`facts`（代码算的，可复算）与 `diary`（她写的，不可复算）。

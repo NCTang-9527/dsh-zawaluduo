@@ -291,6 +291,18 @@ function handle(principal, req, res, url) {
         });
     }
 
+    // ---------- 承诺（T4.4）：她答应的、她做完的 ----------
+
+    if (path === '/v1/promise' && method === 'POST') {
+        if (principal.kind !== 'agent')
+            throw fail(403, 'ONLY_AGENT', 'agents only');
+        return readBody(req).then((body) => {
+            const result = worldEngine.promise(principal.id, body);
+            audit({ agent: principal.id, action: `promise:${String((body && body.action) || 'list')}`, result: result.error ?? 'ok' });
+            return { status: result.error ? 409 : 200, body: result };
+        });
+    }
+
     if (path === '/v1/list' && method === 'GET') {
         const scope = resolveScope(principal, url.searchParams.get('path') ?? 'my:');
         const target = safeResolve(scope.base, scope.rel);
