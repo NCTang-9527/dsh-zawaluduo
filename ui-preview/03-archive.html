@@ -1,0 +1,1467 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>方案三 · 明亮档案室 — THE WORLD 控制台</title>
+<style>
+/* ============================================================
+   0. 令牌：米白纸面 + 近黑墨 + 一处朱红
+   ============================================================ */
+:root{
+  --paper:#f7f5f0;
+  --paper-2:#efece4;
+  --paper-3:#e8e4da;
+  --card:#fbf9f5;
+  --card-2:#f4f1e9;
+  --ink:#171512;
+  --ink-2:#403a30;
+  --soft:#6d675b;
+  --faint:#9d9687;
+  --rule:rgba(23,21,18,.20);
+  --rule-soft:rgba(23,21,18,.11);
+  --rule-faint:rgba(23,21,18,.055);
+  --red:#a8322a;
+  --red-soft:rgba(168,50,42,.06);
+  --ok:#4d6b4f;
+  --mono:"Cascadia Mono",Consolas,"SF Mono",ui-monospace,monospace;
+  --sans:system-ui,-apple-system,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
+  --serif:"Songti SC","Source Han Serif SC","Noto Serif SC",STSong,SimSun,serif;
+  --grain:url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='120' height='120'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='3' stitchTiles='stitch'/><feColorMatrix type='saturate' values='0'/></filter><rect width='120' height='120' filter='url(%23n)' opacity='.55'/></svg>");
+}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+html,body{height:100%}
+body{
+  margin:0;color:var(--ink);font:12.5px/1.6 var(--sans);
+  background:var(--paper);
+  display:grid;grid-template-columns:248px minmax(0,1fr);overflow:hidden;
+  -webkit-font-smoothing:antialiased;
+}
+body::before{
+  content:'';position:fixed;inset:0;pointer-events:none;z-index:0;
+  background-image:var(--grain);background-size:120px 120px;opacity:.05;mix-blend-mode:multiply;
+}
+button{font:inherit;color:inherit;background:none;border:0;cursor:pointer;text-align:left}
+input,select,textarea{font:inherit;color:inherit}
+a{color:inherit;text-decoration:none}
+::selection{background:rgba(168,50,42,.14)}
+
+/* ============================================================
+   1. 宿主侧栏：档案柜抽屉
+   ============================================================ */
+.rail{
+  position:relative;z-index:1;display:flex;flex-direction:column;min-height:0;
+  background:var(--paper-2);
+  border-right:1px solid var(--rule);
+  padding:14px 0 10px;
+}
+.rail::after{content:'';position:absolute;top:0;right:0;bottom:0;width:3px;
+  background:repeating-linear-gradient(180deg,var(--rule-faint) 0 1px,transparent 1px 6px)}
+.rail-top{display:flex;align-items:center;gap:9px;padding:0 14px 13px}
+.rail-mark{width:26px;height:26px;flex:none;display:grid;place-items:center;background:var(--ink);color:var(--paper);
+  font:600 9px/1 var(--mono);letter-spacing:.04em;border-radius:2px}
+.rail-name{font:600 12.5px/1.3 var(--sans);letter-spacing:.01em}
+.rail-port{font:10px/1.3 var(--mono);color:var(--faint);letter-spacing:.1em;text-transform:uppercase}
+.rail-new{margin:0 14px 12px;border:1px dashed var(--rule);border-radius:3px;padding:7px 9px;display:flex;
+  align-items:center;justify-content:space-between;font-size:12px;color:var(--soft);transition:.15s}
+.rail-new:hover{border-color:var(--ink);color:var(--ink);background:#fdfbf7}
+.rail-new kbd{font:10px/1 var(--mono);color:var(--faint);border:1px solid var(--rule-soft);border-radius:2px;padding:2px 4px}
+.rail-grp{display:flex;align-items:center;gap:8px;padding:9px 14px 6px;
+  font:500 9.5px/1 var(--sans);letter-spacing:.18em;text-transform:uppercase;color:var(--faint)}
+.rail-grp::after{content:'';flex:1;height:1px;background:var(--rule-soft)}
+.rail-list{list-style:none;margin:0;padding:0 8px;display:flex;flex-direction:column;gap:1px;min-height:0}
+.rail-item{display:flex;align-items:center;gap:8px;padding:6px 7px;border-radius:3px;color:var(--ink-2);
+  font-size:12.2px;cursor:default;white-space:nowrap;overflow:hidden}
+.rail-item .rn{font:9.5px/1 var(--mono);color:var(--faint);letter-spacing:.06em;width:16px;flex:none}
+.rail-item:hover{background:rgba(23,21,18,.045)}
+.rail-item.entry{font-weight:600;letter-spacing:.04em}
+.rail-item.entry.active{background:var(--ink);color:var(--paper);box-shadow:0 1px 0 rgba(23,21,18,.3)}
+.rail-item.entry.active .rn{color:rgba(247,245,240,.55)}
+.rail-item .tail{margin-left:auto;font:9.5px/1 var(--mono);color:var(--faint);letter-spacing:.1em}
+.rail-item.entry.active .tail{color:var(--paper)}
+.rail-foot{margin-top:auto;padding:10px 14px 0;border-top:1px solid var(--rule-soft);
+  display:flex;justify-content:space-between;font:9.5px/1.6 var(--mono);color:var(--faint);letter-spacing:.06em}
+
+/* ============================================================
+   2. 报头 masthead
+   ============================================================ */
+main{position:relative;z-index:1;display:flex;flex-direction:column;min-width:0;min-height:0}
+.masthead{
+  display:flex;align-items:center;gap:18px;padding:11px 26px 10px;
+  background:var(--paper);border-bottom:1px solid var(--rule);
+  box-shadow:0 3px 0 -2px var(--rule-faint);
+}
+.mast-title{font:700 15px/1 var(--sans);letter-spacing:.20em;text-transform:uppercase}
+.mast-sep{color:var(--faint);font-size:11px}
+.mast-world{font:600 13px/1 var(--serif);letter-spacing:.10em}
+.mast-kick{font:9.5px/1 var(--mono);letter-spacing:.22em;text-transform:uppercase;color:var(--faint);
+  padding-left:14px;margin-left:2px;border-left:1px solid var(--rule)}
+.tag-scheme{font:500 9.5px/1 var(--mono);letter-spacing:.14em;text-transform:uppercase;color:var(--ink-2);
+  border:1px solid var(--rule);border-radius:2px;padding:4px 7px;background:var(--card);white-space:nowrap}
+.mast-meta{margin-left:auto;display:flex;align-items:center;gap:0}
+.mast-meta>span{display:flex;flex-direction:column;gap:2px;padding:0 11px;border-left:1px solid var(--rule-soft)}
+.mast-meta>span:first-child{border-left:0}
+.mast-meta i{font:9px/1 var(--mono);letter-spacing:.16em;text-transform:uppercase;color:var(--faint);font-style:normal}
+.mast-meta b{font:11px/1.2 var(--mono);color:var(--ink-2);font-weight:500;letter-spacing:.02em;white-space:nowrap}
+.top-actions{display:flex;gap:6px;align-items:center;padding-left:4px}
+
+/* ============================================================
+   3. 按钮 / 表单
+   ============================================================ */
+.btn{display:inline-flex;align-items:center;gap:5px;padding:6px 11px;border:1px solid var(--rule);
+  border-radius:3px;background:var(--card);color:var(--ink);font-size:12px;line-height:1.2;
+  letter-spacing:.02em;transition:.14s;white-space:nowrap}
+.btn:hover{background:#fff;border-color:rgba(23,21,18,.42);box-shadow:0 1px 0 rgba(23,21,18,.05)}
+.btn.solid{background:var(--ink);border-color:var(--ink);color:var(--paper)}
+.btn.solid:hover{background:#2b2620;border-color:#2b2620}
+.btn.danger{color:var(--red);border-color:rgba(168,50,42,.42);background:transparent}
+.btn.danger:hover{background:var(--red-soft);border-color:rgba(168,50,42,.7)}
+.btn.xs{padding:3px 8px;font-size:11px;border-radius:2px}
+.btn.flat{background:transparent;border-color:transparent}
+.btn.flat:hover{background:rgba(23,21,18,.05);border-color:var(--rule-soft)}
+.btn:disabled{opacity:.4;cursor:not-allowed}
+.btn:disabled:hover{background:var(--card);border-color:var(--rule)}
+.arrow{width:22px;height:22px;display:grid;place-items:center;border-radius:2px;color:var(--faint);
+  border:1px solid transparent;font-size:12px}
+.arrow:hover{background:var(--ink);color:var(--paper);border-color:var(--ink)}
+
+.field{display:flex;flex-direction:column;gap:5px}
+.lb{font:500 9.5px/1 var(--sans);letter-spacing:.15em;text-transform:uppercase;color:var(--soft)}
+.inp{width:100%;padding:7px 9px;border:1px solid var(--rule);border-radius:2px;background:#fffdf9;
+  font-size:12.4px;outline:none;transition:.14s}
+.inp:hover{border-color:rgba(23,21,18,.32)}
+.inp:focus{border-color:var(--ink);box-shadow:0 0 0 3px rgba(23,21,18,.07)}
+select.inp{padding-right:6px}
+textarea.inp{resize:vertical;line-height:1.9;min-height:88px}
+.inp.mono{font-family:var(--mono);font-size:11.8px}
+.hint{font-size:11.2px;color:var(--faint);line-height:1.6}
+.mono{font-family:var(--mono);font-size:11.5px;letter-spacing:-.01em}
+
+/* ============================================================
+   4. 内容列 + 页边刻度尺
+   ============================================================ */
+.scroll{flex:1;min-height:0;overflow:auto;padding:22px 40px 34px 56px;scroll-behavior:smooth}
+.console{position:relative;max-width:1160px;margin:0 auto;display:flex;flex-direction:column;gap:16px}
+.ruler{position:absolute;left:-32px;top:2px;bottom:2px;width:16px;pointer-events:none;opacity:.8;
+  background:
+    repeating-linear-gradient(180deg,var(--faint) 0 1px,transparent 1px 40px) left top/15px 100% no-repeat,
+    repeating-linear-gradient(180deg,var(--rule) 0 1px,transparent 1px 8px) left top/6px 100% no-repeat;}
+
+/* ============================================================
+   5. 英雄卡：封面纸
+   ============================================================ */
+.hero{position:relative;margin-top:22px;display:flex;align-items:flex-end;gap:26px;
+  padding:20px 24px 18px;border:1px solid var(--rule);border-radius:0 6px 6px 6px;
+  background:linear-gradient(178deg,#fdfbf7 0%,#f5f2e9 100%);
+  box-shadow:0 1px 0 rgba(255,255,255,.9) inset}
+.hero::before{content:attr(data-tab);position:absolute;left:-1px;top:-19px;height:19px;padding:0 10px;
+  border:1px solid var(--rule);border-bottom:0;border-radius:4px 4px 0 0;background:var(--paper-2);
+  font:500 9px/19px var(--mono);letter-spacing:.18em;text-transform:uppercase;color:var(--soft);white-space:nowrap}
+.hero::after{content:'';position:absolute;left:24px;right:24px;top:50%;height:0;border-top:1px solid var(--rule-faint);display:none}
+.hero-eyebrow{font:500 9.5px/1 var(--mono);letter-spacing:.24em;text-transform:uppercase;color:var(--soft)}
+.hero-eyebrow .bar{color:var(--ink);margin-right:6px}
+.hero h1{margin:9px 0 0;font:600 34px/1.1 var(--serif);letter-spacing:.06em}
+.hero h1 small{font:400 12px/1 var(--mono);color:var(--faint);letter-spacing:.06em;margin-left:10px;vertical-align:3px}
+.hero-stats{display:flex;margin-top:14px;gap:0;border-top:1px solid var(--rule-soft);padding-top:10px}
+.hero-stats>span{display:flex;flex-direction:column;gap:3px;padding:0 16px;border-left:1px solid var(--rule-soft)}
+.hero-stats>span:first-child{padding-left:0;border-left:0}
+.hero-stats i{font:9px/1 var(--mono);letter-spacing:.16em;text-transform:uppercase;color:var(--faint);font-style:normal}
+.hero-stats b{font:12px/1.2 var(--sans);font-weight:500;letter-spacing:.02em;display:flex;align-items:center;gap:6px}
+.hero-stats b.mono{font-family:var(--mono);font-size:11.8px}
+.hero-side{margin-left:auto;display:flex;flex-direction:column;align-items:flex-end;gap:12px}
+.stamp{border:1px solid rgba(23,21,18,.34);border-radius:2px;padding:5px 11px;text-align:center;
+  color:rgba(23,21,18,.5);font:9px/1.7 var(--mono);letter-spacing:.2em;text-transform:uppercase;
+  transform:rotate(-2deg);box-shadow:inset 0 0 0 3px #fdfbf7,inset 0 0 0 4px rgba(23,21,18,.16)}
+.stamp b{display:block;font-size:10px;color:rgba(23,21,18,.62);letter-spacing:.16em}
+.hero-actions{display:flex;gap:6px}
+
+/* ============================================================
+   6. 分区导航：文件夹标签
+   ============================================================ */
+.filenav{display:flex;align-items:flex-end;border-bottom:1px solid var(--rule);margin-top:2px}
+.fnav{position:relative;top:1px;display:inline-flex;align-items:baseline;gap:7px;padding:8px 16px 7px;
+  border:1px solid transparent;border-radius:4px 4px 0 0;font:500 12.6px/1.2 var(--sans);letter-spacing:.08em;
+  color:var(--soft);transition:.14s}
+.fnav .n{font:9px/1 var(--mono);letter-spacing:.14em;color:var(--faint)}
+.fnav:hover{color:var(--ink);background:rgba(23,21,18,.045)}
+.fnav[aria-current="page"]{color:var(--ink);background:var(--card);border-color:var(--rule);
+  border-bottom-color:var(--card);font-weight:600}
+.fnav[aria-current="page"]::before{content:'';position:absolute;left:-1px;right:-1px;top:-1px;height:2px;
+  background:var(--red);border-radius:2px 2px 0 0}
+.nav-right{align-self:center;margin-left:auto;display:flex;align-items:center;gap:6px}
+.picker{display:inline-flex;align-items:center;gap:7px;padding:5px 9px;border:1px solid var(--rule);
+  border-radius:2px;background:var(--card);font-size:11.8px;color:var(--ink-2)}
+.picker:hover{border-color:var(--ink)}
+.picker .cv{color:var(--faint);font-size:9px}
+
+/* ============================================================
+   7. 卡片：档案卡（页签 + § 号 + 页眉栏）
+   ============================================================ */
+.card{position:relative;margin-top:16px;border:1px solid var(--rule);border-radius:0 5px 5px 5px;
+  background:var(--card);box-shadow:0 1px 0 rgba(255,255,255,.85) inset;display:flex;flex-direction:column}
+.card::before{content:attr(data-tab);position:absolute;left:-1px;top:-16px;height:16px;padding:0 8px;
+  border:1px solid var(--rule);border-bottom:0;border-radius:3px 3px 0 0;background:var(--paper-2);
+  font:500 8.5px/15px var(--mono);letter-spacing:.16em;text-transform:uppercase;color:var(--soft);white-space:nowrap}
+.card-h{display:flex;align-items:baseline;gap:10px;padding:11px 16px 10px;border-bottom:1px solid var(--rule-soft)}
+.chn{font:9px/1 var(--mono);letter-spacing:.14em;color:var(--faint)}
+.card-h h2{margin:0;font:600 13px/1.25 var(--sans);letter-spacing:.09em}
+.card-h .sub{font-size:11.2px;color:var(--faint);letter-spacing:.02em}
+.card-h .more{margin-left:auto;font-size:11.4px;color:var(--soft);letter-spacing:.03em;border-bottom:1px solid var(--rule-soft);padding-bottom:1px}
+.card-h .more:hover{color:var(--red);border-bottom-color:var(--red)}
+.card-b{padding:14px 16px 15px;display:flex;flex-direction:column;gap:11px}
+.card-b.flush{padding:4px 16px 6px}
+.card-b.flush-x{padding:0 16px 14px}
+.rule{height:1px;background:var(--rule-soft);margin:1px 0}
+
+/* ============================================================
+   8. 表格：真列头 + 细线行
+   ============================================================ */
+.tbl{width:100%;border-collapse:collapse;table-layout:auto}
+.tbl th{font:500 9.5px/1 var(--sans);letter-spacing:.15em;text-transform:uppercase;color:var(--soft);
+  padding:8px 8px 7px;border-bottom:1px solid var(--rule);text-align:left;white-space:nowrap;font-weight:500}
+.tbl th.r{text-align:right}
+.tbl td{padding:8px 8px;border-bottom:1px solid var(--rule-soft);vertical-align:middle;font-size:12.3px}
+.tbl td.r{text-align:right;font-family:var(--mono);font-size:11.8px;color:var(--ink-2);white-space:nowrap}
+.tbl tbody tr:hover{background:rgba(23,21,18,.032)}
+.tbl tbody tr:last-child td{border-bottom:0}
+.tbl td.bar{width:14px;padding-left:0;padding-right:0}
+.tbl td.bar i{display:block;width:3px;height:17px;background:var(--c,var(--faint));border-radius:1px}
+.tbl td.act{text-align:right;white-space:nowrap;padding-right:0}
+.tbl td.no{font:9.5px/1 var(--mono);color:var(--faint);letter-spacing:.1em;width:22px}
+.tbl .dim{color:var(--soft)}
+.nlink{display:flex;flex-direction:column;gap:2px;align-items:flex-start;width:100%}
+.nlink b{font:600 12.6px/1.2 var(--serif);letter-spacing:.06em}
+.nlink .mono{font-size:10.5px;color:var(--faint);letter-spacing:.04em}
+.nlink:hover b{text-decoration:underline;text-decoration-thickness:1px;text-underline-offset:3px}
+
+/* 状态 chip */
+.chip{display:inline-flex;align-items:center;gap:5px;padding:2px 7px;border:1px solid var(--rule-soft);
+  border-radius:2px;font-size:10.5px;letter-spacing:.04em;color:var(--soft);background:#fffdf9;white-space:nowrap}
+.chip.run{color:#3f5c41;border-color:rgba(77,107,79,.34);background:rgba(77,107,79,.06)}
+.chip.bad{color:var(--red);border-color:rgba(168,50,42,.34);background:var(--red-soft)}
+.dot{width:5px;height:5px;border-radius:50%;background:var(--faint);display:inline-block;flex:none}
+.dot.on{background:var(--ok)}
+.dot.warn{background:var(--red)}
+
+/* ============================================================
+   9. 索引条列表（卡片盒）
+   ============================================================ */
+.idxlist{display:flex;flex-direction:column}
+.idxrow{position:relative;display:flex;align-items:center;gap:10px;padding:8px 8px 8px 12px;width:100%;
+  border-bottom:1px solid var(--rule-soft);transition:.13s}
+.idxrow:last-child{border-bottom:0}
+.idxrow::before{content:'';position:absolute;left:0;top:6px;bottom:6px;width:3px;background:var(--c,var(--faint));border-radius:1px}
+.idxrow:hover{background:rgba(23,21,18,.035)}
+.idxrow:hover::before{top:0;bottom:0}
+.idxrow .t{font:500 12.5px/1.3 var(--sans);letter-spacing:.05em}
+.idxrow .d{font:10.8px/1.3 var(--mono);color:var(--faint);letter-spacing:.01em}
+.idxrow .n{margin-left:auto;font:11px/1 var(--mono);color:var(--soft);letter-spacing:.04em}
+.idxrow .go{color:var(--faint);font-size:11px;margin-left:8px}
+.idxrow[aria-current="true"]{background:rgba(23,21,18,.045)}
+.idxrow[aria-current="true"] .t{font-weight:600}
+
+/* ============================================================
+   10. 键值表（点线引导）
+   ============================================================ */
+.kv{margin:0;display:flex;flex-direction:column}
+.kv>div{display:flex;align-items:baseline;gap:8px;padding:6px 0;border-bottom:1px dotted var(--rule-soft)}
+.kv>div:last-child{border-bottom:0}
+.kv dt{font-size:11.2px;color:var(--soft);letter-spacing:.04em;flex:none;white-space:nowrap}
+.kv dd{margin:0 0 0 auto;text-align:right;font-size:12px;overflow-wrap:anywhere}
+.kv dd.mono{font-family:var(--mono);font-size:11.2px}
+
+/* 引用 */
+.quote{margin:0;padding:2px 0 2px 12px;border-left:2px solid var(--ink);font:13px/1.95 var(--serif);color:var(--ink-2)}
+.quote cite{display:block;margin-top:5px;font:10.5px/1.4 var(--mono);color:var(--faint);font-style:normal;letter-spacing:.06em}
+
+/* 数据格 */
+.stats4{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));border:1px solid var(--rule-soft);border-radius:2px;overflow:hidden}
+.stats4>div{padding:9px 10px;border-left:1px solid var(--rule-soft);display:flex;flex-direction:column;gap:3px}
+.stats4>div:first-child{border-left:0}
+.stats4 b{font:600 16px/1.2 var(--mono);letter-spacing:-.02em}
+.stats4 span{font:9px/1 var(--mono);letter-spacing:.16em;text-transform:uppercase;color:var(--faint)}
+
+/* 危险区 */
+.danger{border:1px solid rgba(168,50,42,.3);border-radius:2px;padding:11px 13px;background:var(--red-soft);
+  display:flex;align-items:center;gap:12px}
+.danger .t{font:600 12px/1.3 var(--sans);color:var(--red);letter-spacing:.06em}
+.danger .d{font-size:11.2px;color:var(--ink-2);margin-top:2px}
+.danger .btn{margin-left:auto}
+
+/* ============================================================
+   11. 角色层：成员 chip / 标签
+   ============================================================ */
+.memberbar{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-top:16px}
+.chips{display:flex;align-items:center;gap:5px;flex-wrap:wrap}
+.mchip{display:inline-flex;align-items:center;gap:6px;padding:5px 10px 5px 6px;border:1px solid var(--rule);
+  border-radius:2px;background:var(--card);font-size:12px;color:var(--soft);transition:.14s}
+.mchip i{width:3px;height:12px;background:var(--c,var(--faint));display:block;border-radius:1px}
+.mchip:hover{border-color:var(--ink);color:var(--ink)}
+.mchip[aria-current="true"]{background:var(--ink);border-color:var(--ink);color:var(--paper)}
+.mchip[aria-current="true"] i{background:var(--paper)}
+.memberbar .r{margin-left:auto;display:flex;gap:6px}
+
+.tabs{display:flex;flex-wrap:wrap;border-bottom:1px solid var(--rule);margin-top:16px}
+.tab{position:relative;top:1px;padding:8px 13px 7px;border:1px solid transparent;border-radius:3px 3px 0 0;
+  font:500 12.4px/1.2 var(--sans);letter-spacing:.08em;color:var(--soft);transition:.14s}
+.tab:hover{color:var(--ink);background:rgba(23,21,18,.045)}
+.tab[aria-selected="true"]{color:var(--ink);background:var(--card);border-color:var(--rule);
+  border-bottom-color:var(--card);font-weight:600}
+.tab[aria-selected="true"]::before{content:'';position:absolute;left:-1px;right:-1px;top:-1px;height:2px;
+  background:var(--red);border-radius:2px 2px 0 0}
+
+/* ============================================================
+   12. 两栏
+   ============================================================ */
+.split{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,.92fr);gap:16px;align-items:start}
+.split.wide{grid-template-columns:minmax(0,1.4fr) minmax(0,1fr)}
+.g3{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px}
+@media (max-width:1180px){
+  .split,.split.wide{grid-template-columns:minmax(0,1fr)}
+  .g3{grid-template-columns:minmax(0,1fr)}
+  .mast-meta>span:nth-child(2){display:none}
+}
+
+/* ============================================================
+   13. 阅读 / 编辑器
+   ============================================================ */
+.reader{font:13.2px/1.95 var(--serif);color:#2f2a23}
+.reader h3{margin:0 0 9px;font:600 15px/1.4 var(--serif);letter-spacing:.06em}
+.reader p{margin:0 0 10px}
+.reader p:last-child{margin-bottom:0}
+.reader .sig{text-align:right;color:var(--faint);font-style:italic;font-size:12px}
+.preview{
+  background:repeating-linear-gradient(180deg,transparent 0 27px,rgba(23,21,18,.055) 27px 28px);
+  font:12.6px/1.95 var(--serif);padding:14px 16px;border:1px solid var(--rule-soft);border-radius:2px;
+  min-height:352px;color:var(--ink-2);white-space:pre-wrap;overflow:auto}
+.editor{
+  font-family:var(--mono);font-size:11.8px;line-height:1.95;min-height:336px;resize:vertical;
+  background:repeating-linear-gradient(180deg,#fffdf9 0 27px,rgba(23,21,18,.045) 27px 28px);
+  border:1px solid var(--rule);border-radius:2px;padding:12px 14px;width:100%;outline:none;color:var(--ink-2)}
+.editor:focus{border-color:var(--ink);box-shadow:0 0 0 3px rgba(23,21,18,.06)}
+.status{font:10.5px/1 var(--mono);color:var(--faint);letter-spacing:.08em;text-transform:uppercase}
+
+/* ============================================================
+   14. 相册：接触印样
+   ============================================================ */
+.album{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px}
+@media (max-width:760px){.album{grid-template-columns:repeat(2,minmax(0,1fr))}}
+.plate{display:flex;flex-direction:column;gap:6px;padding:6px 6px 5px;border:1px solid var(--rule-soft);
+  background:#fffdf9;border-radius:2px;transition:.16s}
+.plate:hover{border-color:var(--ink);box-shadow:0 6px 16px -12px rgba(23,21,18,.6);transform:translateY(-1px)}
+.ph{position:relative;display:block;width:100%;aspect-ratio:4/3;overflow:hidden;border:1px solid var(--rule-soft);
+  background:linear-gradient(180deg,hsl(var(--h) 24% 90%),hsl(var(--h) 20% 79%))}
+.ph::before{content:'';position:absolute;left:0;right:0;top:var(--hz,60%);bottom:0;
+  background:hsl(calc(var(--h) + 8) 22% 65%)}
+.ph::after{content:'';position:absolute;inset:0;background-image:var(--grain);opacity:.22;mix-blend-mode:multiply;pointer-events:none}
+.ph .sun{position:absolute;left:var(--sx,66%);top:var(--sy,20%);width:16%;aspect-ratio:1;border-radius:50%;
+  background:radial-gradient(circle at 45% 45%,hsl(var(--h) 40% 97%),hsla(var(--h),45%,90%,0) 70%)}
+.ph.doc{background:linear-gradient(180deg,#fdfaf2,#efe9db)}
+.ph.doc::before{left:11%;right:11%;top:15%;bottom:15%;
+  background:repeating-linear-gradient(180deg,rgba(23,21,18,.26) 0 1px,transparent 1px 9px)}
+.ph.doc::after{opacity:.1}
+.plate .cap{display:flex;align-items:baseline;gap:6px;padding:0 2px 1px}
+.plate .cap .no{font:9px/1 var(--mono);color:var(--faint);letter-spacing:.1em}
+.plate .cap .nm{font:11.6px/1.3 var(--sans);letter-spacing:.05em}
+.ph.big{aspect-ratio:16/10}
+.light-fig{display:flex;flex-direction:column;gap:8px}
+.light-fig .meta{display:flex;gap:14px;font:10.5px/1.4 var(--mono);color:var(--faint);letter-spacing:.04em}
+
+/* ============================================================
+   15. 说说
+   ============================================================ */
+.post{padding:11px 2px 10px;border-bottom:1px solid var(--rule-soft);display:flex;flex-direction:column;gap:6px}
+.post:last-of-type{border-bottom:0}
+.post p{margin:0;font:13.2px/1.9 var(--serif);letter-spacing:.01em}
+.post .meta{display:flex;align-items:center;gap:12px;font:10.5px/1 var(--mono);color:var(--faint);letter-spacing:.04em}
+.post .meta .src{border:1px solid var(--rule-soft);border-radius:2px;padding:2px 5px;text-transform:uppercase}
+.post .meta .del{margin-left:auto;color:var(--soft);font-family:var(--sans);font-size:10.8px}
+.post .meta .del:hover{color:var(--red);text-decoration:underline;text-underline-offset:3px}
+
+/* ============================================================
+   16. 服务面板
+   ============================================================ */
+.svc{display:flex;align-items:center;gap:11px;padding:9px 10px;border:1px solid var(--rule-soft);
+  border-radius:2px;background:#fffdf9}
+.svc+.svc{margin-top:7px}
+.svc .nm{font:600 12.3px/1.3 var(--sans);letter-spacing:.05em}
+.svc .det{font:10.8px/1.4 var(--mono);color:var(--faint)}
+.svc .right{margin-left:auto;display:flex;align-items:center;gap:6px}
+.log{font:10.8px/1.85 var(--mono);color:var(--soft);border:1px solid var(--rule-soft);border-radius:2px;
+  background:#fffdf9;padding:10px 12px;max-height:196px;overflow:auto}
+.log div{display:flex;gap:10px;white-space:nowrap}
+.log .ts{color:var(--faint)}
+.log .lv{color:var(--ink-2)}
+.log .ok{color:var(--ok)}
+
+/* ============================================================
+   17. 页脚
+   ============================================================ */
+.pagefoot{display:flex;align-items:center;gap:10px;margin:18px 0 2px;padding-top:9px;
+  border-top:1px solid var(--rule-soft);font:9.5px/1 var(--mono);letter-spacing:.16em;
+  text-transform:uppercase;color:var(--faint)}
+.pagefoot .bar{color:var(--ink)}
+.pagefoot .r{margin-left:auto}
+
+/* ============================================================
+   18. 弹窗
+   ============================================================ */
+dialog{border:0;padding:0;background:transparent;max-width:min(640px,92vw);width:640px}
+dialog.wide{width:760px;max-width:min(760px,94vw)}
+dialog::backdrop{background:rgba(28,25,20,.44);backdrop-filter:blur(1.5px)}
+.dlg{border:1px solid var(--rule);border-radius:0 6px 6px 6px;background:var(--card);position:relative;
+  box-shadow:0 40px 70px -40px rgba(23,21,18,.7)}
+.dlg::before{content:attr(data-tab);position:absolute;left:-1px;top:-18px;height:18px;padding:0 9px;
+  border:1px solid var(--rule);border-bottom:0;border-radius:3px 3px 0 0;background:var(--paper-2);
+  font:500 8.5px/17px var(--mono);letter-spacing:.18em;text-transform:uppercase;color:var(--soft)}
+.dlg-h{display:flex;align-items:center;gap:9px;padding:12px 16px;border-bottom:1px solid var(--rule-soft)}
+.dlg-h h3{margin:0;font:600 13.5px/1.3 var(--sans);letter-spacing:.08em}
+.dlg-h .x{margin-left:auto;color:var(--soft);width:24px;height:24px;display:grid;place-items:center;
+  border-radius:2px;font-size:13px}
+.dlg-h .x:hover{background:rgba(23,21,18,.07);color:var(--ink)}
+.dlg-b{padding:15px 16px;display:flex;flex-direction:column;gap:11px;max-height:66vh;overflow:auto}
+.dlg-b p{margin:0;font-size:12.4px;line-height:1.8;color:var(--ink-2)}
+.dlg-f{padding:11px 16px;border-top:1px solid var(--rule-soft);display:flex;align-items:center;gap:6px;
+  justify-content:flex-end;background:var(--card-2)}
+.dlg-f .status{margin-right:auto}
+.dlg.danger-dlg{border-color:rgba(168,50,42,.45)}
+.dlg.danger-dlg::before{border-color:rgba(168,50,42,.45);color:var(--red);background:var(--red-soft)}
+.dlg.danger-dlg .dlg-h h3{color:var(--red)}
+</style>
+</head>
+<body data-pane="world">
+
+<!-- ================= 模拟宿主侧栏 ================= -->
+<aside class="rail">
+  <div class="rail-top">
+    <div class="rail-mark">DS</div>
+    <div>
+      <div class="rail-name">DeepSeek Harness</div>
+      <div class="rail-port">DESKTOP · 本地</div>
+    </div>
+  </div>
+  <button class="rail-new"><span>＋ 新建会话</span><kbd>⌘N</kbd></button>
+
+  <div class="rail-grp">插件</div>
+  <ul class="rail-list">
+    <li class="rail-item entry active"><span class="rn">01</span>THE WORLD<span class="tail">●</span></li>
+    <li class="rail-item"><span class="rn">02</span>插件市场</li>
+    <li class="rail-item"><span class="rn">03</span>用量与上下文</li>
+  </ul>
+
+  <div class="rail-grp">会话</div>
+  <ul class="rail-list">
+    <li class="rail-item"><span class="rn">01</span>冻港 · 鲸鲸</li>
+    <li class="rail-item"><span class="rn">02</span>冻港 · 雪</li>
+    <li class="rail-item"><span class="rn">03</span>整理插件文档</li>
+    <li class="rail-item"><span class="rn">04</span>灯塔检修计划</li>
+  </ul>
+
+  <div class="rail-foot"><span>主题 · 跟随系统</span><span>v0.2.2-rc.5</span></div>
+</aside>
+
+<main>
+  <!-- ================= 报头 ================= -->
+  <header class="masthead">
+    <span class="mast-title">THE WORLD</span>
+    <span class="mast-sep">·</span>
+    <span class="mast-world">冻港</span>
+    <span class="mast-kick">插件控制台</span>
+    <span class="tag-scheme">方案三 · 明亮档案室</span>
+
+    <div class="mast-meta">
+      <span><i>日期</i><b>2026-12-04</b></span>
+      <span><i>版本</i><b>v0.2.2-rc.5</b></span>
+      <span><i>世界</i><b>冻港 · default</b></span>
+    </div>
+
+    <div class="top-actions">
+      <button class="btn">刷新</button>
+      <a class="btn" href="index.html">全部方案</a>
+      <button class="btn solid">回到对话</button>
+    </div>
+  </header>
+
+  <div class="scroll">
+    <div class="console">
+      <div class="ruler" aria-hidden="true"></div>
+
+      <!-- ---------- 世界层英雄卡 ---------- -->
+      <section class="hero" data-layer="world" data-tab="record · 001">
+        <div>
+          <div class="hero-eyebrow"><span class="bar">▌</span>WORLD · DEFAULT</div>
+          <h1>冻港<small>default</small></h1>
+          <div class="hero-stats">
+            <span><i>状态</i><b><i class="dot on"></i>运行中</b></span>
+            <span><i>成员</i><b class="mono">4</b></span>
+            <span><i>房间文档</i><b class="mono">37</b></span>
+            <span><i>创建</i><b class="mono">2026-11-27</b></span>
+          </div>
+        </div>
+        <div class="hero-side">
+          <div class="stamp"><b>DEFAULT</b>EST. 2026-11-27</div>
+          <div class="hero-actions">
+            <button class="btn">刷新</button>
+            <button class="btn solid" data-dialog="dlg-new-world">＋ 新建世界</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- ---------- 分区导航 ---------- -->
+      <nav class="filenav" data-layer="world">
+        <button class="fnav" data-go="world" aria-current="page"><span class="n">01</span>世界</button>
+        <button class="fnav" data-go="agents"><span class="n">02</span>角色</button>
+        <button class="fnav" data-go="runtime"><span class="n">03</span>运行</button>
+        <button class="fnav" data-go="settings"><span class="n">04</span>设置</button>
+        <span class="nav-right">
+          <button class="picker">世界 · 冻港 <span class="cv">▼</span></button>
+          <button class="btn flat xs">刷新</button>
+        </span>
+      </nav>
+
+      <!-- ================= 世界 · 总览 ================= -->
+      <div class="pane" data-pane="world">
+        <div class="split wide" style="align-items:start">
+          <!-- 左栏 -->
+          <div style="display:flex;flex-direction:column">
+            <section class="card" data-tab="members · 04">
+              <div class="card-h">
+                <span class="chn">§ 01</span>
+                <h2>成员</h2>
+                <span class="sub">4 位居民 · 2 个会话在跑</span>
+                <button class="more" data-go="agents">全部角色 →</button>
+              </div>
+              <div class="card-b flush" style="padding-top:0">
+                <table class="tbl">
+                  <thead>
+                    <tr>
+                      <th class="bar"></th><th class="no">No.</th><th>成员</th><th>会话</th><th>位置</th>
+                      <th class="r">米</th><th class="r">钱</th><th class="r">邮票</th><th class="act"></th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr>
+                      <td class="bar"><i style="--c:#b58a3c"></i></td>
+                      <td class="no">01</td>
+                      <td><button class="nlink" data-go="agent"><b>鲸鲸</b><span class="mono">snowluma</span></button></td>
+                      <td><span class="chip run"><i class="dot on"></i>运行中</span></td>
+                      <td class="dim">北岸灯塔</td>
+                      <td class="r">12</td><td class="r">340</td><td class="r">3</td>
+                      <td class="act"><button class="arrow" data-go="agent" aria-label="打开 鲸鲸">›</button></td>
+                    </tr>
+                    <tr>
+                      <td class="bar"><i style="--c:#5f7f96"></i></td>
+                      <td class="no">02</td>
+                      <td><button class="nlink" data-go="agent"><b>雪</b><span class="mono">xue</span></button></td>
+                      <td><span class="chip"><i class="dot"></i>已关联会话</span></td>
+                      <td class="dim">旧书店二层</td>
+                      <td class="r">8</td><td class="r">152</td><td class="r">1</td>
+                      <td class="act"><button class="arrow" data-go="agent" aria-label="打开 雪">›</button></td>
+                    </tr>
+                    <tr>
+                      <td class="bar"><i style="--c:#8a7358"></i></td>
+                      <td class="no">03</td>
+                      <td><button class="nlink" data-go="agent"><b>陆</b><span class="mono">lu</span></button></td>
+                      <td><span class="chip bad"><i class="dot warn"></i>还没有会话</span></td>
+                      <td class="dim">码头值班室</td>
+                      <td class="r">21</td><td class="r">88</td><td class="r">0</td>
+                      <td class="act"><button class="arrow" data-go="agent" aria-label="打开 陆">›</button></td>
+                    </tr>
+                    <tr>
+                      <td class="bar"><i style="--c:#6e8464"></i></td>
+                      <td class="no">04</td>
+                      <td><button class="nlink" data-go="agent"><b>鸥</b><span class="mono">niao</span></button></td>
+                      <td><span class="chip"><i class="dot"></i>已关联会话</span></td>
+                      <td class="dim">防波堤</td>
+                      <td class="r">5</td><td class="r">12</td><td class="r">2</td>
+                      <td class="act"><button class="arrow" data-go="agent" aria-label="打开 鸥">›</button></td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+            </section>
+
+            <section class="card" data-tab="contents · 05">
+              <div class="card-h">
+                <span class="chn">§ 02</span>
+                <h2>世界内容</h2>
+                <span class="sub">只读与可编辑</span>
+              </div>
+              <div class="card-b flush" style="padding-bottom:12px">
+                <div class="idxlist">
+                  <button class="idxrow" data-go="settings" style="--c:#b58a3c">
+                    <span class="t">世界设定</span><span class="d">world.md · lore 3</span>
+                    <span class="n">6.4 KB</span><span class="go">›</span>
+                  </button>
+                  <button class="idxrow" data-go="world" style="--c:#6e8464">
+                    <span class="t">房间</span><span class="d">homes/*/room</span>
+                    <span class="n">37 篇</span><span class="go">›</span>
+                  </button>
+                  <button class="idxrow" data-go="agent" style="--c:#5f7f96">
+                    <span class="t">公共相册</span><span class="d">public/album</span>
+                    <span class="n">18 张</span><span class="go">›</span>
+                  </button>
+                  <button class="idxrow" data-go="world" style="--c:#8a7358">
+                    <span class="t">编年史</span><span class="d">chronicle/*.md</span>
+                    <span class="n">12 天</span><span class="go">›</span>
+                  </button>
+                  <button class="idxrow" data-go="world" style="--c:#7a6f8e">
+                    <span class="t">地图</span><span class="d">map.json</span>
+                    <span class="n">7 地点 · 9 条路</span><span class="go">›</span>
+                  </button>
+                </div>
+                <div class="rule" style="margin:11px 0 10px"></div>
+                <blockquote class="quote">
+                  潮位比昨天高了两格。鲸鲸在灯塔守到七点，把旧灯泡换下来，记了一行字：「第七根栏杆又锈了，明天带砂纸。」
+                  <cite>编年史 · 2026-12-03</cite>
+                </blockquote>
+              </div>
+            </section>
+          </div>
+
+          <!-- 右栏 -->
+          <div style="display:flex;flex-direction:column">
+            <section class="card" data-tab="info · 01">
+              <div class="card-h"><span class="chn">§ 03</span><h2>世界信息</h2></div>
+              <div class="card-b" style="padding-top:6px">
+                <dl class="kv">
+                  <div><dt>世界 id</dt><dd class="mono">default</dd></div>
+                  <div><dt>根目录</dt><dd class="mono">C:\Users\JQGS\.dsh\zawaluduo</dd></div>
+                  <div><dt>默认模型</dt><dd class="mono">deepseek / deepseek-chat</dd></div>
+                  <div><dt>状态</dt><dd>运行中 · 今天 00:12</dd></div>
+                  <div><dt>服务</dt><dd>2 个在跑 · 1 个已停</dd></div>
+                </dl>
+              </div>
+            </section>
+
+            <section class="card" data-tab="today · 12-04">
+              <div class="card-h"><span class="chn">§ 04</span><h2>今天</h2><span class="sub">节奏与钟</span></div>
+              <div class="card-b" style="padding-top:6px">
+                <dl class="kv">
+                  <div><dt>节奏</dt><dd class="mono">08:30 · 13:00 · 21:30</dd></div>
+                  <div><dt>今日回合</dt><dd class="mono">3 / 60</dd></div>
+                  <div><dt>花费</dt><dd class="mono">¥12.40</dd></div>
+                  <div><dt>钟</dt><dd class="mono">23:30 · 今天 1 次</dd></div>
+                  <div><dt>米 / 钱 / 邮票</dt><dd class="mono">12 · 340 · 3</dd></div>
+                </dl>
+                <div class="rule"></div>
+                <button class="btn" data-go="runtime">去看运行屏 →</button>
+              </div>
+            </section>
+
+            <section class="card" data-tab="new · world">
+              <div class="card-h"><span class="chn">§ 05</span><h2>＋ 新建世界</h2></div>
+              <div class="card-b">
+                <p class="hint" style="margin:0">世界彼此独立：各自的房间、编年史、成员与 token。切换世界不会迁移任何文件。</p>
+                <button class="btn" data-dialog="dlg-new-world">新建世界…</button>
+              </div>
+            </section>
+          </div>
+        </div>
+
+        <div class="pagefoot">
+          <span class="bar">▌</span><span>THE WORLD · 冻港 · 第 1 / 5 页</span>
+          <span class="r">WORLD / DEFAULT · 更新于 00:14</span>
+        </div>
+      </div>
+
+      <!-- ================= 世界 · 角色列表 ================= -->
+      <div class="pane" data-pane="agents" hidden>
+        <section class="card" data-tab="roster · 04">
+          <div class="card-h">
+            <span class="chn">§ 01</span>
+            <h2>角色</h2>
+            <span class="sub">4 位 · 2 个会话在跑 · 1 位唤醒失败</span>
+            <button class="more" data-dialog="dlg-wake-all">唤醒全部</button>
+          </div>
+          <div class="card-b flush">
+            <table class="tbl">
+              <thead>
+                <tr>
+                  <th class="bar"></th><th class="no">No.</th><th>成员</th><th>会话状态</th><th>位置</th>
+                  <th>最近</th><th>模型</th><th class="act">操作</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td class="bar"><i style="--c:#b58a3c"></i></td>
+                  <td class="no">01</td>
+                  <td><button class="nlink" data-go="agent"><b>鲸鲸</b><span class="mono">snowluma</span></button></td>
+                  <td><span class="chip run"><i class="dot on"></i>运行中</span></td>
+                  <td class="dim">北岸灯塔</td>
+                  <td class="dim">刚在灯塔记了一笔潮汐</td>
+                  <td class="mono dim">deepseek-chat</td>
+                  <td class="act"><button class="btn xs">唤醒</button> <button class="btn xs" data-go="agent">详情 ›</button></td>
+                </tr>
+                <tr>
+                  <td class="bar"><i style="--c:#5f7f96"></i></td>
+                  <td class="no">02</td>
+                  <td><button class="nlink" data-go="agent"><b>雪</b><span class="mono">xue</span></button></td>
+                  <td><span class="chip"><i class="dot"></i>已关联会话</span></td>
+                  <td class="dim">旧书店二层</td>
+                  <td class="dim">今天还没说话</td>
+                  <td class="mono dim">deepseek-chat</td>
+                  <td class="act"><button class="btn xs">唤醒</button> <button class="btn xs" data-go="agent">详情 ›</button></td>
+                </tr>
+                <tr>
+                  <td class="bar"><i style="--c:#8a7358"></i></td>
+                  <td class="no">03</td>
+                  <td><button class="nlink" data-go="agent"><b>陆</b><span class="mono">lu</span></button></td>
+                  <td><span class="chip bad"><i class="dot warn"></i>还没有会话</span></td>
+                  <td class="dim">码头值班室</td>
+                  <td class="dim">上次唤醒失败：工作区对不上</td>
+                  <td class="mono dim">—</td>
+                  <td class="act"><button class="btn xs solid">建会话</button> <button class="btn xs" data-go="agent">详情 ›</button></td>
+                </tr>
+                <tr>
+                  <td class="bar"><i style="--c:#6e8464"></i></td>
+                  <td class="no">04</td>
+                  <td><button class="nlink" data-go="agent"><b>鸥</b><span class="mono">niao</span></button></td>
+                  <td><span class="chip"><i class="dot"></i>已关联会话</span></td>
+                  <td class="dim">防波堤</td>
+                  <td class="dim">—</td>
+                  <td class="mono dim">deepseek-chat</td>
+                  <td class="act"><button class="btn xs">唤醒</button> <button class="btn xs" data-go="agent">详情 ›</button></td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </section>
+
+        <div class="split wide" style="margin-top:2px">
+          <section class="card" data-tab="new · member">
+            <div class="card-h"><span class="chn">§ 02</span><h2>新建角色</h2><span class="sub">会顺带建 home 与 token</span></div>
+            <div class="card-b">
+              <div class="g3" style="gap:10px">
+                <div class="field"><span class="lb">角色 id</span><input class="inp mono" placeholder="例如 niao"></div>
+                <div class="field"><span class="lb">名字</span><input class="inp" placeholder="显示名，可留空"></div>
+                <div class="field"><span class="lb">模型</span>
+                  <select class="inp"><option>跟随世界默认</option><option>deepseek-chat</option><option>deepseek-reasoner</option></select>
+                </div>
+              </div>
+              <div style="display:flex;align-items:center;gap:10px">
+                <button class="btn solid">＋ 新建并唤醒</button>
+                <span class="status">token 只显示一次</span>
+              </div>
+            </div>
+          </section>
+
+          <section class="card" data-tab="note · 01">
+            <div class="card-h"><span class="chn">§ 03</span><h2>对白入口</h2></div>
+            <div class="card-b">
+              <p class="hint" style="margin:0">唤醒会真的发一条消息，按次计费；失败会写进成员档案的「最近失败」。</p>
+              <button class="btn">回到对话</button>
+            </div>
+          </section>
+        </div>
+
+        <div class="pagefoot">
+          <span class="bar">▌</span><span>THE WORLD · 冻港 · 第 2 / 5 页</span>
+          <span class="r">ROSTER · 4 MEMBERS</span>
+        </div>
+      </div>
+
+      <!-- ================= 世界 · 运行 ================= -->
+      <div class="pane" data-pane="runtime" hidden>
+        <div class="split wide" style="align-items:start">
+          <section class="card" data-tab="runtime · 01">
+            <div class="card-h"><span class="chn">§ 01</span><h2>世界启停</h2><span class="sub">开始只起服务，不叫醒角色</span></div>
+            <div class="card-b">
+              <div class="stats4">
+                <div><b>2</b><span>服务在跑</span></div>
+                <div><b>1</b><span>角色在跑</span></div>
+                <div><b>1</b><span>已停止</span></div>
+                <div><b>00:12</b><span>上次启动</span></div>
+              </div>
+              <div style="display:flex;align-items:center;gap:8px">
+                <span class="chip run"><i class="dot on"></i>运行中</span>
+                <span class="hint">停止会先停服务，再取消每个角色正在跑的回合。</span>
+                <span style="margin-left:auto;display:flex;gap:6px">
+                  <button class="btn">开始</button>
+                  <button class="btn danger" data-dialog="dlg-stop-world">停止</button>
+                </span>
+              </div>
+              <div class="rule"></div>
+              <div style="display:flex;align-items:center;gap:10px">
+                <button class="btn solid" data-dialog="dlg-wake-all">唤醒全部角色</button>
+                <span class="hint">会给每一位发一条睡醒消息，花 token</span>
+              </div>
+            </div>
+          </section>
+
+          <section class="card" data-tab="log · tail">
+            <div class="card-h"><span class="chn">§ 02</span><h2>最近事件</h2><span class="sub">tail -f world.log</span>
+              <button class="more">刷新</button></div>
+            <div class="card-b" style="padding-top:10px">
+              <div class="log">
+                <div><span class="ts">00:12:04</span><span class="lv">world.start</span><span class="ok">ok</span></div>
+                <div><span class="ts">00:12:05</span><span class="lv">gateway :8787</span><span class="ok">pid 18422</span></div>
+                <div><span class="ts">00:12:06</span><span class="lv">moments :8790</span><span class="ok">pid 18440</span></div>
+                <div><span class="ts">00:13:41</span><span class="lv">agent.wake snowluma</span><span class="ok">1 turn</span></div>
+                <div><span class="ts">00:13:59</span><span class="lv">diary.write 12-03</span><span class="ok">1.8 KB</span></div>
+                <div><span class="ts">00:14:02</span><span class="lv">settings.save</span><span class="ok">ok</span></div>
+                <div><span class="ts">21:40:11</span><span class="lv">post.create guest</span><span class="ok">ok</span></div>
+                <div><span class="ts">21:30:00</span><span class="lv">clock.run</span><span class="ok">1 / 5</span></div>
+              </div>
+              <span class="status">reader :8080 未启动 · 失败重试 0 次</span>
+            </div>
+          </section>
+        </div>
+
+        <section class="card" data-tab="services · 04">
+          <div class="card-h"><span class="chn">§ 03</span><h2>服务</h2><span class="sub">按规则现查，不是写死清单</span>
+            <button class="more">刷新全部</button></div>
+          <div class="card-b flush">
+            <table class="tbl">
+              <thead>
+                <tr><th class="bar"></th><th>服务</th><th>端点</th><th>状态</th><th class="r">pid</th><th class="act">操作</th></tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td class="bar"><i style="--c:#6e8464"></i></td>
+                  <td><b style="font-weight:600;letter-spacing:.04em">能力网关</b> <span class="mono dim">gateway</span></td>
+                  <td class="mono dim">127.0.0.1:8787</td>
+                  <td><span class="chip run"><i class="dot on"></i>运行中</span></td>
+                  <td class="r">18422</td>
+                  <td class="act"><button class="btn xs">停止</button> <button class="btn xs">日志</button></td>
+                </tr>
+                <tr>
+                  <td class="bar"><i style="--c:#5f7f96"></i></td>
+                  <td><b style="font-weight:600;letter-spacing:.04em">朋友圈</b> <span class="mono dim">moments</span></td>
+                  <td class="mono dim">127.0.0.1:8790</td>
+                  <td><span class="chip run"><i class="dot on"></i>运行中</span></td>
+                  <td class="r">18440</td>
+                  <td class="act"><button class="btn xs">停止</button> <button class="btn xs">日志</button></td>
+                </tr>
+                <tr>
+                  <td class="bar"><i style="--c:#b58a3c"></i></td>
+                  <td><b style="font-weight:600;letter-spacing:.04em">世界窗户</b> <span class="mono dim">reader</span></td>
+                  <td class="mono dim">127.0.0.1:8080</td>
+                  <td><span class="chip"><i class="dot"></i>已停止</span></td>
+                  <td class="r">—</td>
+                  <td class="act"><button class="btn xs solid">启动</button> <button class="btn xs">日志</button></td>
+                </tr>
+                <tr>
+                  <td class="bar"><i style="--c:#8a7358"></i></td>
+                  <td><b style="font-weight:600;letter-spacing:.04em">QQ 网关</b> <span class="mono dim">commands.snowluma</span></td>
+                  <td class="mono dim">外部进程 · 不越权</td>
+                  <td><span class="chip">外部</span></td>
+                  <td class="r">—</td>
+                  <td class="act"><button class="btn xs" disabled>停止</button></td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </section>
+
+        <div class="pagefoot">
+          <span class="bar">▌</span><span>THE WORLD · 冻港 · 第 3 / 5 页</span>
+          <span class="r">RUNTIME · 2 RUNNING / 1 STOPPED</span>
+        </div>
+      </div>
+
+      <!-- ================= 世界 · 设置 ================= -->
+      <div class="pane" data-pane="settings" hidden>
+        <div class="split" style="align-items:start">
+          <div style="display:flex;flex-direction:column">
+            <section class="card" data-tab="paths · model">
+              <div class="card-h"><span class="chn">§ 01</span><h2>世界根目录与模型</h2></div>
+              <div class="card-b">
+                <div class="field">
+                  <span class="lb">根目录</span>
+                  <div style="display:flex;gap:6px">
+                    <input class="inp mono" value="C:\Users\JQGS\.dsh\zawaluduo">
+                    <button class="btn">浏览…</button>
+                  </div>
+                  <span class="hint">换根目录不会迁移旧数据；旧世界文件仍在原处。</span>
+                </div>
+                <div class="field">
+                  <span class="lb">默认模型</span>
+                  <select class="inp"><option>deepseek / deepseek-chat</option><option>deepseek / deepseek-reasoner</option></select>
+                </div>
+                <div style="display:flex;align-items:center;gap:10px">
+                  <button class="btn solid">保存</button>
+                  <span class="status">已保存 00:14:02</span>
+                </div>
+              </div>
+            </section>
+
+            <section class="card" data-tab="tempo · 03">
+              <div class="card-h"><span class="chn">§ 02</span><h2>节奏</h2><span class="sub">每天几次主动开口</span></div>
+              <div class="card-b">
+                <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+                  <span class="chip mono">08:30</span>
+                  <span class="chip mono">13:00</span>
+                  <span class="chip mono">21:30</span>
+                  <button class="btn xs">＋ 加时段</button>
+                </div>
+                <div style="display:flex;gap:10px;align-items:flex-end">
+                  <div class="field" style="width:120px"><span class="lb">每日额度</span><input class="inp mono" value="60"></div>
+                  <div class="field" style="width:120px"><span class="lb">今天已用</span><input class="inp mono" value="3" readonly></div>
+                  <span class="hint" style="padding-bottom:7px">今天 3 / 60 次 · 花费 ¥12.40</span>
+                </div>
+              </div>
+            </section>
+          </div>
+
+          <div style="display:flex;flex-direction:column">
+            <section class="card" data-tab="shop · wallet">
+              <div class="card-h"><span class="chn">§ 03</span><h2>商店与零花</h2></div>
+              <div class="card-b">
+                <div class="g3" style="grid-template-columns:1fr 1fr;gap:10px">
+                  <div class="field"><span class="lb">米价</span><input class="inp mono" value="3"></div>
+                  <div class="field"><span class="lb">米库存</span><input class="inp mono" value="120"></div>
+                  <div class="field"><span class="lb">邮票价</span><input class="inp mono" value="8"></div>
+                  <div class="field"><span class="lb">零花</span><input class="inp mono" value="50"></div>
+                </div>
+                <button class="btn solid" style="align-self:flex-start">保存</button>
+              </div>
+            </section>
+
+            <section class="card" data-tab="clock · 23:30">
+              <div class="card-h"><span class="chn">§ 04</span><h2>钟</h2><span class="sub">23:30 · 今天 1 / 5</span></div>
+              <div class="card-b">
+                <div style="display:flex;align-items:center;gap:8px">
+                  <span class="chip run"><i class="dot on"></i>已开启</span>
+                  <span class="hint" style="margin-left:auto">不占节奏名额</span>
+                </div>
+                <div style="display:flex;gap:10px">
+                  <div class="field" style="width:120px"><span class="lb">时间</span><input class="inp mono" value="23:30"></div>
+                  <div class="field" style="width:120px"><span class="lb">每日额度</span><input class="inp mono" value="5"></div>
+                  <div class="field" style="width:120px"><span class="lb">今天</span><input class="inp mono" value="1" readonly></div>
+                </div>
+                <div class="field">
+                  <span class="lb">提示词</span>
+                  <textarea class="inp" rows="3" style="min-height:74px">把今天没说完的话收个尾，写进编年史。</textarea>
+                </div>
+                <div style="display:flex;align-items:center;gap:6px">
+                  <button class="btn">保存</button>
+                  <button class="btn solid">立刻跑一次</button>
+                  <span class="status" style="margin-left:auto">下一次 23:30</span>
+                </div>
+              </div>
+            </section>
+          </div>
+        </div>
+
+        <div class="pagefoot">
+          <span class="bar">▌</span><span>THE WORLD · 冻港 · 第 4 / 5 页</span>
+          <span class="r">SETTINGS · SAVED 00:14:02</span>
+        </div>
+      </div>
+
+      <!-- ================= 角色层 ================= -->
+      <div class="pane" data-pane="agent" hidden>
+        <section class="hero" data-tab="agent · 002" style="margin-top:22px">
+          <div>
+            <div class="hero-eyebrow"><span class="bar">▌</span>AGENT · SNOWLUMA</div>
+            <h1>鲸鲸<small>snowluma</small></h1>
+            <div class="hero-stats">
+              <span><i>状态</i><b><i class="dot on"></i>运行中</b></span>
+              <span><i>会话</i><b>已关联会话</b></span>
+              <span><i>位置</i><b>北岸灯塔 · 灯室</b></span>
+              <span><i>模型</i><b class="mono">deepseek-chat</b></span>
+            </div>
+          </div>
+          <div class="hero-side">
+            <div class="stamp"><b>SNOWLUMA</b>NO. 001</div>
+            <div class="hero-actions">
+              <button class="btn">再唤醒</button>
+              <button class="btn danger" data-dialog="dlg-stop-world">停止</button>
+            </div>
+          </div>
+        </section>
+
+        <div class="memberbar">
+          <button class="btn" data-go="world">← 世界</button>
+          <span class="chips">
+            <button class="mchip" aria-current="true"><i style="--c:#b58a3c"></i>鲸鲸</button>
+            <button class="mchip"><i style="--c:#5f7f96"></i>雪</button>
+            <button class="mchip"><i style="--c:#8a7358"></i>陆</button>
+            <button class="mchip"><i style="--c:#6e8464"></i>鸥</button>
+          </span>
+          <span class="r">
+            <button class="btn flat xs">刷新</button>
+            <button class="btn xs">回到对话</button>
+          </span>
+        </div>
+
+        <nav class="tabs">
+          <button class="tab" data-atab="overview" aria-selected="true">概览</button>
+          <button class="tab" data-atab="who">她是谁</button>
+          <button class="tab" data-atab="prompt">提示词</button>
+          <button class="tab" data-atab="diary">记录</button>
+          <button class="tab" data-atab="album">相册</button>
+          <button class="tab" data-atab="posts">说说</button>
+          <button class="tab" data-atab="notes">笔记</button>
+        </nav>
+
+        <!-- 概览 -->
+        <div data-apane="overview">
+          <div class="split" style="align-items:start">
+            <section class="card" data-tab="session · live">
+              <div class="card-h"><span class="chn">§ 01</span><h2>会话</h2><span class="sub">每 4 秒轻量轮询</span></div>
+              <div class="card-b" style="padding-top:6px">
+                <dl class="kv">
+                  <div><dt>状态</dt><dd><span class="chip run"><i class="dot on"></i>运行中</span></dd></div>
+                  <div><dt>会话 id</dt><dd class="mono">sess_8f21c0…</dd></div>
+                  <div><dt>工作区</dt><dd class="mono">homes\snowluma\workspace</dd></div>
+                  <div><dt>最近唤醒</dt><dd>今天 00:09 · 收到 1 条</dd></div>
+                  <div><dt>最近失败</dt><dd class="mono" style="color:var(--faint)">无</dd></div>
+                </dl>
+                <div class="rule"></div>
+                <div style="display:flex;gap:6px">
+                  <button class="btn">再唤醒</button>
+                  <button class="btn danger">停止这一轮</button>
+                </div>
+              </div>
+            </section>
+
+            <div style="display:flex;flex-direction:column">
+              <section class="card" data-tab="state · 04">
+                <div class="card-h"><span class="chn">§ 02</span><h2>世界状态</h2></div>
+                <div class="card-b">
+                  <div class="stats4">
+                    <div><b>12</b><span>米</span></div>
+                    <div><b>340</b><span>钱</span></div>
+                    <div><b>3</b><span>邮票</span></div>
+                    <div><b>—</b><span>行动值</span></div>
+                  </div>
+                  <dl class="kv">
+                    <div><dt>位置</dt><dd>北岸灯塔 · 灯室</dd></div>
+                    <div><dt>回合</dt><dd>已开启</dd></div>
+                  </dl>
+                </div>
+              </section>
+
+              <section class="card" data-tab="danger · delete">
+                <div class="card-h"><span class="chn">§ 03</span><h2>删除角色</h2></div>
+                <div class="card-b">
+                  <div class="danger">
+                    <span>
+                      <span class="t">移到 trash</span>
+                      <span class="d" style="display:block">家目录移走、token 删除，DSH 会话不动。</span>
+                    </span>
+                    <button class="btn danger" data-dialog="dlg-delete-agent">删除…</button>
+                  </div>
+                </div>
+              </section>
+            </div>
+          </div>
+        </div>
+
+        <!-- 她是谁 -->
+        <div data-apane="who" hidden>
+          <div class="split" style="align-items:start">
+            <section class="card" data-tab="persona · 6">
+              <div class="card-h"><span class="chn">§ 01</span><h2>六层人设</h2><span class="sub">写 persona.json，渲染 persona.md</span></div>
+              <div class="card-b">
+                <div class="field"><span class="lb">01 · 名字</span><input class="inp" value="鲸鲸"></div>
+                <div class="field"><span class="lb">02 · 她是谁</span><textarea class="inp" rows="3">住在冻港北岸灯塔的守塔人，替镇上记潮汐，也替不会写信的人写信。</textarea></div>
+                <div class="field"><span class="lb">03 · 性格</span><textarea class="inp" rows="2">慢热，记性好到有点固执；不擅长道别，所以总是先说下次。</textarea></div>
+                <div class="field"><span class="lb">04 · 说话方式</span><textarea class="inp" rows="2">短句，少用形容词；提到海的事会突然话多，说完自己先窘。</textarea></div>
+                <div class="field"><span class="lb">05 · 愿景</span><textarea class="inp" rows="2">让灯塔的灯一直亮着，直到没有人需要在夜里找路。</textarea></div>
+                <div class="field"><span class="lb">06 · 补充</span><textarea class="inp" rows="2">怕冷但不说；口袋里有半包受潮的糖。</textarea></div>
+                <div style="display:flex;align-items:center;gap:10px">
+                  <button class="btn solid">保存</button>
+                  <button class="btn">预览渲染结果</button>
+                  <span class="status" style="margin-left:auto">已保存 00:14:02</span>
+                </div>
+              </div>
+            </section>
+
+            <section class="card" data-tab="persona.md">
+              <div class="card-h"><span class="chn">§ 02</span><h2 class="mono" style="font-size:12.5px">persona.md</h2><span class="sub">真正注入提示词的样子</span></div>
+              <div class="card-b">
+                <div class="preview"># 鲸鲸
+
+我是鲸鲸。住在冻港北岸灯塔的守塔人，替镇上记潮汐，也替不会写信的人写信。
+
+## 性格
+慢热，记性好到有点固执；不擅长道别，所以总是先说下次。
+
+## 说话方式
+短句，少用形容词；提到海的事会突然话多，说完自己先窘。
+
+## 愿景
+让灯塔的灯一直亮着，直到没有人需要在夜里找路。
+
+## 补充
+怕冷但不说；口袋里有半包受潮的糖。</div>
+                <span class="status">渲染自 persona.json · 431 字</span>
+              </div>
+            </section>
+          </div>
+        </div>
+
+        <!-- 提示词 -->
+        <div data-apane="prompt" hidden>
+          <section class="card" data-tab="prompt.md">
+            <div class="card-h">
+              <span class="chn">§ 01</span>
+              <h2 class="mono" style="font-size:12.5px">prompt.md</h2>
+              <span class="sub">她自己的视角 · 保存前留 .bak</span>
+              <span class="more" style="color:var(--red);border-bottom-color:rgba(168,50,42,.4)">未保存</span>
+            </div>
+            <div class="card-b">
+              <textarea class="editor" spellcheck="false">今天要先修灯塔第七根栏杆。
+记得潮汐表还差 12 月 3 日那一页没填。
+如果雪来问书店的事，别急着答，她喜欢自己把话说完。
+
+# 备注
+灯室的备用灯泡还剩两只，放在木箱最下层。</textarea>
+              <div style="display:flex;align-items:center;gap:8px">
+                <button class="btn solid">保存</button>
+                <button class="btn">还原</button>
+                <span class="status" style="margin-left:auto">4 行 · 62 字 · 写入前会留一份 .bak</span>
+              </div>
+            </div>
+          </section>
+        </div>
+
+        <!-- 记录 -->
+        <div data-apane="diary" hidden>
+          <div class="split" style="align-items:start;grid-template-columns:minmax(0,.62fr) minmax(0,1fr)">
+            <section class="card" data-tab="diary · 05">
+              <div class="card-h"><span class="chn">§ 01</span><h2>日记</h2><span class="sub">5 篇 · 只读</span></div>
+              <div class="card-b flush" style="padding-top:6px;padding-bottom:10px">
+                <div class="idxlist">
+                  <button class="idxrow" aria-current="true" style="--c:#b58a3c">
+                    <span class="t mono">2026-12-03</span><span class="d">第七根栏杆</span><span class="n">1.8 KB</span>
+                  </button>
+                  <button class="idxrow" style="--c:#b58a3c">
+                    <span class="t mono">2026-12-02</span><span class="d">雾</span><span class="n">2.4 KB</span>
+                  </button>
+                  <button class="idxrow" style="--c:#b58a3c">
+                    <span class="t mono">2026-12-01</span><span class="d">潮汐表</span><span class="n">1.1 KB</span>
+                  </button>
+                  <button class="idxrow" style="--c:#b58a3c">
+                    <span class="t mono">2026-11-30</span><span class="d">旧灯泡</span><span class="n">3.0 KB</span>
+                  </button>
+                  <button class="idxrow" style="--c:#b58a3c">
+                    <span class="t mono">2026-11-29</span><span class="d">第一场雪</span><span class="n">0.9 KB</span>
+                  </button>
+                </div>
+              </div>
+            </section>
+
+            <section class="card" data-tab="read · 12-03">
+              <div class="card-h"><span class="chn">§ 02</span><h2 class="mono" style="font-size:12.5px">2026-12-03</h2>
+                <span class="sub">1.8 KB · diaries/</span></div>
+              <div class="card-b">
+                <div class="reader">
+                  <h3>第七根栏杆</h3>
+                  <p>潮位比昨天高了两格。旧灯泡卸下来的时候还烫手，我用袖口包着放进了木箱。</p>
+                  <p>栏杆第七根又锈了。上次数是九月，那时候还没下第一场雪。明天带砂纸，顺便把螺丝也换一遍。</p>
+                  <p>有人在灯塔下面站了很久，没上来。我假装擦玻璃，等她走了才开灯。</p>
+                  <p class="sig">—— 鲸鲸</p>
+                </div>
+              </div>
+            </section>
+          </div>
+        </div>
+
+        <!-- 相册 -->
+        <div data-apane="album" hidden>
+          <section class="card" data-tab="album · 09">
+            <div class="card-h"><span class="chn">§ 01</span><h2>相册</h2><span class="sub">9 张 · public/album</span>
+              <span class="more">全部 18 张</span></div>
+            <div class="card-b">
+              <div class="album">
+                <button class="plate" data-dialog="dlg-photo">
+                  <span class="ph" style="--h:32;--hz:66%;--sx:68%;--sy:22%"><span class="sun"></span></span>
+                  <span class="cap"><span class="no">No.01</span><span class="nm">灯塔</span></span>
+                </button>
+                <button class="plate" data-dialog="dlg-photo">
+                  <span class="ph" style="--h:206;--hz:56%;--sx:22%;--sy:16%"><span class="sun"></span></span>
+                  <span class="cap"><span class="no">No.02</span><span class="nm">码头清晨</span></span>
+                </button>
+                <button class="plate" data-dialog="dlg-photo">
+                  <span class="ph" style="--h:18;--hz:44%;--sx:74%;--sy:34%"><span class="sun"></span></span>
+                  <span class="cap"><span class="no">No.03</span><span class="nm">退潮</span></span>
+                </button>
+                <button class="plate" data-dialog="dlg-photo">
+                  <span class="ph" style="--h:264;--hz:72%;--sx:30%;--sy:18%"><span class="sun"></span></span>
+                  <span class="cap"><span class="no">No.04</span><span class="nm">旧书店</span></span>
+                </button>
+                <button class="plate" data-dialog="dlg-photo">
+                  <span class="ph" style="--h:190;--hz:52%;--sx:58%;--sy:28%"><span class="sun"></span></span>
+                  <span class="cap"><span class="no">No.05</span><span class="nm">防波堤</span></span>
+                </button>
+                <button class="plate" data-dialog="dlg-photo">
+                  <span class="ph" style="--h:212;--hz:62%;--sx:40%;--sy:24%"><span class="sun"></span></span>
+                  <span class="cap"><span class="no">No.06</span><span class="nm">雪后的街</span></span>
+                </button>
+                <button class="plate" data-dialog="dlg-photo">
+                  <span class="ph doc" style="--h:42"></span>
+                  <span class="cap"><span class="no">No.07</span><span class="nm">信纸</span></span>
+                </button>
+                <button class="plate" data-dialog="dlg-photo">
+                  <span class="ph doc" style="--h:32"></span>
+                  <span class="cap"><span class="no">No.08</span><span class="nm">潮汐表</span></span>
+                </button>
+                <button class="plate" data-dialog="dlg-photo">
+                  <span class="ph" style="--h:24;--hz:74%;--sx:50%;--sy:30%"><span class="sun"></span></span>
+                  <span class="cap"><span class="no">No.09</span><span class="nm">夜里的灯</span></span>
+                </button>
+              </div>
+              <span class="status">点击任意一张进入灯箱 · 底片按拍摄时间编号</span>
+            </div>
+          </section>
+        </div>
+
+        <!-- 说说 -->
+        <div data-apane="posts" hidden>
+          <div class="split" style="align-items:start">
+            <section class="card" data-tab="posts · 03">
+              <div class="card-h"><span class="chn">§ 01</span><h2>说说</h2><span class="sub">3 条 · posts.jsonl</span></div>
+              <div class="card-b">
+                <div class="post">
+                  <p>第七根栏杆又锈了，明天带砂纸。</p>
+                  <div class="meta"><span>12-03 21:40</span><span class="src">guest</span>
+                    <button class="del">删除</button></div>
+                </div>
+                <div class="post">
+                  <p>今晚的雾比预报厚。</p>
+                  <div class="meta"><span>12-02 23:10</span><span class="src">clock</span>
+                    <button class="del">删除</button></div>
+                </div>
+                <div class="post">
+                  <p>有人在信里问我，冬天的海是不是更响。是。</p>
+                  <div class="meta"><span>12-01 19:22</span><span class="src">guest</span>
+                    <button class="del">删除</button></div>
+                </div>
+              </div>
+            </section>
+
+            <section class="card" data-tab="compose">
+              <div class="card-h"><span class="chn">§ 02</span><h2>发布</h2><span class="sub">替她写一条</span></div>
+              <div class="card-b">
+                <textarea class="inp" rows="4" placeholder="替她写一条，或留空让她自己发…"></textarea>
+                <div style="display:flex;align-items:center;gap:8px">
+                  <button class="btn solid">发布</button>
+                  <span class="status">1–4000 字 · 来源记为 guest</span>
+                </div>
+              </div>
+            </section>
+          </div>
+        </div>
+
+        <!-- 笔记 -->
+        <div data-apane="notes" hidden>
+          <section class="card" data-tab="notes · 04">
+            <div class="card-h"><span class="chn">§ 01</span><h2>笔记</h2><span class="sub">private / public.notes / guestbook / outbox</span>
+              <button class="more">＋ 新建笔记</button></div>
+            <div class="card-b flush">
+              <table class="tbl">
+                <thead>
+                  <tr><th class="bar"></th><th>文件名</th><th>目录</th><th>修改</th><th class="r">大小</th><th class="act">操作</th></tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td class="bar"><i style="--c:#8a7358"></i></td>
+                    <td class="mono">夜里的信.md</td>
+                    <td><span class="chip">private</span></td>
+                    <td class="mono dim">12-03 23:12</td>
+                    <td class="r">1.2 KB</td>
+                    <td class="act"><button class="btn xs" data-dialog="dlg-note">编辑</button></td>
+                  </tr>
+                  <tr>
+                    <td class="bar"><i style="--c:#6e8464"></i></td>
+                    <td class="mono">灯塔维修清单.md</td>
+                    <td><span class="chip">notes</span></td>
+                    <td class="mono dim">12-02 08:41</td>
+                    <td class="r">0.6 KB</td>
+                    <td class="act"><button class="btn xs" data-dialog="dlg-note">编辑</button></td>
+                  </tr>
+                  <tr>
+                    <td class="bar"><i style="--c:#5f7f96"></i></td>
+                    <td class="mono">访客留言.md</td>
+                    <td><span class="chip">guestbook</span></td>
+                    <td class="mono dim">11-30 19:03</td>
+                    <td class="r">2.1 KB</td>
+                    <td class="act"><button class="btn xs" data-dialog="dlg-note">编辑</button></td>
+                  </tr>
+                  <tr>
+                    <td class="bar"><i style="--c:#b58a3c"></i></td>
+                    <td class="mono">给雪的信.md</td>
+                    <td><span class="chip">outbox</span></td>
+                    <td class="mono dim">11-29 10:27</td>
+                    <td class="r">0.4 KB</td>
+                    <td class="act"><button class="btn xs" data-dialog="dlg-note">编辑</button></td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </section>
+        </div>
+
+        <div class="pagefoot">
+          <span class="bar">▌</span><span>THE WORLD · 冻港 / 鲸鲸 · 第 5 / 5 页</span>
+          <span class="r">AGENT · SNOWLUMA · 更新于 00:14</span>
+        </div>
+      </div>
+
+    </div>
+  </div>
+</main>
+
+<!-- ================= 弹窗 ================= -->
+<dialog id="dlg-stop-world">
+  <div class="dlg danger-dlg" data-tab="confirm · stop">
+    <div class="dlg-h"><h3>停止世界</h3><button class="x" data-close aria-label="关闭">✕</button></div>
+    <div class="dlg-b">
+      <p>会先停掉所有在跑的服务，再取消每个角色正在跑的回合（取消不产生新请求）。</p>
+      <p class="hint">服务是 detached 子进程，停机后不会被 DSH 带走；下次「开始」会重新拉起 gateway 与 moments。</p>
+      <div class="rule"></div>
+      <dl class="kv">
+        <div><dt>将停止</dt><dd class="mono">gateway · moments</dd></div>
+        <div><dt>将取消</dt><dd class="mono">snowluma · 1 轮</dd></div>
+      </dl>
+    </div>
+    <div class="dlg-f"><button class="btn" data-close>取消</button><button class="btn danger" data-close>停止世界</button></div>
+  </div>
+</dialog>
+
+<dialog id="dlg-wake-all">
+  <div class="dlg" data-tab="confirm · wake">
+    <div class="dlg-h"><h3>唤醒全部角色</h3><button class="x" data-close aria-label="关闭">✕</button></div>
+    <div class="dlg-b">
+      <p>会给 4 位居民各发一条睡醒消息，产生 4 次模型请求，按当前模型计费。</p>
+      <div class="rule"></div>
+      <dl class="kv">
+        <div><dt>对象</dt><dd class="mono">snowluma · xue · lu · niao</dd></div>
+        <div><dt>预计</dt><dd class="mono">4 次请求 · 约 ¥0.12</dd></div>
+        <div><dt>跳过</dt><dd>没有会话的成员会先建会话</dd></div>
+      </dl>
+    </div>
+    <div class="dlg-f"><button class="btn" data-close>取消</button><button class="btn solid" data-close>确认唤醒</button></div>
+  </div>
+</dialog>
+
+<dialog id="dlg-delete-agent">
+  <div class="dlg danger-dlg" data-tab="confirm · delete">
+    <div class="dlg-h"><h3>删除角色 · 鲸鲸</h3><button class="x" data-close aria-label="关闭">✕</button></div>
+    <div class="dlg-b">
+      <p>家目录会移到 <span class="mono">trash/</span>，token 删除，DSH 会话不动。</p>
+      <div class="field">
+        <span class="lb">确认输入角色 id</span>
+        <input class="inp mono" placeholder="snowluma">
+      </div>
+    </div>
+    <div class="dlg-f"><button class="btn" data-close>取消</button><button class="btn danger" data-close>删除</button></div>
+  </div>
+</dialog>
+
+<dialog id="dlg-new-world">
+  <div class="dlg" data-tab="new · world">
+    <div class="dlg-h"><h3>新建世界</h3><button class="x" data-close aria-label="关闭">✕</button></div>
+    <div class="dlg-b">
+      <div class="field"><span class="lb">世界 id</span><input class="inp mono" placeholder="例如 northport"></div>
+      <div class="field"><span class="lb">显示名</span><input class="inp" placeholder="可留空"></div>
+      <div class="field"><span class="lb">顺便建第一个角色</span><input class="inp" placeholder="角色 id（可留空）"></div>
+      <p class="hint">新世界会在根目录下单独建一个文件夹，token 与编年史各自独立。</p>
+    </div>
+    <div class="dlg-f"><button class="btn" data-close>取消</button><button class="btn solid" data-close>新建</button></div>
+  </div>
+</dialog>
+
+<dialog id="dlg-note">
+  <div class="dlg wide" data-tab="edit · note">
+    <div class="dlg-h">
+      <h3 class="mono" style="font-size:12.5px">private/夜里的信.md</h3>
+      <span class="chip">private</span>
+      <button class="x" data-close aria-label="关闭">✕</button>
+    </div>
+    <div class="dlg-b">
+      <textarea class="editor" spellcheck="false" style="min-height:300px">雪：
+
+今天雾大，灯塔的光散成一圈毛边。你要是来，走靠海那侧的台阶，别走锈了的那根栏杆。
+
+砂纸我放在门后第二格。
+
+—— 鲸鲸
+2026-12-03 23:12</textarea>
+      <div style="display:flex;align-items:center;gap:10px">
+        <span class="status">1.2 KB · 修改于 12-03 23:12</span>
+        <span class="status" style="margin-left:auto">自动保存已关闭</span>
+      </div>
+    </div>
+    <div class="dlg-f">
+      <span class="status">未保存</span>
+      <button class="btn" data-close>取消</button>
+      <button class="btn solid" data-close>保存</button>
+    </div>
+  </div>
+</dialog>
+
+<dialog id="dlg-photo" class="wide">
+  <div class="dlg" data-tab="plate · 01/09">
+    <div class="dlg-h">
+      <h3>灯塔</h3>
+      <span class="mono" style="font-size:10.5px;color:var(--faint)">public/album/lightroom.jpg</span>
+      <button class="x" data-close aria-label="关闭">✕</button>
+    </div>
+    <div class="dlg-b">
+      <div class="light-fig">
+        <div class="ph big" style="--h:32;--hz:66%;--sx:68%;--sy:22%"><span class="sun"></span></div>
+        <div class="meta"><span>No.01</span><span>2026-12-03 18:20</span><span>1600 × 1200</span><span>1.4 MB</span></div>
+      </div>
+    </div>
+    <div class="dlg-f">
+      <span class="status">1 / 9</span>
+      <button class="btn" data-close>上一张</button>
+      <button class="btn" data-close>下一张</button>
+      <button class="btn" data-close>关闭</button>
+    </div>
+  </div>
+</dialog>
+
+<script>
+(function(){
+  const body = document.body;
+  const q = (s, r=document) => r.querySelector(s);
+  const qa = (s, r=document) => Array.from(r.querySelectorAll(s));
+
+  function setPane(name, keepHash){
+    body.dataset.pane = name;
+    qa('[data-pane]').forEach(el => { el.hidden = el.dataset.pane !== name; });
+    qa('[data-go]').forEach(b => b.setAttribute('aria-current', b.dataset.go === name ? 'page' : 'false'));
+    qa('[data-layer="world"]').forEach(el => { el.hidden = name === 'agent'; });
+    const sc = q('.scroll'); if (sc) sc.scrollTop = 0;
+    if (!keepHash) history.replaceState(null, '', '#' + name + (name === 'agent' ? '/' + (body.dataset.atab || 'overview') : ''));
+  }
+
+  function setAgentTab(name, keepHash){
+    body.dataset.atab = name;
+    qa('[data-apane]').forEach(el => { el.hidden = el.dataset.apane !== name; });
+    qa('[data-atab]').forEach(b => b.setAttribute('aria-selected', b.dataset.atab === name ? 'true' : 'false'));
+    if (!keepHash && body.dataset.pane === 'agent') history.replaceState(null, '', '#agent/' + name);
+  }
+
+  function applyHash(){
+    const [p, t] = (location.hash || '').replace(/^#/, '').split('/');
+    const pane = q('[data-pane="' + p + '"]') ? p : 'world';
+    setAgentTab(t || 'overview', true);
+    setPane(pane, true);
+  }
+
+  document.addEventListener('click', (e) => {
+    const go = e.target.closest('[data-go]');
+    if (go) { setPane(go.dataset.go); return; }
+    const tab = e.target.closest('[data-atab]');
+    if (tab) { setAgentTab(tab.dataset.atab); return; }
+    const open = e.target.closest('[data-dialog]');
+    if (open) { const d = document.getElementById(open.dataset.dialog); if (d) d.showModal(); return; }
+    const close = e.target.closest('[data-close]');
+    if (close) { const d = close.closest('dialog'); if (d) d.close(); return; }
+  });
+
+  window.addEventListener('hashchange', applyHash);
+  applyHash();
+  body.dataset.ready = '1';   /* 自检钩子：无头浏览器 dump-dom 时确认脚本跑通 */
+})();
+</script>
+</body>
+</html>

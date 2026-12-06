@@ -1,0 +1,1311 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>冻港 · 一本摊开的世界</title>
+<!--
+  这一版按真书的规矩重做：
+  · 封面是交互主体：合着的布面精装书，点开才见内页
+  · 版心不居中：天头小、地脚大，靠订口收窄、外侧留旁注栏
+  · 全书只有一处朱色：封面印章 + 当前章节的标记，其余全是墨与纸
+  · 不做木桌、不做渐变假书脊、不撒一堆印章；靠留白与字号对比撑住
+-->
+<style>
+/* ═══════════ 令牌 ═══════════ */
+:root{
+  --desk:#191a1c;          /* 案面：中性深灰，不是木纹 */
+  --desk-2:#141517;
+  --paper:#f7f2e6;
+  --paper-hi:#fbf8f0;
+  --paper-lo:#efe8d8;
+  --ink:#221e19;
+  --ink-2:#4b4439;
+  --ink-3:#6f6858;   /* 4.95:1 on paper —— 书眉、注释、次要信息 */
+  --ink-4:#7d7565;   /* 4.08:1 on paper —— 极次要，仅用于页码与占位 */
+  --rule:rgba(34,30,25,.15);
+  --rule-2:rgba(34,30,25,.08);
+  --zhu:#9c3b2e;
+  --serif:"Noto Serif SC","Source Han Serif SC","Songti SC",STSong,SimSun,"Times New Roman",serif;
+  --sans:system-ui,-apple-system,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
+  --mono:"Cascadia Mono",Consolas,"SF Mono",monospace;
+  --grain:url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='180' height='180'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='.82' numOctaves='4' stitchTiles='stitch'/><feColorMatrix type='saturate' values='0'/></filter><rect width='180' height='180' filter='url(%23n)' opacity='.5'/></svg>");
+}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+html,body{height:100%}
+body{
+  margin:0;overflow:hidden;color:var(--ink);
+  font:15px/1.95 var(--serif);
+  background:var(--desk);
+  -webkit-font-smoothing:antialiased;
+}
+
+/* ═══════════ 案面 ═══════════ */
+.desk{
+  position:relative;height:100%;overflow:hidden;
+  background:
+    radial-gradient(70% 55% at 50% 34%,#232427 0%,#191a1c 52%,#121315 100%);
+}
+.desk::before{
+  content:'';position:absolute;inset:0;pointer-events:none;
+  background-image:var(--grain);opacity:.035;
+}
+/* 案面受光：一道极柔的光从左上过来 */
+.desk::after{
+  content:'';position:absolute;inset:0;pointer-events:none;
+  background:radial-gradient(52% 42% at 34% 18%,rgba(255,247,230,.055),transparent 70%);
+}
+
+/* ═══════════ 书 ═══════════ */
+.book{
+  position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);
+  z-index:2;
+  width:min(1180px,calc(100% - 72px));
+  height:min(780px,calc(100% - 96px));
+  display:grid;grid-template-columns:1fr 1fr;
+  perspective:2400px;
+  filter:drop-shadow(0 34px 54px rgba(0,0,0,.62)) drop-shadow(0 6px 12px rgba(0,0,0,.4));
+}
+
+/* 细脚注：桌面左下角，只在宽屏出现 */
+.desk-note{
+  position:absolute;left:32px;bottom:22px;z-index:3;
+  font:9px/1.7 var(--sans);letter-spacing:.22em;text-transform:uppercase;
+  color:rgba(240,232,216,.42);pointer-events:none;
+}
+.desk-note b{font-weight:500;color:rgba(240,232,216,.52);letter-spacing:.18em}
+
+/* 页 */
+.leaf{
+  position:relative;overflow:hidden;
+  display:flex;flex-direction:column;
+  background:linear-gradient(180deg,var(--paper-hi),var(--paper));
+  transform-origin:left center;
+  will-change:transform,filter;
+}
+.leaf.left{border-radius:3px 0 0 3px}
+.leaf.right{border-radius:0 3px 3px 0;box-shadow:inset 1px 0 0 rgba(255,255,255,.55)}
+.leaf::after{ /* 纸纹 */
+  content:'';position:absolute;inset:0;pointer-events:none;
+  background-image:var(--grain);opacity:.045;mix-blend-mode:multiply;
+}
+/* 装订沟：只在两页相接处压一道很淡的暗 */
+.leaf.left::before{
+  content:'';position:absolute;right:0;top:0;bottom:0;width:64px;pointer-events:none;z-index:3;
+  background:linear-gradient(270deg,rgba(70,58,40,.20),rgba(70,58,40,.05) 40%,transparent);
+}
+.leaf.right::before{
+  content:'';position:absolute;left:0;top:0;bottom:0;width:64px;pointer-events:none;z-index:3;
+  background:linear-gradient(90deg,rgba(70,58,40,.20),rgba(70,58,40,.05) 40%,transparent);
+}
+/* 书口：外侧三道极细的纸叠影，不是一叠厚纸 */
+.leaf.left .edge,.leaf.right .edge{
+  position:absolute;top:14px;bottom:14px;width:3px;pointer-events:none;
+  background:repeating-linear-gradient(180deg,rgba(180,168,144,.55) 0 1px,transparent 1px 4px);
+}
+.leaf.left .edge{left:0}
+.leaf.right .edge{right:0}
+
+/* ═══════════ 页内版式 ═══════════ */
+.runhead{
+  flex:none;display:flex;align-items:center;gap:12px;
+  padding:44px 0 0;
+  font:9.5px/1 var(--sans);letter-spacing:.34em;text-transform:uppercase;color:var(--ink-3);
+}
+.leaf.left .runhead{padding-left:74px;padding-right:64px}
+.leaf.right .runhead{padding-left:64px;padding-right:74px}
+.runhead .ln{flex:1;height:1px;background:var(--rule-2)}
+.runhead b{font-weight:500;color:var(--ink-2);letter-spacing:.24em}
+
+.folio{
+  position:relative;flex:1;min-height:0;display:flex;flex-direction:column;
+}
+.body{
+  flex:1;min-height:0;overflow:auto;overscroll-behavior:contain;
+  scrollbar-width:thin;scrollbar-color:rgba(34,30,25,.22) transparent;
+}
+.body::-webkit-scrollbar{width:6px}
+.body::-webkit-scrollbar-thumb{background:rgba(34,30,25,.18);border-radius:3px}
+.leaf.left .body{padding:30px 64px 78px 74px}
+.leaf.right .body{padding:30px 74px 78px 64px}
+
+/* 页码：贴外侧下角 */
+.foot{
+  position:absolute;bottom:34px;left:0;right:0;pointer-events:none;
+  font:10px/1 var(--serif);letter-spacing:.26em;color:var(--ink-3);
+}
+.leaf.left .foot{text-align:left;padding-left:74px}
+.leaf.right .foot{text-align:right;padding-right:74px}
+
+/* 旁注栏：正文外侧，只有右页有 */
+.marg{
+  position:absolute;right:22px;top:96px;width:56px;
+  display:flex;flex-direction:column;gap:20px;pointer-events:none;
+  font:9.5px/1.7 var(--sans);letter-spacing:.04em;color:var(--ink-4);
+  border-left:1px solid var(--rule-2);padding-left:10px;
+}
+.marg em{font-style:normal;display:block;color:var(--ink-3);font-size:8.5px;letter-spacing:.2em;margin-bottom:3px;text-transform:uppercase}
+
+/* ═══════════ 左页：目录 ═══════════ */
+.title-block{margin:34px 0 30px}
+.title-kicker{
+  font:9.5px/1 var(--sans);letter-spacing:.4em;text-transform:uppercase;color:var(--zhu);
+  display:block;margin-bottom:14px;
+}
+.title-main{
+  margin:0;font:600 40px/1.2 var(--serif);letter-spacing:.16em;color:var(--ink);
+}
+.title-sub{
+  margin:12px 0 0;font:11px/1.7 var(--sans);letter-spacing:.14em;color:var(--ink-3);
+}
+.title-rule{height:1px;background:var(--rule);margin:22px 0 0}
+.title-rule::after{content:'';display:block;width:56px;height:1px;background:var(--zhu);margin-top:-1px}
+
+/* 目录条目 */
+.toc{margin-top:26px}
+.toc-h{
+  font:9px/1 var(--sans);letter-spacing:.32em;text-transform:uppercase;color:var(--ink-3);
+  padding-bottom:10px;border-bottom:1px solid var(--rule);
+}
+.toc-row{
+  display:flex;align-items:baseline;gap:12px;width:100%;text-align:left;
+  padding:14px 0 13px;border-bottom:1px solid var(--rule-2);
+  font:15px/1.4 var(--serif);letter-spacing:.14em;color:var(--ink-2);
+  transition:color .2s,padding-left .2s;
+}
+.toc-row:hover{color:var(--ink);padding-left:7px}
+.toc-row .n{
+  flex:none;width:18px;font:10px/1 var(--serif);letter-spacing:.1em;color:var(--ink-4);
+}
+.toc-row .t{flex:none}
+.toc-row .fill{flex:1;height:1px;background:var(--rule-2);margin:0 2px}
+.toc-row .p{flex:none;font:9.5px/1 var(--mono);color:var(--ink-4);letter-spacing:.06em}
+.toc-row[aria-current="page"]{color:var(--ink)}
+.toc-row[aria-current="page"] .n{color:var(--zhu)}
+.toc-row[aria-current="page"] .t{font-weight:600}
+.toc-row[aria-current="page"] .p{color:var(--zhu)}
+
+/* 版本记录 */
+.colophon{
+  margin-top:30px;padding-top:16px;border-top:1px solid var(--rule-2);
+  font:10px/1.9 var(--sans);letter-spacing:.05em;color:var(--ink-3);
+}
+.colophon b{font-weight:500;color:var(--ink-2)}
+.colophon .kv{display:flex;gap:10px;margin-top:2px}
+.colophon .kv span:first-child{flex:none;width:58px;color:var(--ink-4);font-size:9px;letter-spacing:.16em;text-transform:uppercase}
+
+/* 人物志目录 */
+.who-head{display:flex;align-items:flex-start;gap:16px;margin:32px 0 0}
+.who-seal{
+  flex:none;width:44px;height:44px;margin-top:4px;
+  border:1px solid rgba(156,59,46,.55);border-radius:2px;
+  display:grid;place-items:center;color:var(--zhu);
+  font:600 20px/1 var(--serif);transform:rotate(-2deg);
+}
+.who-name{margin:0;font:600 26px/1.25 var(--serif);letter-spacing:.12em}
+.who-id{margin-top:6px;font:9.5px/1 var(--mono);letter-spacing:.22em;color:var(--ink-3);text-transform:uppercase}
+.who-state{
+  display:flex;align-items:center;gap:7px;margin-top:18px;
+  font:11.5px/1 var(--serif);letter-spacing:.08em;color:var(--ink-2);
+}
+.who-state .d{width:5px;height:5px;border-radius:50%;background:var(--zhu);flex:none;
+  animation:breathe 4s ease-in-out infinite}
+@keyframes breathe{0%,100%{opacity:.35}50%{opacity:1}}
+
+.chap-list{margin-top:22px;border-top:1px solid var(--rule)}
+.chap-row{
+  display:flex;align-items:baseline;gap:11px;width:100%;text-align:left;
+  padding:11px 0 10px;border-bottom:1px solid var(--rule-2);
+  font:14px/1.5 var(--serif);letter-spacing:.12em;color:var(--ink-2);transition:.18s;
+}
+.chap-row:hover{color:var(--ink);padding-left:6px}
+.chap-row .n{flex:none;width:14px;font:9.5px/1 var(--serif);color:var(--ink-4);letter-spacing:.1em}
+.chap-row[aria-selected="true"]{color:var(--ink)}
+.chap-row[aria-selected="true"] .n{color:var(--zhu)}
+.chap-row[aria-selected="true"] .t{font-weight:600}
+
+.others{display:flex;flex-wrap:wrap;gap:6px;margin-top:20px}
+.others button{
+  padding:5px 11px;border:1px solid var(--rule);border-radius:2px;background:transparent;
+  font:11.5px/1.4 var(--serif);letter-spacing:.1em;color:var(--ink-3);transition:.18s;
+}
+.others button:hover{border-color:var(--ink-3);color:var(--ink-2)}
+.others button[aria-current="true"]{border-color:rgba(156,59,46,.5);color:var(--zhu)}
+
+/* ═══════════ 右页：正文 ═══════════ */
+.chapter-open{margin:18px 0 30px}
+.chapter-no{
+  font:9.5px/1 var(--sans);letter-spacing:.4em;text-transform:uppercase;color:var(--zhu);
+  display:block;margin-bottom:12px;
+}
+.chapter-title{
+  margin:0;font:600 26px/1.35 var(--serif);letter-spacing:.14em;color:var(--ink);
+}
+.chapter-meta{
+  margin-top:10px;font:10px/1.6 var(--mono);letter-spacing:.16em;color:var(--ink-4);text-transform:uppercase;
+}
+.chapter-open .rule{margin-top:20px;height:1px;background:var(--rule);position:relative}
+.chapter-open .rule::after{content:'';position:absolute;left:0;top:0;width:40px;height:1px;background:var(--zhu)}
+
+/* 正文段落：真正的书页行宽 */
+.prose{max-width:34em}
+.prose p{
+  margin:0 0 1.05em;text-indent:2em;
+  font:15px/1.95 var(--serif);color:var(--ink);
+  text-align:justify;text-justify:inter-ideograph;
+}
+.prose p.flush{text-indent:0}
+.prose p.sig{text-indent:0;text-align:right;color:var(--ink-3);font-size:12.5px;letter-spacing:.12em;font-style:italic}
+.prose p.drop::first-letter{
+  float:left;font-size:3.1em;line-height:.92;padding:.06em .12em 0 0;color:var(--zhu);
+  font-family:var(--serif);
+}
+.prose em{font-style:normal;border-bottom:1px solid rgba(156,59,46,.4);padding-bottom:1px}
+
+/* 小标题 */
+.h{
+  display:flex;align-items:baseline;gap:12px;margin:34px 0 14px;
+  font:600 11px/1 var(--sans);letter-spacing:.26em;text-transform:uppercase;color:var(--ink-2);
+}
+.h .no{font:9px/1 var(--mono);color:var(--zhu);letter-spacing:.1em}
+.h::after{content:'';flex:1;height:1px;background:var(--rule-2)}
+
+/* 表：界栏 */
+.tbl{width:100%;border-collapse:collapse;font:13px/1.75 var(--serif)}
+.tbl th{
+  font:9px/1 var(--sans);letter-spacing:.22em;text-transform:uppercase;color:var(--ink-3);
+  text-align:left;font-weight:500;padding:0 8px 9px;border-bottom:1px solid var(--rule);
+}
+.tbl td{padding:11px 8px;border-bottom:1px solid var(--rule-2);vertical-align:middle}
+.tbl tr:last-child td{border-bottom:0}
+.tbl .nm{font-weight:600;letter-spacing:.08em}
+.tbl .mono{font:10.5px/1.6 var(--mono);color:var(--ink-3);letter-spacing:.01em}
+.tbl .rt{text-align:right;white-space:nowrap}
+.tbl tbody tr{transition:background .18s}
+.tbl tbody tr:hover{background:rgba(34,30,25,.022)}
+
+/* 状态 */
+.st{display:inline-flex;align-items:center;gap:5px;font:10px/1 var(--serif);letter-spacing:.12em;white-space:nowrap}
+.st .d{width:4px;height:4px;border-radius:50%;background:currentColor;flex:none}
+.st.on{color:#4d6b45}
+.st.off{color:var(--ink-4)}
+.st.bad{color:var(--zhu)}
+
+/* 按钮：像批注栏里的小工具，不是网页按钮 */
+.b{
+  display:inline-flex;align-items:center;gap:5px;
+  padding:5px 11px;border:1px solid var(--rule);border-radius:2px;background:transparent;
+  font:11px/1.5 var(--serif);letter-spacing:.1em;color:var(--ink-2);
+  transition:.18s;cursor:pointer;
+}
+.b:hover{border-color:var(--ink-3);background:rgba(34,30,25,.035);color:var(--ink)}
+.b.fill{background:var(--ink);border-color:var(--ink);color:var(--paper)}
+.b.fill:hover{background:#3a332a}
+.b.red{color:var(--zhu);border-color:rgba(156,59,46,.42)}
+.b.red:hover{background:rgba(156,59,46,.06)}
+.b.sm{padding:3px 8px;font-size:10px}
+.b:disabled{opacity:.35;cursor:not-allowed}
+.b:focus-visible{outline:1px solid var(--zhu);outline-offset:2px}
+
+/* 条目列表 */
+.entries{display:grid;grid-template-columns:1fr 1fr;gap:0 30px}
+.entry{
+  display:flex;align-items:baseline;gap:8px;width:100%;text-align:left;
+  padding:11px 0;border-bottom:1px solid var(--rule-2);
+  font:13.5px/1.5 var(--serif);letter-spacing:.07em;color:var(--ink-2);transition:.18s;
+}
+.entry:hover{color:var(--zhu);padding-left:4px}
+.entry .g{flex:none;width:12px;font-size:10px;color:var(--ink-4)}
+.entry .t{flex:none}
+.entry .fill{flex:1;height:1px;background:var(--rule-2)}
+.entry .c{flex:none;font:9px/1 var(--mono);color:var(--ink-4)}
+
+/* 表单 */
+.f{margin-bottom:16px}
+.f > label{
+  display:block;margin-bottom:5px;
+  font:9px/1 var(--sans);letter-spacing:.24em;text-transform:uppercase;color:var(--ink-3);
+}
+.f input,.f textarea,.f select{
+  width:100%;padding:7px 9px;border:0;border-bottom:1px solid var(--rule);
+  background:rgba(255,255,255,.32);color:var(--ink);
+  font:13.5px/1.8 var(--serif);outline:none;transition:.18s;
+}
+.f textarea{resize:vertical;border:1px solid var(--rule-2);line-height:1.9}
+.f input:focus,.f textarea:focus,.f select:focus{border-color:var(--zhu);background:rgba(255,255,255,.62)}
+.f .mono{font:11.5px/1.8 var(--mono)}
+.f2{display:grid;grid-template-columns:1fr 1fr;gap:0 22px}
+.f3{display:grid;grid-template-columns:repeat(3,1fr);gap:0 18px}
+.note-line{font:10px/1.9 var(--sans);letter-spacing:.05em;color:var(--ink-3)}
+
+/* 数据 */
+.stats{display:flex;border-top:1px solid var(--rule);border-bottom:1px solid var(--rule);margin:6px 0 4px}
+.stats > div{flex:1;padding:14px 6px;text-align:center;border-right:1px solid var(--rule-2)}
+.stats > div:last-child{border-right:0}
+.stats .v{font:600 21px/1.3 var(--serif);letter-spacing:.02em}
+.stats .k{font:8.5px/1 var(--sans);letter-spacing:.2em;text-transform:uppercase;color:var(--ink-4);margin-top:5px}
+
+/* 服务行 */
+.svc{display:flex;align-items:center;gap:13px;padding:14px 0;border-bottom:1px solid var(--rule-2)}
+.svc:last-of-type{border-bottom:0}
+.svc .nm{font:13.5px/1.5 var(--serif);letter-spacing:.08em;color:var(--ink)}
+.svc .dt{font:9.5px/1.7 var(--mono);color:var(--ink-4);letter-spacing:.02em}
+.svc .rt{margin-left:auto;display:flex;align-items:center;gap:7px}
+
+/* 日记列表 */
+.dlist{display:flex;flex-direction:column}
+.drow{
+  display:flex;align-items:baseline;gap:11px;width:100%;text-align:left;
+  padding:10px 2px;border-bottom:1px solid var(--rule-2);
+  font:13px/1.6 var(--serif);color:var(--ink-2);transition:.16s;
+}
+.drow:hover{color:var(--ink);padding-left:5px}
+.drow .dt{flex:none;font:11px/1.5 var(--mono);color:var(--ink-3);letter-spacing:.03em}
+.drow .tt{flex:1}
+.drow .sz{flex:none;font:9px/1 var(--mono);color:var(--ink-4)}
+.drow[aria-current="true"]{color:var(--ink)}
+.drow[aria-current="true"] .dt{color:var(--zhu)}
+.drow[aria-current="true"] .tt{font-weight:600}
+
+/* 图版 */
+.plates{display:grid;grid-template-columns:repeat(3,1fr);gap:12px}
+.plate{display:flex;flex-direction:column;gap:5px;cursor:zoom-in;margin:0}
+.plate .fr{padding:4px;border:1px solid rgba(34,30,25,.18);background:var(--paper-hi)}
+.plate .im{
+  position:relative;aspect-ratio:4/3;overflow:hidden;
+  background:linear-gradient(152deg,hsl(var(--h) 26% 84%),hsl(calc(var(--h) + 18) 20% 54%));
+}
+.plate .im::before{
+  content:'';position:absolute;inset:0;
+  background:
+    radial-gradient(58% 64% at var(--x,34%) var(--y,30%),hsla(0,0%,100%,.72),transparent 62%),
+    radial-gradient(52% 52% at 84% 90%,hsla(calc(var(--h) + 36),34%,22%,.5),transparent 60%);
+  mix-blend-mode:multiply;
+}
+.plate .im::after{
+  content:'';position:absolute;inset:0;background-image:var(--grain);opacity:.2;mix-blend-mode:multiply;
+}
+.plate figcaption{
+  font:9px/1.6 var(--serif);letter-spacing:.14em;color:var(--ink-3);text-align:center;
+}
+.plate figcaption b{color:var(--zhu);font-weight:500}
+
+/* 说说 */
+.posts{display:flex;flex-direction:column}
+.post{padding:17px 0;border-bottom:1px solid var(--rule-2)}
+.post:last-child{border-bottom:0}
+.post p{margin:0 0 9px;font:14px/1.95 var(--serif);letter-spacing:.02em;text-indent:2em;text-align:justify}
+.post .cm{display:flex;align-items:center;gap:12px;font:9.5px/1 var(--sans);letter-spacing:.12em;color:var(--ink-4)}
+.post .cm .del{margin-left:auto;color:var(--zhu);cursor:pointer}
+.post .cm .del:hover{text-decoration:underline}
+
+/* 笔记 */
+.notes{display:flex;flex-direction:column}
+.nrow{
+  display:flex;align-items:center;gap:10px;width:100%;text-align:left;
+  padding:12px 2px;border-bottom:1px solid var(--rule-2);transition:.16s;
+}
+.nrow:hover{background:rgba(34,30,25,.025)}
+.nrow .k{
+  flex:none;min-width:58px;text-align:center;padding:3px 5px;
+  font:8.5px/1 var(--mono);letter-spacing:.1em;color:var(--zhu);
+  border:1px solid rgba(156,59,46,.28);
+}
+.nrow .nm{font:13px/1.5 var(--serif);letter-spacing:.06em;color:var(--ink-2)}
+.nrow .mt{margin-left:auto;display:flex;gap:12px;font:9px/1 var(--mono);color:var(--ink-4)}
+
+/* 危险区：一道细红线，不铺红底 */
+.warn{border-left:2px solid rgba(156,59,46,.55);padding:2px 0 2px 14px;display:flex;align-items:center;gap:14px}
+.warn .t{font:12.5px/1.6 var(--serif);letter-spacing:.06em;color:var(--zhu)}
+.warn .d{font:10.5px/1.8 var(--sans);color:var(--ink-3)}
+.warn .b{margin-left:auto}
+
+/* 人设渲染预览 */
+.md{
+  margin-top:26px;padding:18px 20px;position:relative;
+  border:1px solid var(--rule-2);background:rgba(255,255,255,.34);
+  font:12px/1.95 var(--serif);color:var(--ink-2);white-space:pre-wrap;
+}
+.md::before{
+  content:'persona.md';position:absolute;top:-7px;left:12px;padding:0 6px;
+  background:var(--paper);font:8.5px/1 var(--mono);letter-spacing:.16em;color:var(--ink-4);
+}
+
+/* 编辑器 */
+.ed{
+  width:100%;min-height:320px;padding:16px 18px;
+  border:1px solid var(--rule-2);background:rgba(255,255,255,.36);
+  font:13px/2.05 var(--serif);color:var(--ink);resize:vertical;outline:none;
+  background-image:repeating-linear-gradient(180deg,transparent 0 30px,rgba(34,30,25,.055) 30px 31px);
+}
+.ed:focus{border-color:rgba(156,59,46,.4)}
+
+/* 读者页：单篇日记 */
+.reader h3{margin:0 0 14px;font:600 17px/1.4 var(--serif);letter-spacing:.1em}
+.reader p{margin:0 0 1.05em;text-indent:2em;text-align:justify;font:14.5px/2 var(--serif)}
+
+/* ═══════════ 书签带 ═══════════ */
+.ribbons{
+  position:absolute;left:50%;top:0;transform:translateX(-50%);
+  display:flex;gap:9px;z-index:6;
+}
+.ribbon{
+  width:13px;height:46px;border:0;padding:0;cursor:pointer;
+  background:var(--c,#c9bda4);
+  clip-path:polygon(0 0,100% 0,100% 100%,50% 82%,0 100%);
+  transition:height .22s ease,filter .22s;
+  filter:brightness(.97);
+}
+.ribbon:hover{height:60px;filter:brightness(1.04)}
+.ribbon[aria-current="page"]{height:66px;background:var(--zhu)}
+
+/* ═══════════ 封面 ═══════════ */
+.cover{
+  position:absolute;inset:0;z-index:20;
+  transform-origin:left center;transform-style:preserve-3d;
+  transition:transform .92s cubic-bezier(.36,.05,.24,1);
+  cursor:pointer;
+}
+.book.opened .cover{transform:rotateY(-168deg);pointer-events:none}
+.cover-face{
+  position:absolute;inset:0;backface-visibility:hidden;
+  border-radius:4px 6px 6px 4px;
+  background:
+    linear-gradient(105deg,#efe6d2 0%,#e8ddc6 46%,#ded1b6 100%);
+  box-shadow:inset 0 0 0 1px rgba(120,100,70,.22),inset 0 2px 0 rgba(255,255,255,.5);
+  overflow:hidden;
+}
+.cover-face::after{
+  content:'';position:absolute;inset:0;background-image:var(--grain);
+  opacity:.075;mix-blend-mode:multiply;
+}
+/* 布面纹理：极细的经纬 */
+.cover-face::before{
+  content:'';position:absolute;inset:0;opacity:.5;
+  background-image:
+    repeating-linear-gradient(90deg,rgba(150,128,96,.055) 0 1px,transparent 1px 3px),
+    repeating-linear-gradient(0deg,rgba(150,128,96,.045) 0 1px,transparent 1px 3px);
+}
+/* 封面压印框 */
+.cover-frame{
+  position:absolute;inset:26px;border:1px solid rgba(120,98,66,.34);
+  border-radius:2px;pointer-events:none;
+}
+.cover-frame::after{
+  content:'';position:absolute;inset:5px;border:1px solid rgba(120,98,66,.18);
+}
+/* 封面上唯一的一处朱：印 */
+.cover-seal{
+  position:absolute;left:50%;bottom:96px;transform:translateX(-50%) rotate(-2.5deg);
+  width:46px;height:46px;border:1.5px solid rgba(156,59,46,.72);
+  display:grid;place-items:center;color:rgba(156,59,46,.86);
+  font:600 21px/1 var(--serif);
+  box-shadow:inset 0 0 0 2px rgba(247,242,230,.9),inset 0 0 0 3px rgba(156,59,46,.45);
+}
+.cover-text{
+  position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);
+  text-align:center;width:100%;padding:0 60px;
+}
+.cover-kicker{
+  display:block;font:9px/1 var(--sans);letter-spacing:.5em;text-transform:uppercase;
+  color:rgba(96,78,52,.72);margin-bottom:22px;
+}
+.cover-title{
+  margin:0;font:600 46px/1.25 var(--serif);letter-spacing:.26em;
+  color:#3a3228;text-indent:.26em;
+  text-shadow:0 1px 0 rgba(255,255,255,.55),0 -1px 0 rgba(120,100,70,.16);
+}
+.cover-sub{
+  margin:18px 0 0;font:10.5px/1.8 var(--sans);letter-spacing:.24em;
+  color:rgba(96,78,52,.66);
+}
+.cover-hint{
+  position:absolute;left:0;right:0;bottom:46px;text-align:center;
+  font:9.5px/1 var(--sans);letter-spacing:.3em;text-transform:uppercase;
+  color:rgba(96,78,52,.55);
+  animation:hint 3.4s ease-in-out infinite;
+}
+@keyframes hint{0%,100%{opacity:.45}50%{opacity:.9}}
+/* 封底（翻开后露出） */
+.cover-back{
+  position:absolute;inset:0;transform:rotateY(180deg);backface-visibility:hidden;
+  border-radius:6px 4px 4px 6px;
+  background:linear-gradient(105deg,#e3d7bf,#efe6d2);
+  box-shadow:inset 0 0 0 1px rgba(120,100,70,.18);
+  display:grid;place-items:center;
+}
+.cover-back span{
+  writing-mode:vertical-rl;font:10px/1.9 var(--serif);letter-spacing:.34em;
+  color:rgba(96,78,52,.42);
+}
+
+/* 书口厚度：合着时在右侧露出一点纸叠 */
+.book::after{
+  content:'';position:absolute;right:-5px;top:8px;bottom:8px;width:5px;
+  border-radius:0 3px 3px 0;z-index:1;
+  background:repeating-linear-gradient(180deg,#e6dcc7 0 2px,#d8ccb3 2px 3px);
+  opacity:0;transition:opacity .5s;
+}
+.book.opened::after{opacity:1}
+
+/* 翻页 */
+.turning-out{animation:turnOut .27s cubic-bezier(.5,0,.85,.4) forwards}
+.turning-in{animation:turnIn .32s cubic-bezier(.15,.6,.35,1)}
+@keyframes turnOut{to{transform:rotateY(-88deg);filter:brightness(.8)}}
+@keyframes turnIn{from{transform:rotateY(-88deg);filter:brightness(.8)}to{transform:rotateY(0);filter:none}}
+/* 翻页时压一层影 */
+.leaf.right .shade{
+  position:absolute;inset:0;pointer-events:none;z-index:4;opacity:0;
+  background:linear-gradient(90deg,rgba(60,48,32,.5),rgba(60,48,32,.12) 55%,transparent);
+  transition:opacity .2s;
+}
+.leaf.right.is-turning .shade{opacity:1}
+
+/* ═══════════ 弹窗：一张纸卡片 ═══════════ */
+dialog{border:0;padding:0;background:transparent;width:min(600px,90vw)}
+dialog::backdrop{background:rgba(14,12,9,.66)}
+.card{
+  position:relative;background:var(--paper);
+  border:1px solid rgba(34,30,25,.22);border-radius:3px;
+  box-shadow:0 30px 60px -24px rgba(0,0,0,.85);
+  overflow:hidden;
+}
+.card::after{content:'';position:absolute;inset:0;background-image:var(--grain);opacity:.05;pointer-events:none}
+.card-h{display:flex;align-items:center;gap:10px;padding:20px 24px 14px;border-bottom:1px solid var(--rule-2)}
+.card-h h3{margin:0;font:600 15px/1.4 var(--serif);letter-spacing:.14em}
+.card-h .x{margin-left:auto;padding:2px 6px;border:0;background:none;color:var(--ink-3);font-size:14px;cursor:pointer;border-radius:2px}
+.card-h .x:hover{color:var(--zhu);background:rgba(34,30,25,.05)}
+.card-b{padding:20px 24px;display:flex;flex-direction:column;gap:14px;max-height:56vh;overflow:auto;
+  font:13px/1.95 var(--serif);color:var(--ink-2)}
+.card-b p{margin:0;text-indent:2em}
+.card-f{display:flex;align-items:center;gap:9px;justify-content:flex-end;padding:14px 24px;
+  border-top:1px solid var(--rule-2);background:rgba(34,30,25,.022)}
+.card-f .hintline{margin-right:auto;font:9px/1 var(--sans);letter-spacing:.2em;text-transform:uppercase;color:var(--ink-4)}
+.bigplate{padding:6px;border:1px solid var(--rule);background:var(--paper-hi)}
+.bigplate .im{aspect-ratio:16/10;position:relative;
+  background:linear-gradient(152deg,hsl(var(--h) 26% 84%),hsl(calc(var(--h) + 18) 20% 46%))}
+.bigplate .im::after{content:'';position:absolute;inset:0;background-image:var(--grain);opacity:.22;mix-blend-mode:multiply}
+
+/* ═══════════ 响应式 ═══════════ */
+@media (max-width:1080px){
+  .desk{padding:0}
+  .book{width:min(640px,calc(100% - 28px));height:calc(100% - 40px);
+    grid-template-columns:1fr}
+  .leaf.left{display:none}
+  .leaf.right{border-radius:4px}
+  .leaf.right::before{display:none}
+  .leaf.right .body{padding:26px 40px 70px 40px}
+  .leaf.right .runhead{padding-left:40px;padding-right:40px}
+  .leaf.right .foot{padding-right:40px}
+  .marg{display:none}
+  .ribbons{left:auto;right:26px;transform:none}
+  .entries{grid-template-columns:1fr}
+  .plates{grid-template-columns:repeat(2,1fr)}
+  .f3{grid-template-columns:1fr}
+  .prose{max-width:none}
+}
+
+@media (prefers-reduced-motion:reduce){
+  .cover{transition:none}
+  .turning-out,.turning-in{animation:none}
+  .cover-hint{animation:none;opacity:.7}
+  .who-state .d{animation:none;opacity:1}
+}
+</style>
+</head>
+<body>
+
+<div class="desk">
+  <div class="desk-note"><b>THE WORLD</b> · 冻港 · 卷之一至卷之四</div>
+  <div class="book" id="book">
+
+    <!-- ══════════ 左页 ══════════ -->
+    <section class="leaf left">
+      <span class="edge" aria-hidden="true"></span>
+      <div class="runhead"><span>THE WORLD</span><span class="ln"></span><b>冻港</b></div>
+
+      <div class="folio">
+        <div class="body">
+          <!-- 世界层：目录 -->
+          <div data-layer="world">
+            <div class="title-block">
+              <span class="title-kicker">卷 一</span>
+              <h1 class="title-main">冻港</h1>
+              <p class="title-sub">WORLD · DEFAULT · 四位居民 · 三十七篇房间文档</p>
+              <div class="title-rule"></div>
+            </div>
+
+            <nav class="toc">
+              <div class="toc-h">目录 · Contents</div>
+              <button class="toc-row" data-go="world" aria-current="page">
+                <span class="n">一</span><span class="t">世界</span><span class="fill"></span><span class="p">03</span>
+              </button>
+              <button class="toc-row" data-go="agents">
+                <span class="n">二</span><span class="t">角色</span><span class="fill"></span><span class="p">17</span>
+              </button>
+              <button class="toc-row" data-go="runtime">
+                <span class="n">三</span><span class="t">运行</span><span class="fill"></span><span class="p">41</span>
+              </button>
+              <button class="toc-row" data-go="settings">
+                <span class="n">四</span><span class="t">设置</span><span class="fill"></span><span class="p">59</span>
+              </button>
+            </nav>
+
+            <div class="colophon">
+              <b>THE WORLD</b> 0.2.2-rc.5<br>
+              <div class="kv"><span>ROOT</span><span>C:\Users\JQGS\.dsh\zawaluduo</span></div>
+              <div class="kv"><span>MODEL</span><span>deepseek / deepseek-chat</span></div>
+              <div class="kv"><span>CREATED</span><span>2026-11-27</span></div>
+              <div class="kv"><span>SERVICES</span><span>2 在跑 · 1 已停</span></div>
+              <div class="kv"><span>TODAY</span><span>3 / 60 回合 · ¥12.40</span></div>
+            </div>
+          </div>
+
+          <!-- 角色层：人物志目录 -->
+          <div data-layer="agent" hidden>
+            <div class="who-head">
+              <span class="who-seal">鲸</span>
+              <div>
+                <h2 class="who-name">鲸鲸</h2>
+                <div class="who-id">AGENT · SNOWLUMA</div>
+              </div>
+            </div>
+            <div class="who-state"><span class="d"></span>运行中 · 已关联会话 · 北岸灯塔</div>
+
+            <div class="toc" style="margin-top:26px">
+              <div class="toc-h">人物志 · 七章</div>
+            </div>
+            <nav class="chap-list" style="border-top:0">
+              <button class="chap-row" data-atab="overview" aria-selected="true"><span class="n">一</span><span class="t">概览</span></button>
+              <button class="chap-row" data-atab="who"><span class="n">二</span><span class="t">她是谁</span></button>
+              <button class="chap-row" data-atab="prompt"><span class="n">三</span><span class="t">提示词</span></button>
+              <button class="chap-row" data-atab="diary"><span class="n">四</span><span class="t">记录</span></button>
+              <button class="chap-row" data-atab="album"><span class="n">五</span><span class="t">相册</span></button>
+              <button class="chap-row" data-atab="posts"><span class="n">六</span><span class="t">说说</span></button>
+              <button class="chap-row" data-atab="notes"><span class="n">七</span><span class="t">笔记</span></button>
+            </nav>
+
+            <div class="toc-h" style="margin-top:26px;border-bottom:0;padding-bottom:8px">同住者</div>
+            <div class="others">
+              <button aria-current="true">鲸鲸</button>
+              <button>雪</button>
+              <button>陆</button>
+              <button>鸥</button>
+            </div>
+
+            <div class="colophon" style="margin-top:34px">
+              家目录 <span style="font-family:var(--mono);font-size:10px">homes/snowluma</span><br>
+              工作区与 token 随角色
+            </div>
+          </div>
+        </div>
+
+        <div class="foot"><span id="folioL">ii</span></div>
+      </div>
+    </section>
+
+    <!-- ══════════ 右页 ══════════ -->
+    <section class="leaf right" id="rightLeaf">
+      <span class="edge" aria-hidden="true"></span>
+      <div class="shade" aria-hidden="true"></div>
+      <div class="runhead">
+        <span data-layer="world" id="rhWorld">世界</span>
+        <span class="ln"></span>
+        <span data-layer="world" id="rhWorld2">卷一</span>
+        <span data-layer="agent" hidden id="rhAgent">人物志</span>
+      </div>
+
+      <div class="folio">
+        <aside class="marg">
+          <div><em>root</em>C:\Users\JQGS\.dsh\zawaluduo</div>
+          <div><em>model</em>deepseek-chat</div>
+          <div><em>today</em>3 / 60 回合<br>¥12.40</div>
+        </aside>
+
+        <div class="body" id="pageText">
+
+          <!-- ═══ 卷一 · 世界 ═══ -->
+          <div data-pane="world">
+            <div class="chapter-open">
+              <span class="chapter-no">Chapter One · 卷一</span>
+              <h2 class="chapter-title">世界</h2>
+              <div class="chapter-meta">WORLD · DEFAULT · 04 MEMBERS · 37 ROOM DOCS</div>
+              <div class="rule"></div>
+            </div>
+
+            <div class="prose">
+              <p class="drop">冻港在北纬四十度，冬天很长。灯塔在镇子北岸，守灯塔的人替镇上记潮汐，也替不会写信的人写信。这一卷收四件事：成员、世界内容、世界信息，以及新世界的入口。</p>
+            </div>
+
+            <div class="h"><span class="no">01</span>成员</div>
+            <table class="tbl">
+              <thead><tr><th>名字</th><th>身份</th><th>会话</th><th>所在</th><th></th></tr></thead>
+              <tbody>
+                <tr>
+                  <td class="nm">鲸鲸</td><td class="mono">snowluma</td>
+                  <td><span class="st on"><span class="d"></span>运行中</span></td>
+                  <td>北岸灯塔</td>
+                  <td class="rt"><button class="b sm" data-go="agent">读人物志</button></td>
+                </tr>
+                <tr>
+                  <td class="nm">雪</td><td class="mono">xue</td>
+                  <td><span class="st off"><span class="d"></span>已关联会话</span></td>
+                  <td>旧书店二层</td>
+                  <td class="rt"><button class="b sm" data-go="agent">读人物志</button></td>
+                </tr>
+                <tr>
+                  <td class="nm">陆</td><td class="mono">lu</td>
+                  <td><span class="st bad"><span class="d"></span>还没有会话</span></td>
+                  <td>码头值班室</td>
+                  <td class="rt"><button class="b sm" data-go="agent">读人物志</button></td>
+                </tr>
+                <tr>
+                  <td class="nm">鸥</td><td class="mono">niao</td>
+                  <td><span class="st off"><span class="d"></span>已关联会话</span></td>
+                  <td>防波堤</td>
+                  <td class="rt"><button class="b sm" data-go="agent">读人物志</button></td>
+                </tr>
+              </tbody>
+            </table>
+
+            <div class="h"><span class="no">02</span>世界内容</div>
+            <div class="entries">
+              <button class="entry" data-go="settings"><span class="g">◈</span><span class="t">世界设定</span><span class="fill"></span><span class="c">1 · 3</span></button>
+              <button class="entry" data-go="world"><span class="g">▤</span><span class="t">房间</span><span class="fill"></span><span class="c">37</span></button>
+              <button class="entry" data-go="agent"><span class="g">▣</span><span class="t">公共相册</span><span class="fill"></span><span class="c">18</span></button>
+              <button class="entry" data-go="world"><span class="g">◷</span><span class="t">编年史</span><span class="fill"></span><span class="c">12</span></button>
+              <button class="entry" data-go="world"><span class="g">◇</span><span class="t">地图</span><span class="fill"></span><span class="c">7 · 9</span></button>
+              <button class="entry" data-dialog="dlg-new-world"><span class="g">＋</span><span class="t">新建世界</span><span class="fill"></span><span class="c">—</span></button>
+            </div>
+
+            <div class="h"><span class="no">03</span>最近编年史</div>
+            <div class="prose">
+              <p class="flush" style="font-size:12px;letter-spacing:.14em;color:var(--ink-3);margin-bottom:10px">2026-12-03</p>
+              <p class="drop">潮位比昨天高了两格。鲸鲸在灯塔守到七点，把旧灯泡换下来，记了一行字：「第七根栏杆又锈了，明天带砂纸。」雪把书店的二楼暖气开到最大，说书页返潮。</p>
+              <p class="sig">—— 观察者</p>
+            </div>
+          </div>
+
+          <!-- ═══ 卷二 · 角色 ═══ -->
+          <div data-pane="agents" hidden>
+            <div class="chapter-open">
+              <span class="chapter-no">Chapter Two · 卷二</span>
+              <h2 class="chapter-title">角色</h2>
+              <div class="chapter-meta">04 AGENTS · 02 SESSIONS LIVE</div>
+              <div class="rule"></div>
+            </div>
+
+            <div class="prose">
+              <p>四位居民各有自己的家目录、人设与 token。唤醒会真的发出一条消息——所以「唤醒全部」总要再问一次。</p>
+            </div>
+
+            <table class="tbl" style="margin-top:8px">
+              <thead><tr><th>名字</th><th>id</th><th>会话</th><th>位置</th><th></th></tr></thead>
+              <tbody>
+                <tr>
+                  <td class="nm">鲸鲸</td><td class="mono">snowluma</td>
+                  <td><span class="st on"><span class="d"></span>运行中</span></td><td>北岸灯塔</td>
+                  <td class="rt"><button class="b sm">唤醒</button> <button class="b sm" data-go="agent">详情</button></td>
+                </tr>
+                <tr>
+                  <td class="nm">雪</td><td class="mono">xue</td>
+                  <td><span class="st off"><span class="d"></span>已关联会话</span></td><td>旧书店二层</td>
+                  <td class="rt"><button class="b sm">唤醒</button> <button class="b sm" data-go="agent">详情</button></td>
+                </tr>
+                <tr>
+                  <td class="nm">陆</td><td class="mono">lu</td>
+                  <td><span class="st bad"><span class="d"></span>还没有会话</span></td><td>码头值班室</td>
+                  <td class="rt"><button class="b sm red">建会话</button> <button class="b sm" data-go="agent">详情</button></td>
+                </tr>
+                <tr>
+                  <td class="nm">鸥</td><td class="mono">niao</td>
+                  <td><span class="st off"><span class="d"></span>已关联会话</span></td><td>防波堤</td>
+                  <td class="rt"><button class="b sm">唤醒</button> <button class="b sm" data-go="agent">详情</button></td>
+                </tr>
+              </tbody>
+            </table>
+
+            <div class="h"><span class="no">04</span>新建角色</div>
+            <div class="f3">
+              <div class="f"><label>角色 id</label><input class="mono" placeholder="例如 niao"></div>
+              <div class="f"><label>名字</label><input placeholder="可留空"></div>
+              <div class="f"><label>模型</label><input value="跟随世界默认"></div>
+            </div>
+            <div style="display:flex;align-items:center;gap:10px">
+              <button class="b fill">新建并唤醒</button>
+              <span class="note-line">token 只显示一次</span>
+              <button class="b red" style="margin-left:auto" data-dialog="dlg-wake-all">唤醒全部…</button>
+            </div>
+          </div>
+
+          <!-- ═══ 卷三 · 运行 ═══ -->
+          <div data-pane="runtime" hidden>
+            <div class="chapter-open">
+              <span class="chapter-no">Chapter Three · 卷三</span>
+              <h2 class="chapter-title">运行</h2>
+              <div class="chapter-meta">RUNTIME · 02 SERVICES LIVE</div>
+              <div class="rule"></div>
+            </div>
+
+            <div class="prose">
+              <p>开始只起服务，不叫醒角色；唤醒在角色那一卷。服务是 detached 子进程，DSH 退出不会带走它们。</p>
+            </div>
+
+            <div class="h"><span class="no">01</span>服务</div>
+            <div class="svc">
+              <span class="st on"><span class="d"></span>运行中</span>
+              <span><span class="nm">能力网关</span><br><span class="dt">gateway · 127.0.0.1:8787 · pid 18422</span></span>
+              <span class="rt"><button class="b sm">停止</button><button class="b sm">日志</button></span>
+            </div>
+            <div class="svc">
+              <span class="st on"><span class="d"></span>运行中</span>
+              <span><span class="nm">朋友圈</span><br><span class="dt">moments · 127.0.0.1:8790 · pid 18440</span></span>
+              <span class="rt"><button class="b sm">停止</button><button class="b sm">日志</button></span>
+            </div>
+            <div class="svc">
+              <span class="st off"><span class="d"></span>已停止</span>
+              <span><span class="nm">世界窗户</span><br><span class="dt">reader · 127.0.0.1:8080 · 未启动</span></span>
+              <span class="rt"><button class="b sm fill">启动</button><button class="b sm">日志</button></span>
+            </div>
+            <div class="svc">
+              <span class="st off"><span class="d"></span>外部</span>
+              <span><span class="nm">QQ 网关</span><br><span class="dt">commands.snowluma · 外部进程 · 不越权</span></span>
+              <span class="rt"><button class="b sm" disabled>停止</button></span>
+            </div>
+
+            <div class="h"><span class="no">02</span>今日</div>
+            <div class="stats">
+              <div><div class="v">2</div><div class="k">服务在跑</div></div>
+              <div><div class="v">1</div><div class="k">角色在跑</div></div>
+              <div><div class="v">3/60</div><div class="k">回合</div></div>
+              <div><div class="v">¥12.4</div><div class="k">花费</div></div>
+            </div>
+            <div style="display:flex;gap:9px;margin-top:18px">
+              <button class="b">开始世界</button>
+              <button class="b red" data-dialog="dlg-stop-world">停止世界…</button>
+            </div>
+          </div>
+
+          <!-- ═══ 卷四 · 设置 ═══ -->
+          <div data-pane="settings" hidden>
+            <div class="chapter-open">
+              <span class="chapter-no">Chapter Four · 卷四</span>
+              <h2 class="chapter-title">设置</h2>
+              <div class="chapter-meta">CONFIG · ROOT · MODEL · RHYTHM · CLOCK</div>
+              <div class="rule"></div>
+            </div>
+
+            <div class="h"><span class="no">01</span>根目录与模型</div>
+            <div class="f"><label>根目录</label><input class="mono" value="C:\Users\JQGS\.dsh\zawaluduo"></div>
+            <div style="display:flex;gap:9px;margin:-8px 0 16px">
+              <button class="b sm">浏览…</button>
+              <span class="note-line">换根目录不迁移旧数据，旧世界的文件仍在原处。</span>
+            </div>
+            <div class="f"><label>默认模型</label><input class="mono" value="deepseek / deepseek-chat"></div>
+
+            <div class="h"><span class="no">02</span>节奏</div>
+            <div class="f"><label>时段</label><input class="mono" value="08:30 · 13:00 · 21:30"></div>
+            <div class="f2">
+              <div class="f"><label>每日额度</label><input class="mono" value="60"></div>
+              <div class="f"><label>今日</label><input class="mono" value="3 次 · ¥12.40"></div>
+            </div>
+
+            <div class="h"><span class="no">03</span>商店与零花</div>
+            <div class="f2">
+              <div class="f"><label>米价</label><input class="mono" value="3"></div>
+              <div class="f"><label>米库存</label><input class="mono" value="120"></div>
+              <div class="f"><label>邮票价</label><input class="mono" value="8"></div>
+              <div class="f"><label>零花</label><input class="mono" value="50"></div>
+            </div>
+
+            <div class="h"><span class="no">04</span>钟</div>
+            <div class="f2">
+              <div class="f"><label>状态</label><input value="已开启 · 23:30"></div>
+              <div class="f"><label>今日</label><input class="mono" value="1 / 5"></div>
+            </div>
+            <div class="f"><label>提示词</label><textarea rows="2">把今天没说完的话收个尾，写进编年史。</textarea></div>
+            <div style="display:flex;gap:9px;align-items:center">
+              <button class="b fill">保存</button>
+              <button class="b">立刻跑一次</button>
+              <span class="note-line">钟不占节奏名额</span>
+            </div>
+          </div>
+
+          <!-- ═══ 人物志 ═══ -->
+          <div data-pane="agent" hidden>
+            <div class="chapter-open">
+              <span class="chapter-no">人物志 · 鲸鲸</span>
+              <h2 class="chapter-title" id="agentChapter">概览</h2>
+              <div class="chapter-meta" id="agentMeta">AGENT · SNOWLUMA · 运行中</div>
+              <div class="rule"></div>
+            </div>
+
+            <!-- 概览 -->
+            <div data-apane="overview">
+              <div class="h"><span class="no">01</span>会话</div>
+              <table class="tbl">
+                <tbody>
+                  <tr><td style="width:84px;color:var(--ink-3);font-size:10px;letter-spacing:.18em">状态</td><td><span class="st on"><span class="d"></span>运行中</span></td></tr>
+                  <tr><td style="color:var(--ink-3);font-size:10px;letter-spacing:.18em">会话 id</td><td class="mono">sess_8f21c0…</td></tr>
+                  <tr><td style="color:var(--ink-3);font-size:10px;letter-spacing:.18em">工作区</td><td class="mono">homes\snowluma\workspace</td></tr>
+                  <tr><td style="color:var(--ink-3);font-size:10px;letter-spacing:.18em">最近唤醒</td><td>今天 00:09 · 收到 1 条</td></tr>
+                </tbody>
+              </table>
+
+              <div class="h"><span class="no">02</span>她在世界里</div>
+              <div class="stats">
+                <div><div class="v">12</div><div class="k">米</div></div>
+                <div><div class="v">340</div><div class="k">钱</div></div>
+                <div><div class="v">3</div><div class="k">邮票</div></div>
+                <div><div class="v">—</div><div class="k">行动值</div></div>
+              </div>
+              <p class="note-line" style="margin:10px 0 0">位置：北岸灯塔 · 灯室　·　回合：已开启</p>
+
+              <div class="h"><span class="no">03</span>删除角色</div>
+              <div class="warn">
+                <span><span class="t">移到 trash</span><br><span class="d">家目录移走、token 删除，DSH 会话不动。</span></span>
+                <button class="b red" data-dialog="dlg-delete-agent">删除…</button>
+              </div>
+            </div>
+
+            <!-- 她是谁 -->
+            <div data-apane="who" hidden>
+              <div class="h"><span class="no">01</span>六层人设</div>
+              <div class="f"><label>名字</label><input value="鲸鲸"></div>
+              <div class="f"><label>她是谁</label><textarea rows="2">住在冻港北岸灯塔的守塔人，替镇上记潮汐，也替不会写信的人写信。</textarea></div>
+              <div class="f"><label>性格</label><textarea rows="2">慢热，记性好到有点固执；不擅长道别，所以总是先说下次。</textarea></div>
+              <div class="f"><label>说话方式</label><textarea rows="2">短句，少用形容词；提到海的事会突然话多，说完自己先窘。</textarea></div>
+              <div class="f"><label>愿景</label><textarea rows="2">让灯塔的灯一直亮着，直到没有人需要在夜里找路。</textarea></div>
+              <div class="f"><label>补充</label><textarea rows="2">怕冷但不说；口袋里有半包受潮的糖。</textarea></div>
+              <div style="display:flex;align-items:center;gap:10px">
+                <button class="b fill">保存</button>
+                <button class="b">预览渲染结果</button>
+                <span class="note-line" style="color:var(--zhu)">已保存 00:14:02</span>
+              </div>
+
+              <div class="md"># 鲸鲸
+
+我是鲸鲸。住在冻港北岸灯塔的守塔人，替镇上记潮汐，也替不会写信的人写信。
+
+## 性格
+慢热，记性好到有点固执；不擅长道别，所以总是先说下次。
+
+## 说话方式
+短句，少用形容词；提到海的事会突然话多，说完自己先窘。
+
+## 愿景
+让灯塔的灯一直亮着，直到没有人需要在夜里找路。
+
+## 补充
+怕冷但不说；口袋里有半包受潮的糖。</div>
+            </div>
+
+            <!-- 提示词 -->
+            <div data-apane="prompt" hidden>
+              <div class="h"><span class="no">01</span>prompt.md</div>
+              <textarea class="ed">今天要先修灯塔第七根栏杆。
+记得潮汐表还差 12 月 3 日那一页没填。
+如果雪来问书店的事，别急着答，她喜欢自己把话说完。</textarea>
+              <div style="display:flex;align-items:center;gap:10px;margin-top:14px">
+                <button class="b fill">保存</button>
+                <button class="b">还原</button>
+                <span class="note-line">写入前留一份 .bak</span>
+              </div>
+            </div>
+
+            <!-- 记录 -->
+            <div data-apane="diary" hidden>
+              <div class="h"><span class="no">01</span>日记 · 5 篇</div>
+              <div class="dlist">
+                <button class="drow" aria-current="true"><span class="dt">2026-12-03</span><span class="tt">第七根栏杆</span><span class="sz">1.8 KB</span></button>
+                <button class="drow"><span class="dt">2026-12-02</span><span class="tt">雾</span><span class="sz">2.4 KB</span></button>
+                <button class="drow"><span class="dt">2026-12-01</span><span class="tt">信</span><span class="sz">1.1 KB</span></button>
+                <button class="drow"><span class="dt">2026-11-30</span><span class="tt">潮汐表补页</span><span class="sz">3.0 KB</span></button>
+                <button class="drow"><span class="dt">2026-11-29</span><span class="tt">雪来了一趟</span><span class="sz">0.9 KB</span></button>
+              </div>
+
+              <div class="h"><span class="no">02</span>2026-12-03</div>
+              <div class="reader prose">
+                <h3>第七根栏杆</h3>
+                <p class="drop">潮位比昨天高了两格。旧灯泡卸下来的时候还烫手，我用袖口包着放进了木箱。</p>
+                <p>栏杆第七根又锈了。上次数是九月，那时候还没下第一场雪。明天带砂纸，顺便把螺丝也换一遍。</p>
+                <p>有人在灯塔下面站了很久，没上来。我假装擦玻璃，等她走了才开灯。</p>
+                <p class="sig">—— 鲸鲸</p>
+              </div>
+            </div>
+
+            <!-- 相册 -->
+            <div data-apane="album" hidden>
+              <div class="h"><span class="no">01</span>图版 · 9 张</div>
+              <div class="plates">
+                <figure class="plate" data-dialog="dlg-photo"><div class="fr"><div class="im" style="--h:32;--x:30%;--y:26%"></div></div><figcaption><b>图一</b> 灯塔</figcaption></figure>
+                <figure class="plate" data-dialog="dlg-photo"><div class="fr"><div class="im" style="--h:206;--x:66%;--y:38%"></div></div><figcaption><b>图二</b> 码头清晨</figcaption></figure>
+                <figure class="plate" data-dialog="dlg-photo"><div class="fr"><div class="im" style="--h:18;--x:42%;--y:70%"></div></div><figcaption><b>图三</b> 退潮</figcaption></figure>
+                <figure class="plate" data-dialog="dlg-photo"><div class="fr"><div class="im" style="--h:264;--x:24%;--y:44%"></div></div><figcaption><b>图四</b> 旧书店</figcaption></figure>
+                <figure class="plate" data-dialog="dlg-photo"><div class="fr"><div class="im" style="--h:190;--x:74%;--y:22%"></div></div><figcaption><b>图五</b> 防波堤</figcaption></figure>
+                <figure class="plate" data-dialog="dlg-photo"><div class="fr"><div class="im" style="--h:210;--x:38%;--y:30%"></div></div><figcaption><b>图六</b> 雪后的街</figcaption></figure>
+                <figure class="plate" data-dialog="dlg-photo"><div class="fr"><div class="im" style="--h:44;--x:60%;--y:60%"></div></div><figcaption><b>图七</b> 信纸</figcaption></figure>
+                <figure class="plate" data-dialog="dlg-photo"><div class="fr"><div class="im" style="--h:12;--x:28%;--y:34%"></div></div><figcaption><b>图八</b> 潮汐表</figcaption></figure>
+                <figure class="plate" data-dialog="dlg-photo"><div class="fr"><div class="im" style="--h:228;--x:50%;--y:24%"></div></div><figcaption><b>图九</b> 夜里的灯</figcaption></figure>
+              </div>
+            </div>
+
+            <!-- 说说 -->
+            <div data-apane="posts" hidden>
+              <div class="h"><span class="no">01</span>题跋 · 3 条</div>
+              <textarea class="f" rows="2" placeholder="替她写一条，或留空让她自己发…" style="border:1px solid var(--rule-2);background:rgba(255,255,255,.34);padding:8px 10px;font:13.5px/1.9 var(--serif);width:100%"></textarea>
+              <div style="display:flex;align-items:center;gap:10px;margin:10px 0 6px">
+                <button class="b fill">发布</button>
+                <span class="note-line">1–4000 字 · 来源记为 guest</span>
+              </div>
+              <div class="posts">
+                <div class="post">
+                  <p>第七根栏杆又锈了，明天带砂纸。</p>
+                  <div class="cm"><span>12-03 21:40</span><span>guest</span><span class="del">删除</span></div>
+                </div>
+                <div class="post">
+                  <p>今晚的雾比预报厚。</p>
+                  <div class="cm"><span>12-02 23:10</span><span>clock</span><span class="del">删除</span></div>
+                </div>
+                <div class="post">
+                  <p>有人在信里问我，冬天的海是不是更响。是。</p>
+                  <div class="cm"><span>12-01 19:22</span><span>guest</span><span class="del">删除</span></div>
+                </div>
+              </div>
+            </div>
+
+            <!-- 笔记 -->
+            <div data-apane="notes" hidden>
+              <div class="h"><span class="no">01</span>笔记 · 4 份</div>
+              <div class="notes">
+                <button class="nrow" data-dialog="dlg-note"><span class="k">private</span><span class="nm">夜里的信.md</span><span class="mt"><span>12-03</span><span>1.2 KB</span></span></button>
+                <button class="nrow" data-dialog="dlg-note"><span class="k">notes</span><span class="nm">灯塔维修清单.md</span><span class="mt"><span>12-02</span><span>0.6 KB</span></span></button>
+                <button class="nrow" data-dialog="dlg-note"><span class="k">guestbook</span><span class="nm">访客留言.md</span><span class="mt"><span>11-30</span><span>2.1 KB</span></span></button>
+                <button class="nrow" data-dialog="dlg-note"><span class="k">outbox</span><span class="nm">给雪的信.md</span><span class="mt"><span>11-29</span><span>0.4 KB</span></span></button>
+              </div>
+            </div>
+          </div>
+
+        </div>
+        <div class="foot"><span id="folioR">— 03 —</span></div>
+      </div>
+    </section>
+
+    <!-- 书签带 -->
+    <div class="ribbons">
+      <button class="ribbon" data-go="world" aria-current="page" style="--c:#b0876a" title="世界"></button>
+      <button class="ribbon" data-go="agents" style="--c:#8d9a86" title="角色"></button>
+      <button class="ribbon" data-go="runtime" style="--c:#8b95a6" title="运行"></button>
+      <button class="ribbon" data-go="settings" style="--c:#a89a86" title="设置"></button>
+    </div>
+
+    <!-- 封面 -->
+    <div class="cover" id="cover" role="button" tabindex="0" aria-label="打开这本书">
+      <div class="cover-face">
+        <div class="cover-frame"></div>
+        <div class="cover-text">
+          <span class="cover-kicker">The World</span>
+          <h1 class="cover-title">冻港</h1>
+          <p class="cover-sub">一本摊开的世界 · 四位居民</p>
+        </div>
+        <div class="cover-seal">凍</div>
+        <div class="cover-hint">轻触翻开</div>
+      </div>
+      <div class="cover-back"><span>冻港 · 卷之一至卷之四</span></div>
+    </div>
+
+  </div>
+</div>
+
+<!-- ══════════ 弹窗 ══════════ -->
+<dialog id="dlg-stop-world">
+  <div class="card">
+    <div class="card-h"><h3>停止世界</h3><button class="x" data-close>✕</button></div>
+    <div class="card-b">
+      <p>先停掉所有在跑的服务，再取消每个角色正在跑的回合——取消不产生新请求。</p>
+      <p style="text-indent:0;font-size:11px;color:var(--ink-3)">服务是 detached 子进程，停机后不会被 DSH 带走。</p>
+    </div>
+    <div class="card-f"><button class="b" data-close>取消</button><button class="b red" data-close>停止世界</button></div>
+  </div>
+</dialog>
+
+<dialog id="dlg-wake-all">
+  <div class="card">
+    <div class="card-h"><h3>唤醒全部角色</h3><button class="x" data-close>✕</button></div>
+    <div class="card-b"><p>会给 4 位居民各发一条睡醒消息，产生 4 次模型请求，按当前模型计费。</p></div>
+    <div class="card-f"><span class="hintline">约 4 次请求</span><button class="b" data-close>取消</button><button class="b fill" data-close>确认唤醒</button></div>
+  </div>
+</dialog>
+
+<dialog id="dlg-delete-agent">
+  <div class="card">
+    <div class="card-h"><h3>删除角色 · 鲸鲸</h3><button class="x" data-close>✕</button></div>
+    <div class="card-b">
+      <p>家目录会移到 <span style="font-family:var(--mono);font-size:11.5px">trash/</span>，token 删除，DSH 会话不动。</p>
+      <div class="f" style="margin:0"><label>确认输入角色 id</label><input class="mono" placeholder="snowluma"></div>
+    </div>
+    <div class="card-f"><button class="b" data-close>取消</button><button class="b red" data-close>删除</button></div>
+  </div>
+</dialog>
+
+<dialog id="dlg-new-world">
+  <div class="card">
+    <div class="card-h"><h3>起一本新书</h3><button class="x" data-close>✕</button></div>
+    <div class="card-b">
+      <div class="f" style="margin:0"><label>世界 id</label><input class="mono" placeholder="例如 northport"></div>
+      <div class="f" style="margin:0"><label>显示名</label><input placeholder="可留空"></div>
+      <div class="f" style="margin:0"><label>顺便建第一个角色</label><input placeholder="角色 id（可留空）"></div>
+    </div>
+    <div class="card-f"><span class="hintline">token 只显示一次</span><button class="b" data-close>取消</button><button class="b fill" data-close>新建</button></div>
+  </div>
+</dialog>
+
+<dialog id="dlg-note">
+  <div class="card">
+    <div class="card-h"><h3>夜里的信.md</h3><span class="nrow" style="border:0;padding:0"><span class="k" style="min-width:0">private</span></span><button class="x" data-close>✕</button></div>
+    <div class="card-b">
+      <textarea class="ed" rows="8" style="min-height:200px">雪：
+
+今天雾大，灯塔的光散成一圈毛边。你要是来，走靠海那侧的台阶，别走锈了的那根栏杆。
+
+砂纸我放在门后第二格。</textarea>
+    </div>
+    <div class="card-f"><span class="hintline">未保存</span><button class="b" data-close>取消</button><button class="b fill" data-close>保存</button></div>
+  </div>
+</dialog>
+
+<dialog id="dlg-photo">
+  <div class="card">
+    <div class="card-h"><h3>图一 · 灯塔</h3><span style="font:9px/1 var(--mono);color:var(--ink-4)">room/灯塔/灯室.jpg</span><button class="x" data-close>✕</button></div>
+    <div class="card-b"><div class="bigplate"><div class="im" style="--h:32"></div></div></div>
+  </div>
+</dialog>
+
+<script>
+(function(){
+  const body = document.body;
+  const q = (s, r=document) => r.querySelector(s);
+  const qa = (s, r=document) => Array.from(r.querySelectorAll(s));
+  const book = q('#book');
+  const right = q('#rightLeaf');
+  const reduced = () => window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+  const PAGES = { world:'03', agents:'17', runtime:'41', settings:'59', agent:'77' };
+  const RH = { world:['世界','卷一'], agents:['角色','卷二'], runtime:['运行','卷三'], settings:['设置','卷四'], agent:['人物志','卷七'] };
+  const CHAP = {
+    overview:['概览','AGENT · SNOWLUMA · 运行中'],
+    who:['她是谁','AGENT · SNOWLUMA · 六层人设'],
+    prompt:['提示词','AGENT · SNOWLUMA · PROMPT.MD'],
+    diary:['记录','AGENT · SNOWLUMA · DIARY'],
+    album:['相册','AGENT · SNOWLUMA · ALBUM'],
+    posts:['说说','AGENT · SNOWLUMA · POSTS'],
+    notes:['笔记','AGENT · SNOWLUMA · NOTES']
+  };
+
+  /* 翻页：右页转到侧面时换内容，再转回来 */
+  let turning = false;
+  function turn(swap){
+    if (reduced() || turning) { swap(); return; }
+    turning = true;
+    right.classList.add('is-turning','turning-out');
+    setTimeout(() => {
+      swap();
+      right.classList.remove('turning-out');
+      right.classList.add('turning-in');
+      setTimeout(() => {
+        right.classList.remove('turning-in','is-turning');
+        turning = false;
+      }, 330);
+    }, 270);
+  }
+
+  function paint(){
+    const pane = body.dataset.pane;
+    qa('[data-pane]').forEach(el => { el.hidden = el.dataset.pane !== pane; });
+    qa('[data-go]').forEach(b => b.setAttribute('aria-current', b.dataset.go === pane ? 'page' : 'false'));
+    qa('[data-layer="world"]').forEach(el => { el.hidden = pane === 'agent'; });
+    qa('[data-layer="agent"]').forEach(el => { el.hidden = pane !== 'agent'; });
+
+    const rh = RH[pane] || RH.world;
+    const a = q('#rhWorld'), b = q('#rhWorld2'), c = q('#rhAgent');
+    if (a) a.textContent = rh[0];
+    if (b) b.textContent = rh[1];
+    if (c) c.textContent = rh[1];
+    const fl = q('#folioL'), fr = q('#folioR');
+    if (fl) fl.textContent = 'ii';
+    if (fr) fr.textContent = '— ' + (PAGES[pane] || '03') + ' —';
+
+    const tab = body.dataset.atab || 'overview';
+    qa('[data-apane]').forEach(el => { el.hidden = el.dataset.apane !== tab; });
+    qa('[data-atab]').forEach(el => el.setAttribute('aria-selected', el.dataset.atab === tab ? 'true' : 'false'));
+    const ct = q('#agentChapter'), cm = q('#agentMeta');
+    if (ct && CHAP[tab]) { ct.textContent = CHAP[tab][0]; cm.textContent = CHAP[tab][1]; }
+
+    const sc = q('#pageText'); if (sc) sc.scrollTop = 0;
+  }
+
+  function go(pane, keepHash){
+    if (body.dataset.pane === pane && !keepHash) return;
+    body.dataset.pane = pane;
+    turn(paint);
+    if (!keepHash) history.replaceState(null, '', '#' + pane + (pane === 'agent' ? '/' + (body.dataset.atab || 'overview') : ''));
+  }
+
+  function tab(name, keepHash){
+    if (body.dataset.atab === name && !keepHash) return;
+    body.dataset.atab = name;
+    turn(paint);
+    if (!keepHash && body.dataset.pane === 'agent') history.replaceState(null, '', '#agent/' + name);
+  }
+
+  function applyHash(){
+    const [p, t] = (location.hash || '').replace(/^#/, '').split('/');
+    const pane = q('[data-pane="' + p + '"]') ? p : 'world';
+    body.dataset.atab = t || 'overview';
+    body.dataset.pane = pane;
+    paint();
+  }
+
+  /* 开合封面 */
+  function openBook(){
+    if (book.classList.contains('opened')) return;
+    book.classList.add('opened');
+    try { sessionStorage.setItem('zw-book-opened','1'); } catch(e) {}
+  }
+  const cover = q('#cover');
+  cover.addEventListener('click', openBook);
+  cover.addEventListener('keydown', e => {
+    if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openBook(); }
+  });
+  try { if (sessionStorage.getItem('zw-book-opened')) book.classList.add('opened'); } catch(e) {}
+  /* 截图/深链用：?open 直接进内页 */
+  if (/[?&]open\b/.test(location.search)) book.classList.add('opened');
+
+  document.addEventListener('click', (e) => {
+    const g = e.target.closest('[data-go]');
+    if (g) { go(g.dataset.go); return; }
+    const t = e.target.closest('[data-atab]');
+    if (t) { tab(t.dataset.atab); return; }
+    const o = e.target.closest('[data-dialog]');
+    if (o) { e.preventDefault(); const d = document.getElementById(o.dataset.dialog); if (d) d.showModal(); return; }
+    const c = e.target.closest('[data-close]');
+    if (c) { const d = c.closest('dialog'); if (d) d.close(); return; }
+  });
+
+  /* 键盘：左右翻章 */
+  document.addEventListener('keydown', (e) => {
+    if (e.target.matches('input,textarea,select')) return;
+    const order = ['world','agents','runtime','settings'];
+    const i = order.indexOf(body.dataset.pane);
+    if (e.key === 'ArrowRight' && i > -1 && i < order.length - 1) { e.preventDefault(); go(order[i+1]); }
+    if (e.key === 'ArrowLeft' && i > 0) { e.preventDefault(); go(order[i-1]); }
+  });
+
+  window.addEventListener('hashchange', applyHash);
+  applyHash();
+  body.dataset.ready = '1';
+})();
+</script>
+</body>
+</html>

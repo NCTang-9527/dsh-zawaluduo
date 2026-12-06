@@ -1,0 +1,1050 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>方案一 · 暖金纸感 — THE WORLD 控制台</title>
+<style>
+/* ============ 0. 令牌 ============ */
+:root{
+  --paper:#f4eee2;
+  --paper-2:#faf6ec;
+  --paper-3:#ebe3d3;
+  --ink:#2a2620;
+  --soft:#8b8475;
+  --faint:#b6ad9b;
+  --accent:#a87a3c;
+  --accent-2:#c9a86a;
+  --accent-soft:rgba(168,122,60,.10);
+  --line:rgba(42,38,32,.14);
+  --line-soft:rgba(42,38,32,.08);
+  --danger:#b4513a;
+  --ok:#5f7d4f;
+  --serif:"Noto Serif SC","Source Han Serif SC","Songti SC",STSong,SimSun,serif;
+  --sans:system-ui,-apple-system,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
+  --mono:"Cascadia Mono",Consolas,"SF Mono",monospace;
+  --r:14px;
+
+  /* ── 纸张四层（分层可控，比单张大噪点真实） ──
+     ① 纤维：极细的双向纹理，只在近看时出现
+     ② 云斑：低频率大斑，让纸面不是一块死平色
+     ③ 受光：从左上来的极淡高光，模拟纸被灯照
+     ④ 边缘：四角略深，像纸的边缘被翻过 */
+  /* 纤维用硬颗粒：baseFrequency 1.6 单倍频 + 提对比。
+     软噪点（多倍频 fractalNoise）在 100% 缩放下会糊成一团灰，看起来只是脏，不像纸。 */
+  --fibre:url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='180' height='180'><filter id='f'><feTurbulence type='fractalNoise' baseFrequency='1.6' numOctaves='1' seed='11' stitchTiles='stitch'/><feColorMatrix type='matrix' values='0 0 0 0 .35  0 0 0 0 .30  0 0 0 0 .24  0 0 0 1.9 -.62'/></filter><rect width='180' height='180' filter='url(%23f)'/></svg>");
+  --cloud:url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='520' height='520'><filter id='c'><feTurbulence type='fractalNoise' baseFrequency='.012 .016' numOctaves='4' seed='3'/><feColorMatrix type='saturate' values='0'/></filter><rect width='520' height='520' filter='url(%23c)' opacity='.5'/></svg>");
+  --grain:url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='140' height='140'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='3' stitchTiles='stitch'/><feColorMatrix type='saturate' values='0'/></filter><rect width='140' height='140' filter='url(%23n)' opacity='.5'/></svg>");
+}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+html,body{height:100%}
+body{
+  margin:0;color:var(--ink);font:13px/1.68 var(--sans);
+  background:var(--paper);
+  display:grid;grid-template-columns:250px minmax(0,1fr);overflow:hidden;
+}
+body::before{
+  /* ① 纤维 + ② 云斑：两层一起上，云斑负责大块不均，纤维负责近看。
+     实测：0.05 几乎看不见（hf 0.39），0.18 才真正出纹理而不发浑（hf 1.65）。 */
+  content:'';position:fixed;inset:0;pointer-events:none;z-index:0;
+  background-image:var(--fibre),var(--cloud);
+  background-size:180px 180px,520px 520px;
+  opacity:.18;mix-blend-mode:normal;
+}
+body::after{
+  /* ③ 受光 + ④ 边缘：整页一张纸该有的明暗 */
+  content:'';position:fixed;inset:0;pointer-events:none;z-index:0;
+  background:
+    radial-gradient(58% 46% at 16% 4%,rgba(255,252,244,.85),transparent 66%),
+    radial-gradient(80% 70% at 92% 96%,rgba(150,128,92,.10),transparent 70%),
+    radial-gradient(120% 100% at 50% 50%,transparent 62%,rgba(120,100,66,.055) 100%);
+  mix-blend-mode:multiply;
+}
+/* 纸面本色也带一点纵向微差，避免通体一个色值 */
+main{background:linear-gradient(178deg,transparent 0%,rgba(255,252,244,.35) 42%,transparent 100%)}
+button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
+input,select,textarea{font:inherit;color:inherit}
+a{color:var(--accent);text-decoration:none}
+
+/* ============ 1. 宿主侧栏（模拟 DSH） ============ */
+.rail{
+  position:relative;z-index:1;display:flex;flex-direction:column;min-height:0;
+  background:linear-gradient(180deg,#211e18,#191712 60%);
+  color:#cfc6b4;padding:18px 14px 14px;gap:14px;
+}
+.rail-head{display:flex;align-items:center;gap:9px;padding:0 4px 12px;border-bottom:1px solid rgba(255,255,255,.08)}
+.rail-mark{width:22px;height:22px;border-radius:7px;flex:none;
+  background:linear-gradient(140deg,var(--accent-2),var(--accent));box-shadow:inset 0 0 0 1px rgba(255,255,255,.3)}
+.rail-title{font:600 12.5px/1.3 var(--sans);color:#eee5d3;letter-spacing:.02em}
+.rail-sub{font-size:10.5px;color:#8d8371;letter-spacing:.08em}
+.rail-new{border:1px dashed rgba(255,255,255,.18);border-radius:10px;padding:8px 10px;text-align:left;
+  font-size:12px;color:#a99f8c;display:flex;justify-content:space-between;align-items:center}
+.rail-new:hover{border-color:rgba(201,168,106,.6);color:#e3d6bc}
+.rail-group{font:500 10.5px/1 var(--sans);letter-spacing:.16em;color:#79705f;padding:6px 6px 0;text-transform:uppercase}
+.rail-list{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:2px;overflow:auto;min-height:0}
+.rail-item{display:flex;align-items:center;gap:8px;padding:7px 9px;border-radius:9px;color:#b7ae9c;font-size:12.4px;
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis;cursor:default}
+.rail-item .pip{width:5px;height:5px;border-radius:50%;background:#5c5445;flex:none}
+.rail-item.active{background:rgba(201,168,106,.13);color:#f0e6d2;box-shadow:inset 0 0 0 1px rgba(201,168,106,.22)}
+.rail-item.active .pip{background:var(--accent-2);box-shadow:0 0 0 3px rgba(201,168,106,.18)}
+.rail-item.entry{color:#d8c9a8;font-weight:500}
+.rail-item.entry .pip{background:var(--accent-2)}
+.rail-foot{margin-top:auto;border-top:1px solid rgba(255,255,255,.08);padding-top:10px;display:flex;flex-direction:column;gap:6px}
+.rail-foot span{font-size:11px;color:#7d7565}
+
+/* ============ 2. 主列 ============ */
+main{position:relative;z-index:1;display:flex;flex-direction:column;min-width:0;min-height:0}
+.topbar{
+  display:flex;align-items:center;gap:14px;padding:11px 26px;
+  border-bottom:1px solid var(--line-soft);
+  background:linear-gradient(180deg,color-mix(in srgb,var(--paper-2) 92%,#fff),color-mix(in srgb,var(--paper) 88%,transparent));
+  backdrop-filter:blur(6px);
+  box-shadow:0 1px 0 rgba(255,255,255,.7) inset,0 10px 18px -16px rgba(60,44,20,.55);
+}
+.crumbs{display:flex;align-items:center;gap:9px;font:500 12px/1 var(--sans);letter-spacing:.14em;color:var(--soft);text-transform:uppercase}
+.crumbs b{color:var(--ink);letter-spacing:.06em;font-weight:600}
+.tag-scheme{margin-left:2px;font:500 10.5px/1 var(--sans);letter-spacing:.1em;padding:4px 8px;border-radius:999px;
+  color:var(--accent);background:var(--accent-soft);border:1px solid rgba(168,122,60,.28)}
+.top-actions{margin-left:auto;display:flex;gap:8px;align-items:center}
+
+.scroll{flex:1;min-height:0;overflow:auto;padding:24px 26px 48px;scroll-behavior:smooth}
+.console{max-width:1120px;margin:0 auto;display:flex;flex-direction:column;gap:16px}
+
+/* ============ 3. 按钮 / 表单 ============ */
+.btn{display:inline-flex;align-items:center;gap:6px;padding:7px 13px;border-radius:9px;border:1px solid var(--line);
+  background:var(--paper-2);color:var(--ink);font-size:12.5px;transition:.16s;white-space:nowrap}
+.btn:hover{border-color:color-mix(in srgb,var(--accent) 55%,var(--line));background:#fdfaf3}
+.btn.primary{background:linear-gradient(180deg,#b98b47,var(--accent));border-color:#94682f;color:#fff8e8;
+  box-shadow:0 8px 18px -12px rgba(120,80,20,.9)}
+.btn.primary:hover{filter:brightness(1.05)}
+.btn.ghost{background:transparent}
+.btn.danger{color:var(--danger);border-color:rgba(180,81,58,.35);background:rgba(180,81,58,.06)}
+.btn.danger:hover{background:rgba(180,81,58,.12)}
+.btn.sm{padding:4px 9px;font-size:11.5px;border-radius:7px}
+.btn:disabled{opacity:.45;cursor:not-allowed}
+.field{display:flex;flex-direction:column;gap:6px}
+.field>label,.label{font:500 11px/1 var(--sans);letter-spacing:.12em;color:var(--soft);text-transform:uppercase}
+.input,select.input,textarea.input{
+  width:100%;padding:9px 11px;border-radius:10px;border:1px solid var(--line);
+  background:linear-gradient(180deg,#fdfbf5,#faf6ec);
+  box-shadow:0 1px 0 rgba(255,255,255,.9) inset,0 1px 2px rgba(60,44,20,.05) inset;
+  color:var(--ink);font-size:12.6px;outline:none;transition:.15s
+}
+.input:focus{border-color:var(--accent);box-shadow:0 0 0 3px rgba(168,122,60,.14)}
+textarea.input{resize:vertical;line-height:1.8;min-height:120px;font-family:var(--serif);font-size:13px}
+.hint{font-size:11.5px;color:var(--faint)}
+
+/* ============ 4. 英雄卡 ============ */
+.hero{position:relative;padding:26px 26px 22px;border-radius:16px;border:1px solid var(--line);
+  background:
+    radial-gradient(120% 150% at 100% 0%,rgba(201,168,106,.20),transparent 58%),
+    linear-gradient(180deg,var(--paper-2),var(--paper-3));
+  box-shadow:
+    0 1px 0 rgba(255,255,255,.85) inset,
+    0 -1px 0 rgba(120,100,66,.10) inset,
+    0 20px 42px -36px rgba(60,44,20,.95);
+}
+/* 卡面也各带一层纤维，卡片与整页纸不同源，看起来才像贴上去的纸 */
+.hero::before{
+  content:'';position:absolute;inset:0;border-radius:16px;pointer-events:none;
+  background-image:var(--fibre);background-size:200px 200px;
+  opacity:.05;mix-blend-mode:multiply;
+}
+.hero::after{content:'';position:absolute;inset:9px;border:1px solid rgba(168,122,60,.20);border-radius:11px;pointer-events:none}
+.eyebrow{font:500 10.5px/1 var(--serif);letter-spacing:.30em;color:var(--accent);text-transform:uppercase}
+.hero h1{margin:9px 0 0;font:600 30px/1.25 var(--serif);letter-spacing:.03em}
+.hero .meta{display:flex;flex-wrap:wrap;align-items:center;gap:14px;margin-top:10px;color:var(--soft);font-size:12.5px}
+.dot{width:7px;height:7px;border-radius:50%;background:var(--faint);display:inline-block;flex:none}
+.dot.on{background:var(--ok);box-shadow:0 0 0 3px rgba(95,125,79,.16)}
+.dot.warn{background:var(--danger);box-shadow:0 0 0 3px rgba(180,81,58,.14)}
+.hero-side{margin-left:auto;display:flex;gap:8px;align-items:flex-end}
+.hero-actions{position:absolute;right:26px;bottom:24px;display:flex;gap:8px}
+
+/* ============ 5. 分区导航 ============ */
+.divide{display:flex;align-items:center;gap:6px;padding:6px;border-radius:13px;border:1px solid var(--line);
+  background:linear-gradient(180deg,color-mix(in srgb,var(--paper-2) 92%,#fff),color-mix(in srgb,var(--paper-2) 70%,var(--paper-3)));
+  box-shadow:0 1px 0 rgba(255,255,255,.75) inset,0 8px 16px -16px rgba(60,44,20,.9);
+  position:relative}
+.divide::before{
+  content:'';position:absolute;inset:0;border-radius:13px;pointer-events:none;
+  background-image:var(--fibre);background-size:160px 160px;opacity:.04;mix-blend-mode:multiply;
+}
+.seg{position:relative;padding:8px 18px;border-radius:9px;font:500 13px/1 var(--serif);letter-spacing:.12em;
+  color:var(--soft);transition:.16s}
+.seg:hover{color:var(--ink)}
+.seg[aria-current="page"]{color:#fff8e8;background:linear-gradient(180deg,#8d6231,#a87a3c);
+  box-shadow:0 8px 18px -14px rgba(80,50,10,.9)}
+.divide .spacer{flex:1}
+.divide .right{display:flex;align-items:center;gap:8px;padding-right:4px}
+.worldpick{display:flex;align-items:center;gap:6px;padding:6px 10px;border-radius:9px;border:1px solid var(--line);
+  font-size:12.3px;color:var(--ink);background:#fdfbf5}
+
+/* ============ 6. 卡片 ============ */
+.grid{display:grid;gap:16px}
+.g2{grid-template-columns:minmax(0,1.35fr) minmax(0,1fr)}
+.g3{grid-template-columns:repeat(3,minmax(0,1fr))}
+@media (max-width:1000px){.g2,.g3{grid-template-columns:minmax(0,1fr)}}
+.card{border:1px solid var(--line);border-radius:var(--r);position:relative;
+  background:linear-gradient(180deg,var(--paper-2),color-mix(in srgb,var(--paper-2) 82%,var(--paper-3)));
+  box-shadow:
+    0 1px 0 rgba(255,255,255,.8) inset,
+    0 -1px 0 rgba(120,100,66,.08) inset,
+    0 14px 30px -26px rgba(60,44,20,.85);
+  overflow:hidden;display:flex;flex-direction:column}
+/* 每张卡片自己的纤维层，密度略低于整页 */
+.card::before{
+  content:'';position:absolute;inset:0;pointer-events:none;z-index:0;
+  background-image:var(--fibre);background-size:180px 180px;
+  opacity:.042;mix-blend-mode:multiply;
+}
+.card>*{position:relative;z-index:1}
+.card-h{display:flex;align-items:center;gap:10px;padding:13px 17px;border-bottom:1px solid var(--line-soft);
+  background:linear-gradient(180deg,rgba(255,253,247,.55),transparent)}
+.card-h h2{margin:0;font:600 13.5px/1.2 var(--serif);letter-spacing:.10em;color:var(--ink)}
+.card-h .sub{font-size:11.5px;color:var(--faint);letter-spacing:.04em}
+.card-h .more{margin-left:auto;font-size:11.6px;color:var(--accent);letter-spacing:.04em}
+.card-b{padding:15px 17px;display:flex;flex-direction:column;gap:12px}
+.card-b.tight{padding:8px 10px}
+.rule{height:1px;background:var(--line-soft);margin:2px 0}
+
+/* 成员行 */
+.mrow{display:flex;align-items:center;gap:11px;padding:10px 9px;border-radius:10px;width:100%;text-align:left;transition:.15s}
+.mrow:hover{background:rgba(168,122,60,.07)}
+.mrow .nm{font:500 13.5px/1.2 var(--serif);letter-spacing:.04em}
+.mrow .id{font:11px/1 var(--mono);color:var(--faint);letter-spacing:.02em}
+.mrow .where{margin-left:auto;text-align:right;font-size:11.5px;color:var(--soft);display:flex;flex-direction:column;gap:3px}
+.mrow .arw{color:var(--faint);font-size:12px}
+.avatar{width:30px;height:30px;border-radius:9px;flex:none;display:grid;place-items:center;
+  font:600 13px/1 var(--serif);color:#fff8e8;background:linear-gradient(145deg,var(--accent-2),var(--accent));
+  box-shadow:inset 0 0 0 1px rgba(255,255,255,.28)}
+
+/* 世界内容瓦片 */
+.tiles{display:grid;grid-template-columns:repeat(auto-fill,minmax(148px,1fr));gap:10px}
+.tile{display:flex;flex-direction:column;gap:6px;padding:13px 13px 12px;border-radius:11px;border:1px solid var(--line-soft);
+  background:linear-gradient(180deg,#fdfbf5,#f7f1e4);text-align:left;transition:.16s;
+  box-shadow:0 1px 0 rgba(255,255,255,.9) inset,0 1px 2px rgba(60,44,20,.04)}
+.tile:hover{border-color:rgba(168,122,60,.45);transform:translateY(-1px);
+  box-shadow:0 1px 0 rgba(255,255,255,.9) inset,0 12px 22px -18px rgba(60,44,20,.95)}
+.tile .gl{font:16px/1 var(--serif);color:var(--accent)}
+.tile .t{font:500 12.8px/1.3 var(--serif);letter-spacing:.05em}
+.tile .c{font-size:11px;color:var(--faint)}
+
+/* 信息表 */
+.kv{display:grid;grid-template-columns:78px minmax(0,1fr);gap:8px 12px;font-size:12.4px}
+.kv dt{color:var(--faint);font-size:11.5px;letter-spacing:.06em}
+.kv dd{margin:0;color:var(--ink);overflow-wrap:anywhere}
+.mono{font-family:var(--mono);font-size:11.6px;letter-spacing:-.01em}
+.chip{display:inline-flex;align-items:center;gap:6px;padding:3px 9px;border-radius:999px;border:1px solid var(--line);
+  font-size:11.4px;color:var(--soft);background:#fdfbf5;white-space:nowrap}
+.chip.run{color:var(--ok);border-color:rgba(95,125,79,.32);background:rgba(95,125,79,.09)}
+.chip.stop{color:var(--soft)}
+.chip.bad{color:var(--danger);border-color:rgba(180,81,58,.3);background:rgba(180,81,58,.07)}
+
+/* 服务行 */
+.svc{display:flex;align-items:center;gap:12px;padding:13px 15px;border-radius:11px;border:1px solid var(--line-soft);background:#fdfbf5}
+.svc+.svc{margin-top:8px}
+.svc .nm{font:500 12.8px/1.3 var(--serif);letter-spacing:.04em}
+.svc .det{font:11.3px/1.3 var(--mono);color:var(--faint)}
+.svc .right{margin-left:auto;display:flex;align-items:center;gap:8px}
+
+/* 角色 tab */
+.tabs{display:flex;gap:4px;padding:5px;border-radius:12px;border:1px solid var(--line);background:var(--paper-2);flex-wrap:wrap}
+.tab{padding:7px 15px;border-radius:8px;font:500 12.6px/1 var(--serif);letter-spacing:.10em;color:var(--soft);transition:.15s}
+.tab:hover{color:var(--ink);background:rgba(168,122,60,.08)}
+.tab[aria-selected="true"]{color:#fff8e8;background:linear-gradient(180deg,#8d6231,#a87a3c)}
+
+/* 成员 chips 行 */
+.chips{display:flex;align-items:center;gap:7px;flex-wrap:wrap}
+.mchip{display:inline-flex;align-items:center;gap:7px;padding:6px 12px;border-radius:999px;border:1px solid var(--line);
+  background:#fdfbf5;font-size:12.2px;color:var(--soft);transition:.15s}
+.mchip:hover{border-color:rgba(168,122,60,.5);color:var(--ink)}
+.mchip[aria-current="true"]{border-color:var(--accent);color:var(--ink);background:var(--accent-soft)}
+
+/* 相册 */
+.album{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:10px}
+.ph{position:relative;aspect-ratio:4/3;border-radius:10px;overflow:hidden;border:1px solid var(--line-soft);cursor:zoom-in;
+  background:linear-gradient(160deg,hsl(var(--h) 34% 86%),hsl(calc(var(--h) + 26) 30% 66%))}
+.ph::before{content:'';position:absolute;inset:0;background:
+  radial-gradient(58% 62% at var(--x,32%) var(--y,28%),hsla(var(--h),60%,96%,.85),transparent 62%),
+  radial-gradient(46% 50% at 88% 92%,hsla(calc(var(--h) + 40),45%,30%,.55),transparent 60%)}
+.ph::after{content:'';position:absolute;inset:0;background-image:var(--grain);opacity:.16;mix-blend-mode:multiply}
+.ph .cap{position:absolute;left:0;right:0;bottom:0;padding:16px 9px 6px;font-size:10.8px;color:#fff;letter-spacing:.04em;
+  background:linear-gradient(transparent,rgba(20,16,10,.62))}
+
+/* 列表条目 */
+.lrow{display:flex;align-items:center;gap:10px;padding:9px 9px;border-radius:9px;width:100%;text-align:left;font-size:12.6px}
+.lrow:hover{background:rgba(168,122,60,.07)}
+.lrow .nm{font-family:var(--serif);letter-spacing:.03em}
+.lrow .meta{margin-left:auto;font-size:11.2px;color:var(--faint);display:flex;gap:12px;align-items:center}
+.lrow[aria-current="true"]{background:var(--accent-soft);box-shadow:inset 0 0 0 1px rgba(168,122,60,.25)}
+
+/* 说说 */
+.post{padding:13px 2px;border-bottom:1px solid var(--line-soft);display:flex;flex-direction:column;gap:7px}
+.post:last-child{border-bottom:0}
+.post p{margin:0;font:13.4px/1.85 var(--serif);letter-spacing:.01em}
+.post .meta{display:flex;gap:10px;align-items:center;font-size:11.2px;color:var(--faint)}
+.post .meta .del{margin-left:auto;color:var(--danger)}
+
+/* 日记阅读 */
+.reader{font:13.4px/2 var(--serif);color:#36302a}
+.reader h3{margin:0 0 10px;font:600 15px/1.4 var(--serif);letter-spacing:.05em}
+.reader p{margin:0 0 12px}
+.reader .sig{text-align:right;color:var(--faint);font-style:italic}
+
+/* 危险区 */
+.danger{border:1px solid rgba(180,81,58,.24);border-radius:12px;padding:13px 15px;background:rgba(180,81,58,.04);
+  display:flex;align-items:center;gap:12px}
+.danger .t{font:500 12.6px/1.3 var(--serif)}
+.danger .d{font-size:11.4px;color:var(--soft)}
+.danger .btn{margin-left:auto}
+
+/* 编辑器双栏 */
+.split{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,.86fr);gap:16px;align-items:start}
+@media (max-width:980px){.split{grid-template-columns:minmax(0,1fr)}}
+.editor{min-height:420px}
+.preview{background:
+    linear-gradient(180deg,rgba(255,253,247,.72),rgba(250,246,236,.5)),
+    repeating-linear-gradient(180deg,transparent 0 30px,rgba(42,38,32,.07) 30px 31px);
+  font:13px/2 var(--serif);padding:16px 18px;border-radius:10px;border:1px solid var(--line-soft);min-height:420px;
+  color:#3a332b;white-space:pre-wrap;
+  box-shadow:0 1px 0 rgba(255,255,255,.8) inset,0 1px 3px rgba(60,44,20,.05) inset;
+  position:relative}
+/* 预览区是一张「稿纸」：右侧留一道装订的暗，提示它能被拿走 */
+.preview::after{
+  content:'';position:absolute;top:0;bottom:0;right:0;width:16px;pointer-events:none;border-radius:0 10px 10px 0;
+  background:linear-gradient(270deg,rgba(120,100,66,.10),transparent);
+}
+.status-line{font-size:11.4px;color:var(--accent);letter-spacing:.04em}
+
+/* 弹窗 */
+dialog{border:0;padding:0;background:transparent;max-width:min(680px,92vw);width:680px}
+dialog::backdrop{background:rgba(32,27,20,.5);backdrop-filter:blur(2px)}
+.dlg{border:1px solid var(--line);border-radius:16px;overflow:hidden;position:relative;
+  background:linear-gradient(180deg,var(--paper-2),var(--paper));
+  box-shadow:0 40px 80px -40px rgba(30,22,10,.85),0 1px 0 rgba(255,255,255,.9) inset}
+.dlg::before{
+  content:'';position:absolute;inset:0;pointer-events:none;z-index:0;
+  background-image:var(--fibre);background-size:190px 190px;opacity:.045;mix-blend-mode:multiply;
+}
+.dlg>*{position:relative;z-index:1}
+.dlg-h{padding:15px 18px;border-bottom:1px solid var(--line-soft);display:flex;align-items:center;gap:10px;
+  background:linear-gradient(180deg,rgba(255,253,247,.6),transparent)}
+.dlg-h h3{margin:0;font:600 14px/1.3 var(--serif);letter-spacing:.06em}
+.dlg-h .x{margin-left:auto;color:var(--soft);font-size:17px;line-height:1;padding:2px 6px;border-radius:6px}
+.dlg-h .x:hover{background:rgba(42,38,32,.07)}
+.dlg-b{padding:17px 18px;display:flex;flex-direction:column;gap:12px;max-height:62vh;overflow:auto}
+.dlg-f{padding:13px 18px;border-top:1px solid var(--line-soft);display:flex;gap:8px;justify-content:flex-end;background:rgba(235,227,211,.5)}
+.big-ph{aspect-ratio:16/10;border-radius:12px;border:1px solid var(--line);background:linear-gradient(160deg,hsl(var(--h) 34% 86%),hsl(calc(var(--h) + 26) 30% 62%))}
+</style>
+</head>
+<body data-pane="world">
+
+<!-- ================= 模拟宿主侧栏 ================= -->
+<aside class="rail">
+  <div class="rail-head">
+    <div class="rail-mark"></div>
+    <div>
+      <div class="rail-title">DeepSeek Harness</div>
+      <div class="rail-sub">DESKTOP · DESKTOP</div>
+    </div>
+  </div>
+  <button class="rail-new"><span>＋ 新建会话</span><span style="font-size:11px">⌘N</span></button>
+  <div class="rail-group">插件</div>
+  <ul class="rail-list">
+    <li class="rail-item entry active"><span class="pip"></span>THE WORLD<span style="margin-left:auto;font-size:10px;color:#8d8371">●</span></li>
+    <li class="rail-item"><span class="pip"></span>插件市场</li>
+    <li class="rail-item"><span class="pip"></span>用量与上下文</li>
+  </ul>
+  <div class="rail-group">会话</div>
+  <ul class="rail-list">
+    <li class="rail-item"><span class="pip"></span>冻港 · 鲸鲸</li>
+    <li class="rail-item"><span class="pip"></span>冻港 · 雪</li>
+    <li class="rail-item"><span class="pip"></span>整理插件文档</li>
+    <li class="rail-item"><span class="pip"></span>灯塔检修计划</li>
+  </ul>
+  <div class="rail-foot">
+    <span>主题：跟随系统</span>
+    <span>v0.2.2-rc.5</span>
+  </div>
+</aside>
+
+<main>
+  <header class="topbar">
+    <div class="crumbs"><b>THE WORLD</b><span>·</span><span>冻港</span></div>
+    <span class="tag-scheme">方案一 · 暖金纸感</span>
+    <div class="top-actions">
+      <button class="btn ghost sm">刷新</button>
+      <a class="btn ghost sm" href="index.html">全部方案</a>
+      <button class="btn sm">回到对话</button>
+    </div>
+  </header>
+
+  <div class="scroll">
+    <div class="console">
+
+      <!-- ---------- 世界层英雄卡 ---------- -->
+      <section class="hero" data-layer="world">
+        <div class="eyebrow">WORLD · DEFAULT</div>
+        <h1>冻港</h1>
+        <div class="meta">
+          <span><span class="dot on"></span> 运行中</span>
+          <span>成员 4</span>
+          <span>房间文档 37</span>
+          <span>创建于 2026-11-27</span>
+        </div>
+        <div class="hero-actions">
+          <button class="btn sm">刷新</button>
+          <button class="btn sm primary" data-dialog="dlg-new-world">＋ 新建世界</button>
+        </div>
+      </section>
+
+      <!-- ---------- 分区导航 ---------- -->
+      <nav class="divide" data-layer="world">
+        <button class="seg" data-go="world" aria-current="page">世界</button>
+        <button class="seg" data-go="agents">角色</button>
+        <button class="seg" data-go="runtime">运行</button>
+        <button class="seg" data-go="settings">设置</button>
+        <span class="spacer"></span>
+        <span class="right">
+          <span class="worldpick">世界：冻港 <span style="color:var(--faint)">▾</span></span>
+          <button class="btn sm ghost">刷新</button>
+        </span>
+      </nav>
+
+      <!-- ================= 世界 · 总览 ================= -->
+      <div class="pane" data-pane="world">
+        <div class="grid g2">
+          <div class="grid" style="gap:16px">
+            <section class="card">
+              <div class="card-h">
+                <h2>成员</h2><span class="sub">4 位居民</span>
+                <button class="more" data-go="agents">全部 4 个 →</button>
+              </div>
+              <div class="card-b tight">
+                <button class="mrow" data-go="agent">
+                  <span class="avatar">鲸</span>
+                  <span><span class="nm">鲸鲸</span><br><span class="id">snowluma</span></span>
+                  <span class="where"><span><span class="dot on"></span> 运行中</span><span>北岸灯塔</span></span>
+                  <span class="arw">›</span>
+                </button>
+                <button class="mrow" data-go="agent">
+                  <span class="avatar" style="background:linear-gradient(145deg,#9fb4c6,#6d879d)">雪</span>
+                  <span><span class="nm">雪</span><br><span class="id">xue</span></span>
+                  <span class="where"><span><span class="dot"></span> 已关联会话</span><span>旧书店二层</span></span>
+                  <span class="arw">›</span>
+                </button>
+                <button class="mrow" data-go="agent">
+                  <span class="avatar" style="background:linear-gradient(145deg,#b3a58f,#8a7a61)">陆</span>
+                  <span><span class="nm">陆</span><br><span class="id">lu</span></span>
+                  <span class="where"><span><span class="dot warn"></span> 还没有会话</span><span>码头值班室</span></span>
+                  <span class="arw">›</span>
+                </button>
+                <button class="mrow" data-go="agent">
+                  <span class="avatar" style="background:linear-gradient(145deg,#c2b9a0,#9b9174)">鸥</span>
+                  <span><span class="nm">鸥</span><br><span class="id">niao</span></span>
+                  <span class="where"><span><span class="dot"></span> 已关联会话</span><span>防波堤</span></span>
+                  <span class="arw">›</span>
+                </button>
+              </div>
+            </section>
+
+            <section class="card">
+              <div class="card-h"><h2>世界内容</h2><span class="sub">只读与可编辑</span></div>
+              <div class="card-b">
+                <div class="tiles">
+                  <button class="tile" data-go="settings"><span class="gl">◈</span><span class="t">世界设定</span><span class="c">world.md · lore 3</span></button>
+                  <button class="tile" data-go="world"><span class="gl">▤</span><span class="t">房间</span><span class="c">37 篇文档</span></button>
+                  <button class="tile" data-go="agent"><span class="gl">▣</span><span class="t">公共相册</span><span class="c">18 张</span></button>
+                  <button class="tile" data-go="world"><span class="gl">◷</span><span class="t">编年史</span><span class="c">12 天</span></button>
+                  <button class="tile" data-go="world"><span class="gl">◇</span><span class="t">地图</span><span class="c">7 地点 · 9 条路</span></button>
+                </div>
+                <div class="rule"></div>
+                <div style="display:flex;gap:10px;align-items:baseline">
+                  <span class="label">最近编年史</span>
+                  <span style="font:12.6px/1.9 var(--serif);color:#4a433a">潮位比昨天高了两格。鲸鲸在灯塔守到七点，把旧灯泡换下来，记了一行字：「第七根栏杆又锈了，明天带砂纸。」</span>
+                </div>
+              </div>
+            </section>
+          </div>
+
+          <div class="grid" style="gap:16px">
+            <section class="card">
+              <div class="card-h"><h2>世界信息</h2></div>
+              <div class="card-b">
+                <dl class="kv">
+                  <dt>世界 id</dt><dd class="mono">default</dd>
+                  <dt>根目录</dt><dd class="mono">C:\Users\JQGS\.dsh\zawaluduo</dd>
+                  <dt>默认模型</dt><dd class="mono">deepseek / deepseek-chat</dd>
+                  <dt>状态</dt><dd>运行中 · 今天 00:12</dd>
+                  <dt>服务</dt><dd>2 个在跑 · 1 个已停</dd>
+                </dl>
+              </div>
+            </section>
+
+            <section class="card">
+              <div class="card-h"><h2>今天</h2><span class="sub">节奏与钟</span></div>
+              <div class="card-b">
+                <dl class="kv">
+                  <dt>节奏</dt><dd>08:30 · 13:00 · 21:30</dd>
+                  <dt>今日回合</dt><dd>3 / 60　花费 ¥12.40</dd>
+                  <dt>钟</dt><dd>开启 · 23:30 · 今天 1 次</dd>
+                  <dt>米 / 钱</dt><dd>米 12 · 钱 340 · 邮票 3</dd>
+                </dl>
+                <div class="rule"></div>
+                <button class="btn" data-go="runtime">去看运行屏 →</button>
+              </div>
+            </section>
+
+            <section class="card">
+              <div class="card-h"><h2>＋ 新建世界</h2></div>
+              <div class="card-b">
+                <p class="hint" style="margin:0">世界彼此独立：各自的房间、编年史、成员与 token。</p>
+                <button class="btn" data-dialog="dlg-new-world">新建世界…</button>
+              </div>
+            </section>
+          </div>
+        </div>
+      </div>
+
+      <!-- ================= 世界 · 角色列表 ================= -->
+      <div class="pane" data-pane="agents" hidden>
+        <div class="grid" style="gap:16px">
+          <section class="card">
+            <div class="card-h">
+              <h2>角色</h2><span class="sub">4 位 · 2 个会话在跑</span>
+              <button class="more" data-dialog="dlg-wake-all">唤醒全部</button>
+            </div>
+            <div class="card-b tight">
+              <div class="lrow" aria-current="true" style="cursor:default">
+                <span class="avatar">鲸</span>
+                <span style="min-width:120px"><span class="nm">鲸鲸</span> <span class="id">snowluma</span></span>
+                <span class="chip run"><span class="dot on"></span> 运行中</span>
+                <span class="meta"><span>北岸灯塔</span><span>刚刚唤醒</span><span>deepseek-chat</span></span>
+                <span style="display:flex;gap:6px;margin-left:12px">
+                  <button class="btn sm">唤醒</button>
+                  <button class="btn sm ghost" data-go="agent">详情 ›</button>
+                </span>
+              </div>
+              <div class="lrow" style="cursor:default">
+                <span class="avatar" style="background:linear-gradient(145deg,#9fb4c6,#6d879d)">雪</span>
+                <span style="min-width:120px"><span class="nm">雪</span> <span class="id">xue</span></span>
+                <span class="chip"><span class="dot"></span> 已关联会话</span>
+                <span class="meta"><span>旧书店二层</span><span>今天还没说话</span><span>deepseek-chat</span></span>
+                <span style="display:flex;gap:6px;margin-left:12px">
+                  <button class="btn sm">唤醒</button>
+                  <button class="btn sm ghost" data-go="agent">详情 ›</button>
+                </span>
+              </div>
+              <div class="lrow" style="cursor:default">
+                <span class="avatar" style="background:linear-gradient(145deg,#b3a58f,#8a7a61)">陆</span>
+                <span style="min-width:120px"><span class="nm">陆</span> <span class="id">lu</span></span>
+                <span class="chip bad"><span class="dot warn"></span> 还没有会话</span>
+                <span class="meta"><span>码头值班室</span><span>上次唤醒失败</span><span>—</span></span>
+                <span style="display:flex;gap:6px;margin-left:12px">
+                  <button class="btn sm primary">建会话</button>
+                  <button class="btn sm ghost" data-go="agent">详情 ›</button>
+                </span>
+              </div>
+              <div class="lrow" style="cursor:default">
+                <span class="avatar" style="background:linear-gradient(145deg,#c2b9a0,#9b9174)">鸥</span>
+                <span style="min-width:120px"><span class="nm">鸥</span> <span class="id">niao</span></span>
+                <span class="chip"><span class="dot"></span> 已关联会话</span>
+                <span class="meta"><span>防波堤</span><span>—</span><span>deepseek-chat</span></span>
+                <span style="display:flex;gap:6px;margin-left:12px">
+                  <button class="btn sm">唤醒</button>
+                  <button class="btn sm ghost" data-go="agent">详情 ›</button>
+                </span>
+              </div>
+            </div>
+          </section>
+
+          <div class="grid g3">
+            <section class="card" style="grid-column:span 2">
+              <div class="card-h"><h2>新建角色</h2><span class="sub">会顺带建 home 与 token</span></div>
+              <div class="card-b">
+                <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:12px">
+                  <div class="field"><label>角色 id</label><input class="input" placeholder="例如 niao"></div>
+                  <div class="field"><label>名字</label><input class="input" placeholder="显示名，可留空"></div>
+                  <div class="field"><label>模型</label><select class="input"><option>跟随世界默认</option><option>deepseek-chat</option></select></div>
+                </div>
+                <div style="display:flex;gap:8px;align-items:center">
+                  <button class="btn primary">＋ 新建并唤醒</button>
+                  <span class="hint">token 只显示一次</span>
+                </div>
+              </div>
+            </section>
+            <section class="card">
+              <div class="card-h"><h2>对白入口</h2></div>
+              <div class="card-b">
+                <p class="hint" style="margin:0">唤醒会真的发一条消息，按次计费。</p>
+                <button class="btn">回到对话</button>
+              </div>
+            </section>
+          </div>
+        </div>
+      </div>
+
+      <!-- ================= 世界 · 运行 ================= -->
+      <div class="pane" data-pane="runtime" hidden>
+        <div class="grid" style="gap:16px">
+          <section class="card">
+            <div class="card-h"><h2>世界启停</h2><span class="sub">开始只起服务，不叫醒角色</span></div>
+            <div class="card-b">
+              <div style="display:flex;align-items:center;gap:12px">
+                <span class="chip run"><span class="dot on"></span> 运行中</span>
+                <span class="hint">服务 2 个在跑 · 角色 1 个在跑</span>
+                <span style="margin-left:auto;display:flex;gap:8px">
+                  <button class="btn">开始</button>
+                  <button class="btn danger" data-dialog="dlg-stop-world">停止</button>
+                </span>
+              </div>
+              <div class="rule"></div>
+              <div style="display:flex;gap:8px;align-items:center">
+                <button class="btn primary" data-dialog="dlg-wake-all">唤醒全部角色</button>
+                <span class="hint">会给每一位发一条睡醒消息，花 token</span>
+              </div>
+            </div>
+          </section>
+
+          <section class="card">
+            <div class="card-h"><h2>服务</h2><span class="sub">按规则现查，不是写死清单</span>
+              <button class="more">刷新全部</button></div>
+            <div class="card-b">
+              <div class="svc">
+                <span class="dot on"></span>
+                <span><span class="nm">能力网关</span><br><span class="det">gateway · 127.0.0.1:8787 · pid 18422</span></span>
+                <span class="right"><span class="chip run">运行中</span><button class="btn sm">停止</button><button class="btn sm ghost">日志</button></span>
+              </div>
+              <div class="svc">
+                <span class="dot on"></span>
+                <span><span class="nm">朋友圈</span><br><span class="det">moments · 127.0.0.1:8790 · pid 18440</span></span>
+                <span class="right"><span class="chip run">运行中</span><button class="btn sm">停止</button><button class="btn sm ghost">日志</button></span>
+              </div>
+              <div class="svc">
+                <span class="dot"></span>
+                <span><span class="nm">世界窗户</span><br><span class="det">reader · 127.0.0.1:8080 · 未启动</span></span>
+                <span class="right"><span class="chip stop">已停止</span><button class="btn sm primary">启动</button><button class="btn sm ghost">日志</button></span>
+              </div>
+              <div class="svc">
+                <span class="dot" style="background:var(--faint)"></span>
+                <span><span class="nm">QQ 网关</span><br><span class="det">commands.snowluma · 外部进程 · 不越权</span></span>
+                <span class="right"><span class="chip">外部</span><button class="btn sm" disabled>停止</button></span>
+              </div>
+            </div>
+          </section>
+        </div>
+      </div>
+
+      <!-- ================= 世界 · 设置 ================= -->
+      <div class="pane" data-pane="settings" hidden>
+        <div class="grid g2" style="align-items:start">
+          <div class="grid" style="gap:16px">
+            <section class="card">
+              <div class="card-h"><h2>世界根目录与模型</h2></div>
+              <div class="card-b">
+                <div class="field">
+                  <label>根目录</label>
+                  <div style="display:flex;gap:8px">
+                    <input class="input mono" value="C:\Users\JQGS\.dsh\zawaluduo">
+                    <button class="btn">浏览…</button>
+                  </div>
+                  <span class="hint">换根目录不会迁移旧数据；旧世界文件仍在原处。</span>
+                </div>
+                <div class="field">
+                  <label>默认模型</label>
+                  <select class="input"><option>deepseek / deepseek-chat</option><option>deepseek / deepseek-reasoner</option></select>
+                </div>
+                <div style="display:flex;gap:8px"><button class="btn primary">保存</button><span class="status-line">已保存 00:14:02</span></div>
+              </div>
+            </section>
+
+            <section class="card">
+              <div class="card-h"><h2>节奏</h2><span class="sub">每天几次主动开口</span></div>
+              <div class="card-b">
+                <div style="display:flex;gap:8px;flex-wrap:wrap">
+                  <span class="chip">08:30</span><span class="chip">13:00</span><span class="chip">21:30</span>
+                  <button class="btn sm ghost">＋ 加时段</button>
+                </div>
+                <div class="field"><label>每日额度</label><input class="input" value="60" style="max-width:140px"></div>
+                <span class="hint">今天 3 / 60 次 · 花费 ¥12.40</span>
+              </div>
+            </section>
+          </div>
+
+          <div class="grid" style="gap:16px">
+            <section class="card">
+              <div class="card-h"><h2>商店与零花</h2></div>
+              <div class="card-b">
+                <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px">
+                  <div class="field"><label>米价</label><input class="input" value="3"></div>
+                  <div class="field"><label>米库存</label><input class="input" value="120"></div>
+                  <div class="field"><label>邮票价</label><input class="input" value="8"></div>
+                  <div class="field"><label>零花</label><input class="input" value="50"></div>
+                </div>
+                <button class="btn primary" style="align-self:flex-start">保存</button>
+              </div>
+            </section>
+
+            <section class="card">
+              <div class="card-h"><h2>钟</h2><span class="sub">23:30 · 今天 1 / 5</span></div>
+              <div class="card-b">
+                <div style="display:flex;align-items:center;gap:10px">
+                  <span class="chip run"><span class="dot on"></span> 已开启</span>
+                  <span class="hint" style="margin-left:auto">不占节奏名额</span>
+                </div>
+                <div class="field"><label>时间</label><input class="input" value="23:30" style="max-width:140px"></div>
+                <div class="field"><label>提示词</label><textarea class="input" rows="3">把今天没说完的话收个尾，写进编年史。</textarea></div>
+                <div style="display:flex;gap:8px"><button class="btn">保存</button><button class="btn primary">立刻跑一次</button></div>
+              </div>
+            </section>
+          </div>
+        </div>
+      </div>
+
+      <!-- ================= 角色层 ================= -->
+      <div class="pane" data-pane="agent" hidden>
+        <section class="hero" style="padding-bottom:20px">
+          <div class="eyebrow">AGENT · SNOWLUMA</div>
+          <h1>鲸鲸</h1>
+          <div class="meta">
+            <span><span class="dot on"></span> 运行中</span>
+            <span>已关联会话</span>
+            <span>北岸灯塔</span>
+            <span>deepseek-chat</span>
+          </div>
+          <div class="hero-actions">
+            <button class="btn sm">再唤醒</button>
+            <button class="btn sm danger">停止</button>
+          </div>
+        </section>
+
+        <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-top:16px">
+          <button class="btn sm" data-go="world">← 世界</button>
+          <span class="chips" style="margin-left:2px">
+            <button class="mchip" aria-current="true">鲸鲸</button>
+            <button class="mchip">雪</button>
+            <button class="mchip">陆</button>
+            <button class="mchip">鸥</button>
+          </span>
+          <span style="margin-left:auto;display:flex;gap:8px">
+            <button class="btn sm ghost">刷新</button>
+            <button class="btn sm">回到对话</button>
+          </span>
+        </div>
+
+        <nav class="tabs" style="margin-top:14px">
+          <button class="tab" data-atab="overview" aria-selected="true">概览</button>
+          <button class="tab" data-atab="who">她是谁</button>
+          <button class="tab" data-atab="prompt">提示词</button>
+          <button class="tab" data-atab="diary">记录</button>
+          <button class="tab" data-atab="album">相册</button>
+          <button class="tab" data-atab="posts">说说</button>
+          <button class="tab" data-atab="notes">笔记</button>
+        </nav>
+
+        <!-- 概览 -->
+        <div data-apane="overview" style="margin-top:16px">
+          <div class="grid g2">
+            <section class="card">
+              <div class="card-h"><h2>会话</h2><span class="sub">每 4 秒轻量轮询</span></div>
+              <div class="card-b">
+                <dl class="kv">
+                  <dt>状态</dt><dd><span class="chip run"><span class="dot on"></span> 运行中</span></dd>
+                  <dt>会话 id</dt><dd class="mono">sess_8f21c0…</dd>
+                  <dt>工作区</dt><dd class="mono">homes\snowluma\workspace</dd>
+                  <dt>最近唤醒</dt><dd>今天 00:09 · 收到 1 条</dd>
+                  <dt>最近失败</dt><dd class="hint">无</dd>
+                </dl>
+                <div class="rule"></div>
+                <div style="display:flex;gap:8px">
+                  <button class="btn">再唤醒</button>
+                  <button class="btn danger">停止这一轮</button>
+                </div>
+              </div>
+            </section>
+
+            <div class="grid" style="gap:16px">
+              <section class="card">
+                <div class="card-h"><h2>世界状态</h2></div>
+                <div class="card-b">
+                  <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:10px;text-align:center">
+                    <div><div style="font:600 18px/1.4 var(--serif)">12</div><div class="hint">米</div></div>
+                    <div><div style="font:600 18px/1.4 var(--serif)">340</div><div class="hint">钱</div></div>
+                    <div><div style="font:600 18px/1.4 var(--serif)">3</div><div class="hint">邮票</div></div>
+                    <div><div style="font:600 18px/1.4 var(--serif)">—</div><div class="hint">行动值</div></div>
+                  </div>
+                  <div class="rule"></div>
+                  <div class="kv"><dt>位置</dt><dd>北岸灯塔 · 灯室</dd><dt>回合</dt><dd>已开启</dd></div>
+                </div>
+              </section>
+
+              <section class="card">
+                <div class="card-h"><h2>删除角色</h2></div>
+                <div class="card-b">
+                  <div class="danger">
+                    <span><span class="t">移到 trash</span><br><span class="d">家目录移走、token 删除，DSH 会话不动。</span></span>
+                    <button class="btn danger" data-dialog="dlg-delete-agent">删除…</button>
+                  </div>
+                </div>
+              </section>
+            </div>
+          </div>
+        </div>
+
+        <!-- 她是谁 -->
+        <div data-apane="who" hidden style="margin-top:16px">
+          <div class="split">
+            <section class="card">
+              <div class="card-h"><h2>六层人设</h2><span class="sub">写 persona.json，渲染 persona.md</span></div>
+              <div class="card-b">
+                <div class="field"><label>名字</label><input class="input" value="鲸鲸"></div>
+                <div class="field"><label>她是谁</label><textarea class="input" rows="3">住在冻港北岸灯塔的守塔人，替镇上记潮汐，也替不会写信的人写信。</textarea></div>
+                <div class="field"><label>性格</label><textarea class="input" rows="2">慢热，记性好到有点固执；不擅长道别，所以总是先说下次。</textarea></div>
+                <div class="field"><label>说话方式</label><textarea class="input" rows="2">短句，少用形容词；提到海的事会突然话多，说完自己先窘。</textarea></div>
+                <div class="field"><label>愿景</label><textarea class="input" rows="2">让灯塔的灯一直亮着，直到没有人需要在夜里找路。</textarea></div>
+                <div class="field"><label>补充</label><textarea class="input" rows="2">怕冷但不说；口袋里有半包受潮的糖。</textarea></div>
+                <div style="display:flex;gap:8px;align-items:center">
+                  <button class="btn primary">保存</button>
+                  <button class="btn">预览渲染结果</button>
+                  <span class="status-line">已保存 00:14:02</span>
+                </div>
+              </div>
+            </section>
+
+            <section class="card">
+              <div class="card-h"><h2>persona.md</h2><span class="sub">真正注入提示词的样子</span></div>
+              <div class="card-b">
+                <div class="preview"># 鲸鲸
+
+我是鲸鲸。住在冻港北岸灯塔的守塔人，替镇上记潮汐，也替不会写信的人写信。
+
+## 性格
+慢热，记性好到有点固执；不擅长道别，所以总是先说下次。
+
+## 说话方式
+短句，少用形容词；提到海的事会突然话多，说完自己先窘。
+
+## 愿景
+让灯塔的灯一直亮着，直到没有人需要在夜里找路。
+
+## 补充
+怕冷但不说；口袋里有半包受潮的糖。</div>
+              </div>
+            </section>
+          </div>
+        </div>
+
+        <!-- 提示词 -->
+        <div data-apane="prompt" hidden style="margin-top:16px">
+          <section class="card">
+            <div class="card-h"><h2>prompt.md</h2><span class="sub">她自己的视角 · 保存前留 .bak</span>
+              <span class="more">未保存</span></div>
+            <div class="card-b">
+              <textarea class="input editor" style="font-family:var(--serif)">今天要先修灯塔第七根栏杆。
+记得潮汐表还差 12 月 3 日那一页没填。
+如果雪来问书店的事，别急着答，她喜欢自己把话说完。</textarea>
+              <div style="display:flex;gap:8px"><button class="btn primary">保存</button><button class="btn">还原</button><span class="hint">写入前会留一份 .bak</span></div>
+            </div>
+          </section>
+        </div>
+
+        <!-- 记录 -->
+        <div data-apane="diary" hidden style="margin-top:16px">
+          <div class="split">
+            <section class="card">
+              <div class="card-h"><h2>日记</h2><span class="sub">5 篇 · 只读</span></div>
+              <div class="card-b tight">
+                <button class="lrow" aria-current="true"><span class="nm">2026-12-03</span><span class="meta"><span>1.8 KB</span></span></button>
+                <button class="lrow"><span class="nm">2026-12-02</span><span class="meta"><span>2.4 KB</span></span></button>
+                <button class="lrow"><span class="nm">2026-12-01</span><span class="meta"><span>1.1 KB</span></span></button>
+                <button class="lrow"><span class="nm">2026-11-30</span><span class="meta"><span>3.0 KB</span></span></button>
+                <button class="lrow"><span class="nm">2026-11-29</span><span class="meta"><span>0.9 KB</span></span></button>
+              </div>
+            </section>
+            <section class="card">
+              <div class="card-h"><h2>2026-12-03</h2><span class="sub">1.8 KB</span></div>
+              <div class="card-b">
+                <div class="reader">
+                  <h3>第七根栏杆</h3>
+                  <p>潮位比昨天高了两格。旧灯泡卸下来的时候还烫手，我用袖口包着放进了木箱。</p>
+                  <p>栏杆第七根又锈了。上次数是九月，那时候还没下第一场雪。明天带砂纸，顺便把螺丝也换一遍。</p>
+                  <p>有人在灯塔下面站了很久，没上来。我假装擦玻璃，等她走了才开灯。</p>
+                  <p class="sig">—— 鲸鲸</p>
+                </div>
+              </div>
+            </section>
+          </div>
+        </div>
+
+        <!-- 相册 -->
+        <div data-apane="album" hidden style="margin-top:16px">
+          <section class="card">
+            <div class="card-h"><h2>相册</h2><span class="sub">9 张 · public/album</span></div>
+            <div class="card-b">
+              <div class="album">
+                <div class="ph" style="--h:32;--x:30%;--y:26%" data-dialog="dlg-photo"><span class="cap">灯塔</span></div>
+                <div class="ph" style="--h:206;--x:66%;--y:38%" data-dialog="dlg-photo"><span class="cap">码头清晨</span></div>
+                <div class="ph" style="--h:18;--x:42%;--y:70%" data-dialog="dlg-photo"><span class="cap">退潮</span></div>
+                <div class="ph" style="--h:264;--x:24%;--y:44%" data-dialog="dlg-photo"><span class="cap">旧书店</span></div>
+                <div class="ph" style="--h:190;--x:74%;--y:22%" data-dialog="dlg-photo"><span class="cap">防波堤</span></div>
+                <div class="ph" style="--h:210;--x:38%;--y:30%" data-dialog="dlg-photo"><span class="cap">雪后的街</span></div>
+                <div class="ph" style="--h:44;--x:60%;--y:60%" data-dialog="dlg-photo"><span class="cap">信纸</span></div>
+                <div class="ph" style="--h:12;--x:28%;--y:34%" data-dialog="dlg-photo"><span class="cap">潮汐表</span></div>
+                <div class="ph" style="--h:228;--x:50%;--y:24%" data-dialog="dlg-photo"><span class="cap">夜里的灯</span></div>
+              </div>
+            </div>
+          </section>
+        </div>
+
+        <!-- 说说 -->
+        <div data-apane="posts" hidden style="margin-top:16px">
+          <section class="card">
+            <div class="card-h"><h2>说说</h2><span class="sub">3 条 · posts.jsonl</span></div>
+            <div class="card-b">
+              <textarea class="input" rows="3" placeholder="替她写一条，或留空让她自己发…"></textarea>
+              <div style="display:flex;gap:8px"><button class="btn primary">发布</button><span class="hint">1–4000 字 · 来源记为 guest</span></div>
+              <div class="rule"></div>
+              <div class="post">
+                <p>第七根栏杆又锈了，明天带砂纸。</p>
+                <div class="meta"><span>12-03 21:40</span><span>来源 guest</span><button class="del">删除</button></div>
+              </div>
+              <div class="post">
+                <p>今晚的雾比预报厚。</p>
+                <div class="meta"><span>12-02 23:10</span><span>来源 clock</span><button class="del">删除</button></div>
+              </div>
+              <div class="post">
+                <p>有人在信里问我，冬天的海是不是更响。是。</p>
+                <div class="meta"><span>12-01 19:22</span><span>来源 guest</span><button class="del">删除</button></div>
+              </div>
+            </div>
+          </section>
+        </div>
+
+        <!-- 笔记 -->
+        <div data-apane="notes" hidden style="margin-top:16px">
+          <section class="card">
+            <div class="card-h"><h2>笔记</h2><span class="sub">private / public.notes / guestbook / outbox</span></div>
+            <div class="card-b tight">
+              <button class="lrow" data-dialog="dlg-note"><span class="chip">private</span><span class="nm">夜里的信.md</span><span class="meta"><span>12-03</span><span>1.2 KB</span></span></button>
+              <button class="lrow" data-dialog="dlg-note"><span class="chip">notes</span><span class="nm">灯塔维修清单.md</span><span class="meta"><span>12-02</span><span>0.6 KB</span></span></button>
+              <button class="lrow" data-dialog="dlg-note"><span class="chip">guestbook</span><span class="nm">访客留言.md</span><span class="meta"><span>11-30</span><span>2.1 KB</span></span></button>
+              <button class="lrow" data-dialog="dlg-note"><span class="chip">outbox</span><span class="nm">给雪的信.md</span><span class="meta"><span>11-29</span><span>0.4 KB</span></span></button>
+            </div>
+          </section>
+        </div>
+      </div>
+
+    </div>
+  </div>
+</main>
+
+<!-- ================= 弹窗 ================= -->
+<dialog id="dlg-stop-world">
+  <div class="dlg">
+    <div class="dlg-h"><h3>停止世界</h3><button class="x" data-close>✕</button></div>
+    <div class="dlg-b">
+      <p style="margin:0">会先停掉所有在跑的服务，再取消每个角色正在跑的回合（取消不产生新请求）。</p>
+      <p class="hint" style="margin:0">服务是 detached 子进程，停机后不会被 DSH 带走。</p>
+    </div>
+    <div class="dlg-f"><button class="btn" data-close>取消</button><button class="btn danger" data-close>停止世界</button></div>
+  </div>
+</dialog>
+
+<dialog id="dlg-wake-all">
+  <div class="dlg">
+    <div class="dlg-h"><h3>唤醒全部角色</h3><button class="x" data-close>✕</button></div>
+    <div class="dlg-b"><p style="margin:0">会给 4 位居民各发一条睡醒消息，产生 4 次模型请求，按当前模型计费。</p></div>
+    <div class="dlg-f"><button class="btn" data-close>取消</button><button class="btn primary" data-close>确认唤醒</button></div>
+  </div>
+</dialog>
+
+<dialog id="dlg-delete-agent">
+  <div class="dlg">
+    <div class="dlg-h"><h3>删除角色 · 鲸鲸</h3><button class="x" data-close>✕</button></div>
+    <div class="dlg-b">
+      <p style="margin:0">家目录会移到 <span class="mono">trash/</span>，token 删除，DSH 会话不动。</p>
+      <div class="field"><label>确认输入角色 id</label><input class="input mono" placeholder="snowluma"></div>
+    </div>
+    <div class="dlg-f"><button class="btn" data-close>取消</button><button class="btn danger" data-close>删除</button></div>
+  </div>
+</dialog>
+
+<dialog id="dlg-new-world">
+  <div class="dlg">
+    <div class="dlg-h"><h3>新建世界</h3><button class="x" data-close>✕</button></div>
+    <div class="dlg-b">
+      <div class="field"><label>世界 id</label><input class="input mono" placeholder="例如 northport"></div>
+      <div class="field"><label>显示名</label><input class="input" placeholder="可留空"></div>
+      <div class="field"><label>顺便建第一个角色</label><input class="input" placeholder="角色 id（可留空）"></div>
+    </div>
+    <div class="dlg-f"><button class="btn" data-close>取消</button><button class="btn primary" data-close>新建</button></div>
+  </div>
+</dialog>
+
+<dialog id="dlg-note">
+  <div class="dlg">
+    <div class="dlg-h"><h3>夜里的信.md</h3><span class="chip">private</span><button class="x" data-close>✕</button></div>
+    <div class="dlg-b"><textarea class="input" rows="10" style="font-family:var(--serif);font-size:13px">雪：
+
+今天雾大，灯塔的光散成一圈毛边。你要是来，走靠海那侧的台阶，别走锈了的那根栏杆。
+
+砂纸我放在门后第二格。</textarea></div>
+    <div class="dlg-f"><span class="status-line" style="margin-right:auto">未保存</span><button class="btn" data-close>取消</button><button class="btn primary" data-close>保存</button></div>
+  </div>
+</dialog>
+
+<dialog id="dlg-photo">
+  <div class="dlg">
+    <div class="dlg-h"><h3>灯塔</h3><span class="hint">room/灯塔/灯室.jpg</span><button class="x" data-close>✕</button></div>
+    <div class="dlg-b"><div class="big-ph" style="--h:32"></div></div>
+  </div>
+</dialog>
+
+<script>
+(function(){
+  const body = document.body;
+  const q = (s, r=document) => r.querySelector(s);
+  const qa = (s, r=document) => Array.from(r.querySelectorAll(s));
+
+  function setPane(name, keepHash){
+    body.dataset.pane = name;
+    qa('[data-pane]').forEach(el => { el.hidden = el.dataset.pane !== name; });
+    qa('[data-go]').forEach(b => b.setAttribute('aria-current', b.dataset.go === name ? 'page' : 'false'));
+    qa('[data-layer="world"]').forEach(el => { el.hidden = name === 'agent'; });
+    const sc = q('.scroll'); if (sc) sc.scrollTop = 0;
+    if (!keepHash) history.replaceState(null, '', '#' + name + (name === 'agent' ? '/' + (body.dataset.atab || 'overview') : ''));
+  }
+
+  function setAgentTab(name, keepHash){
+    body.dataset.atab = name;
+    qa('[data-apane]').forEach(el => { el.hidden = el.dataset.apane !== name; });
+    qa('[data-atab]').forEach(b => b.setAttribute('aria-selected', b.dataset.atab === name ? 'true' : 'false'));
+    if (!keepHash && body.dataset.pane === 'agent') history.replaceState(null, '', '#agent/' + name);
+  }
+
+  function applyHash(){
+    const [p, t] = (location.hash || '').replace(/^#/, '').split('/');
+    const pane = q('[data-pane="' + p + '"]') ? p : 'world';
+    setAgentTab(t || 'overview', true);
+    setPane(pane, true);
+  }
+
+  document.addEventListener('click', (e) => {
+    const go = e.target.closest('[data-go]');
+    if (go) { setPane(go.dataset.go); return; }
+    const tab = e.target.closest('[data-atab]');
+    if (tab) { setAgentTab(tab.dataset.atab); return; }
+    const open = e.target.closest('[data-dialog]');
+    if (open) { const d = document.getElementById(open.dataset.dialog); if (d) d.showModal(); return; }
+    const close = e.target.closest('[data-close]');
+    if (close) { const d = close.closest('dialog'); if (d) d.close(); return; }
+  });
+
+  window.addEventListener('hashchange', applyHash);
+  applyHash();
+  body.dataset.ready = '1';   /* 自检钩子：无头浏览器 dump-dom 时确认脚本跑通 */
+})();
+</script>
+</body>
+</html>

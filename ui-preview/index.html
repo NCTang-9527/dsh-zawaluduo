@@ -1,0 +1,173 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>THE WORLD 控制台 · 六套 UI 方案</title>
+<style>
+:root{
+  --bg:#111214;--card:#181a1d;--card-2:#1d2024;--line:rgba(255,255,255,.09);
+  --ink:#e9e7e3;--ink-2:#a8a5a0;--ink-3:#73706b;
+  --sans:system-ui,-apple-system,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
+  --serif:"Noto Serif SC","Source Han Serif SC","Songti SC",STSong,SimSun,serif;
+  --mono:"Cascadia Mono",Consolas,"SF Mono",monospace;
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:13px/1.7 var(--sans);
+  background-image:radial-gradient(60% 50% at 50% 0%,rgba(255,255,255,.045),transparent 70%)}
+.wrap{max-width:1240px;margin:0 auto;padding:56px 28px 80px}
+header{display:flex;flex-wrap:wrap;align-items:flex-end;gap:18px;padding-bottom:26px;border-bottom:1px solid var(--line)}
+.eyebrow{font:10px/1 var(--mono);letter-spacing:.3em;color:var(--ink-3);text-transform:uppercase}
+h1{margin:10px 0 0;font:600 30px/1.3 var(--serif);letter-spacing:.04em}
+.sub{margin:8px 0 0;color:var(--ink-2);max-width:62ch;font-size:13px}
+.meta{margin-left:auto;text-align:right;font:10.5px/1.9 var(--mono);color:var(--ink-3);letter-spacing:.06em}
+
+.grid{margin-top:30px;display:grid;grid-template-columns:repeat(auto-fill,minmax(340px,1fr));gap:18px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;overflow:hidden;
+  display:flex;flex-direction:column;transition:.2s}
+.card:hover{border-color:rgba(255,255,255,.2);transform:translateY(-2px);box-shadow:0 20px 40px -30px #000}
+.thumb{position:relative;aspect-ratio:16/10;background:var(--card-2);overflow:hidden;border-bottom:1px solid var(--line)}
+.thumb img{width:100%;height:100%;object-fit:cover;object-position:top left;display:block;opacity:.92}
+.thumb .miss{position:absolute;inset:0;display:grid;place-items:center;font:10px/1 var(--mono);color:var(--ink-3);
+  letter-spacing:.2em;text-transform:uppercase}
+.card:hover .thumb img{opacity:1}
+.body{padding:16px 18px 18px;display:flex;flex-direction:column;gap:9px;flex:1}
+.row{display:flex;align-items:baseline;gap:10px}
+.idx{font:10px/1 var(--mono);color:var(--ink-3);letter-spacing:.18em}
+.name{font:600 16px/1.3 var(--serif);letter-spacing:.06em}
+.name a{color:inherit;text-decoration:none;border-bottom:1px solid transparent}
+.name a:hover{border-bottom-color:rgba(255,255,255,.35)}
+.tag{margin-left:auto;font:9.5px/1 var(--mono);letter-spacing:.14em;color:var(--ink-3);text-transform:uppercase}
+.desc{margin:0;color:var(--ink-2);font-size:12.5px;line-height:1.75;flex:1}
+.chips{display:flex;gap:6px;align-items:center}
+.chips i{width:16px;height:16px;border-radius:4px;background:var(--c);box-shadow:inset 0 0 0 1px rgba(255,255,255,.14)}
+.chips span{font:9.5px/1 var(--mono);color:var(--ink-3);letter-spacing:.08em;margin-left:2px}
+.deeplinks{display:flex;flex-wrap:wrap;gap:6px;padding-top:4px;border-top:1px solid var(--line);margin-top:2px;padding-top:11px}
+.deeplinks a{font:10.5px/1 var(--sans);letter-spacing:.04em;color:var(--ink-2);text-decoration:none;
+  padding:5px 9px;border:1px solid var(--line);border-radius:999px}
+.deeplinks a:hover{color:var(--ink);border-color:rgba(255,255,255,.28);background:rgba(255,255,255,.04)}
+
+footer{margin-top:40px;padding-top:22px;border-top:1px solid var(--line);display:flex;flex-wrap:wrap;gap:18px;
+  color:var(--ink-3);font-size:12px}
+footer a{color:var(--ink-2)}
+.note{margin-top:26px;padding:16px 18px;border:1px solid var(--line);border-radius:12px;background:rgba(255,255,255,.02);
+  color:var(--ink-2);font-size:12.5px;line-height:1.85}
+.note b{color:var(--ink);font-weight:600}
+kbd{font:10.5px/1 var(--mono);padding:2px 5px;border:1px solid var(--line);border-radius:4px;color:var(--ink-2)}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div>
+      <div class="eyebrow">The World · Console Redesign</div>
+      <h1>THE WORLD 控制台 · 六套 UI 方案</h1>
+      <p class="sub">同一个控制台的六种气质：古纸、天文台、档案室、工作台、终端、故事书。
+        每套都是可以直接点开走一遍的独立页面（世界四分区 + 角色七标签 + 弹窗），确认方向后再往插件里移植。</p>
+    </div>
+    <div class="meta">
+      2026-12-04 · 6 套<br>
+      目标：plugin/client.js<br>
+      演示数据：冻港 · 4 位居民
+    </div>
+  </header>
+
+  <div class="grid">
+    <div class="card">
+      <div class="thumb"><img src="shots/01-world.png" alt="方案一 世界总览"></div>
+      <div class="body">
+        <div class="row"><span class="idx">01</span><span class="name"><a href="01-paper.html">暖金纸感</a></span><span class="tag">paper · 已定 · 纸感加强版</span></div>
+        <p class="desc">现有 <code>.zw</code> 风格的精致版，这一轮把纸张做实了：纤维硬颗粒 + 云斑 + 左上受光 + 边缘暗角四层，卡片各自带一层，叠起来才是纸而不是一块米色。衬线标题、金色强调照旧。</p>
+        <div class="chips"><i style="--c:#f4eee2"></i><i style="--c:#a87a3c"></i><i style="--c:#2a2620"></i><span>#f4eee2 · #a87a3c</span></div>
+        <div class="deeplinks">
+          <a href="01-paper.html#world">世界</a><a href="01-paper.html#agents">角色</a>
+          <a href="01-paper.html#runtime">运行</a><a href="01-paper.html#agent/who">人物志</a>
+        </div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="thumb"><img src="shots/02-world.png" alt="方案二 世界总览"></div>
+      <div class="body">
+        <div class="row"><span class="idx">02</span><span class="name"><a href="02-observatory.html">暗色天文台</a></span><span class="tag">observatory</span></div>
+        <p class="desc">把世界画成一张海图：深青黑底、暖金与世界、冷月青与数据，地图是主角，角色位置带呼吸光点。</p>
+        <div class="chips"><i style="--c:#0d1116"></i><i style="--c:#d8a657"></i><i style="--c:#7fb3c8"></i><span>#0d1116 · #d8a657</span></div>
+        <div class="deeplinks">
+          <a href="02-observatory.html#world">世界</a><a href="02-observatory.html#agents">角色</a>
+          <a href="02-observatory.html#runtime">运行</a><a href="02-observatory.html#agent/who">人物志</a>
+        </div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="thumb"><img src="shots/03-world.png" alt="方案三 世界总览"></div>
+      <div class="body">
+        <div class="row"><span class="idx">03</span><span class="name"><a href="03-archive.html">明亮档案室</a></span><span class="tag">archive</span></div>
+        <p class="desc">编辑部的下午：米白纸面、档案卡片盒、真列头的表格、一处朱红。适合大量写人设与读日记的场景。</p>
+        <div class="chips"><i style="--c:#f7f5f0"></i><i style="--c:#171512"></i><i style="--c:#a8322a"></i><span>#f7f5f0 · #a8322a</span></div>
+        <div class="deeplinks">
+          <a href="03-archive.html#world">世界</a><a href="03-archive.html#agents">角色</a>
+          <a href="03-archive.html#runtime">运行</a><a href="03-archive.html#agent/who">人物志</a>
+        </div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="thumb"><img src="shots/04-world.png" alt="方案四 世界总览"></div>
+      <div class="body">
+        <div class="row"><span class="idx">04</span><span class="name"><a href="04-desk.html">极简工作台</a></span><span class="tag">desk</span></div>
+        <p class="desc">去掉装饰只留信息：状态条、四格数据、进度条、可复制的 localhost 徽标。密度最高，一屏看全。</p>
+        <div class="chips"><i style="--c:#f4f5f7"></i><i style="--c:#ffffff"></i><i style="--c:#2f6df6"></i><span>#f4f5f7 · #2f6df6</span></div>
+        <div class="deeplinks">
+          <a href="04-desk.html#world">世界</a><a href="04-desk.html#agents">角色</a>
+          <a href="04-desk.html#runtime">运行</a><a href="04-desk.html#agent/who">人物志</a>
+        </div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="thumb"><img src="shots/05-world.png" alt="方案五 世界总览"></div>
+      <div class="body">
+        <div class="row"><span class="idx">05</span><span class="name"><a href="05-terminal.html">复古终端</a></span><span class="tag">terminal</span></div>
+        <p class="desc">荧光绿、扫描线、方块光标与 <code>GET /world</code> 的接口标签。强调「这是一台机器」，气氛最足。</p>
+        <div class="chips"><i style="--c:#0a0b0a"></i><i style="--c:#7cf58a"></i><i style="--c:#ffb000"></i><span>#0a0b0a · #7cf58a</span></div>
+        <div class="deeplinks">
+          <a href="05-terminal.html#world">世界</a><a href="05-terminal.html#agents">角色</a>
+          <a href="05-terminal.html#runtime">运行</a><a href="05-terminal.html#agent/who">人物志</a>
+        </div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="thumb"><img src="shots/06-world.png" alt="方案六 世界总览"></div>
+      <div class="body">
+        <div class="row"><span class="idx">06</span><span class="name"><a href="06-book.html">故事书</a></span><span class="tag">book · 推荐单独成页</span></div>
+        <p class="desc">一本合着的布面精装书：点开才见内页，圆背书脊、天头小地脚大的版心、旁注栏、三道书签带；全书只有封面一枚朱印。满屏才成立，建议独立网页。</p>
+        <div class="chips"><i style="--c:#efe6d2"></i><i style="--c:#3a3228"></i><i style="--c:#9c3b2e"></i><span>#efe6d2 · #9c3b2e</span></div>
+        <div class="deeplinks">
+          <a href="06-book.html">封面</a><a href="06-book.html?open#world">卷一</a>
+          <a href="06-book.html?open#agents">卷二</a><a href="06-book.html?open#agent/who">人物志</a>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="note">
+    <b>怎么点：</b>每套页面都真的能走——世界 / 角色 / 运行 / 设置四个分区，进角色后的七个标签，以及停止世界、唤醒全部、删除角色、灯箱、笔记编辑这几个弹窗。
+    地址栏支持深链：<kbd>#runtime</kbd>、<kbd>#settings</kbd>、<kbd>#agent/who</kbd>、<kbd>#agent/album</kbd>。
+    页面左上角有「全部方案」可以回到这里。<br>
+    <b>方向已定：</b>用<b>方案一〈暖金纸感〉</b>做控制台（纸张质感已按实测加强）；方案六〈故事书〉留作单独网页的备选。
+    其余四套留作对照。
+    <b>故事书怎么走：</b>先看到合着的封面，点一下翻开；左右方向键翻章，右上三道书签带可以直接跳卷。
+    加 <kbd>?open</kbd> 可跳过封面直接进内页。<br>
+    <b>注意：</b>这是<b>视觉原型</b>，数据是写死的演示文案（世界「冻港」、4 位居民），不发真实请求；确认方向后才改 <code>plugin/client.js</code>。
+  </div>
+
+  <footer>
+    <span>工程说明与移植映射：<a href="README.md">README.md</a></span>
+    <span>接口清单：<a href="../docs/07-控制台参考.md">docs/07-控制台参考.md</a></span>
+    <span>演示数据：<a href="_shared/demo.md">_shared/demo.md</a></span>
+  </footer>
+</div>
+</body>
+</html>
