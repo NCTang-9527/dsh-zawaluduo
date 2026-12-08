@@ -108,6 +108,55 @@ export function formatWorldDay(createdAt, now = new Date(), timeZone) {
 }
 
 /**
+ * 时段（T4.5b）：一天走到哪了。
+ *
+ * 七档，边界按用户 2026-12-07 的定稿：清晨 5–7、上午 8–10、中午 11–12、
+ * 下午 13–16、傍晚 17–18、夜里 19–22、深夜 23–4。
+ *
+ * 为什么不用 12 小时制前缀：T3 已经否掉「上午 17:00」这种自相矛盾。
+ * 为什么单独一行而不是贴在钟点上：时段与钟点是两套粒度，混在一行之后，
+ * 将来改边界（17 点算不算傍晚）就得动被 T3 锁过的时间格式。
+ *
+ * 只接受 0–23 的整点；坏输入返回空串，调用方就整行不输出。
+ */
+export function timeOfDay(hour) {
+    // `Number(null)` 和 `Number('')` 都是 0——会把「没时间」说成「深夜」，先挡掉。
+    if (hour === null || hour === undefined || typeof hour === 'boolean' || (typeof hour === 'string' && !hour.trim()))
+        return '';
+    const n = Number(hour);
+    if (!Number.isFinite(n))
+        return '';
+    const h = Math.floor(n);
+    if (h < 0 || h > 23)
+        return '';
+    if (h >= 5 && h <= 7)
+        return '清晨';
+    if (h >= 8 && h <= 10)
+        return '上午';
+    if (h >= 11 && h <= 12)
+        return '中午';
+    if (h >= 13 && h <= 16)
+        return '下午';
+    if (h >= 17 && h <= 18)
+        return '傍晚';
+    if (h >= 19 && h <= 22)
+        return '夜里';
+    return '深夜';
+}
+
+/** 时区里的整点（0–23）。拿不到就 undefined——不要编一个「此刻」。 */
+export function clockHour(date, timeZone) {
+    const at = toDate(date);
+    if (!at)
+        return undefined;
+    const hh = Number(partsOf(at, timeZone).hh);
+    if (!Number.isFinite(hh))
+        return undefined;
+    // 少数 ICU 在 hour12:false 下把午夜给成 24；归一化到 0，别让「24:00」掉到时段外。
+    return hh % 24;
+}
+
+/**
  * 人话时长：`2 天 14 小时`。
  *
  * 用户明确要求用这种相对表述而不是「12-03 到 12-06」——
@@ -237,6 +286,10 @@ export function renderTimeBlock({ now = new Date(), createdAt, lastSeenAt, misse
     const worldDay = formatWorldDay(createdAt, now, timeZone);
     if (worldDay)
         lines.push(`世界：${worldDay}`);
+    // T4.5b：一天走到哪了。单独一行，粒度与钟点分开（见 `timeOfDay()` 的注释）。
+    const part = timeOfDay(clockHour(now, timeZone));
+    if (part)
+        lines.push(`此刻：${part}`);
     const gap = describeGap({ now, lastSeenAt, missed, timeZone });
     lines.push('');
     lines.push(gap.text);

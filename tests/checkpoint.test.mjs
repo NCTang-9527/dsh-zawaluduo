@@ -14,8 +14,8 @@ import { join } from 'node:path';
 
 import {
     activeDays, buildFacts, checkpointDays, checkpointFile, hasCheckpoint,
-    readCheckpoint, readDiary, renderFacts, renderFactsForAgent, shouldCheckpointOnPressure,
-    staleCheckpoints, turnsOfDay, writeCheckpoint,
+    readCheckpoint, readDiary, relativeDayWord, renderFacts, renderFactsForAgent,
+    shouldCheckpointOnPressure, staleCheckpoints, turnsOfDay, writeCheckpoint,
 } from '../plugin/lib/checkpoint.mjs';
 
 const DAY = '2026-12-05';
@@ -438,4 +438,53 @@ test('renderFactsForAgent：只说她自己的失信', () => {
     const mine = renderFactsForAgent(facts, 'jingjing');
     assert.match(mine, /你答应了没做到：1 次/);
     assert.ok(!renderFactsForAgent({ brokenPromises: [{ agent: 'probeagent', to: 'a' }] }, 'jingjing').includes('做不到'));
+});
+
+// ---------- T4.5c：偶遇进检查点 ----------
+
+test('buildFacts：encounter 进事实，只算当天', () => {
+    const w = makeWorld();
+    try {
+        writeEvents(w.worldDir, [
+            { at: atOnDay(DAY, 9), kind: 'arrive', agent: 'a', place: 'dock', witnesses: ['b'] },
+            { at: atOnDay(DAY, 9), kind: 'encounter', a: 'a', b: 'b', place: 'dock' },
+            { at: atOnDay('2026-12-04', 9), kind: 'encounter', a: 'a', b: 'b', place: 'studio' },
+        ]);
+        const facts = buildFacts({ worldDir: w.worldDir, day: DAY, timeZone: TZ });
+        assert.deepEqual(facts.encounters, [{ a: 'a', b: 'b', place: 'dock' }], '前一天的偶遇不算今天的');
+    }
+    finally { w.cleanup(); }
+});
+
+test('renderFactsForAgent：偶遇只说给先在场的人，措辞带日期词，同人同地去重', () => {
+    const facts = {
+        encounters: [
+            { a: 'probeagent', b: 'jingjing', place: 'dock' },
+            { a: 'third', b: 'probeagent', place: 'dock' },
+            { a: 'probeagent', b: 'jingjing', place: 'dock' },
+        ],
+    };
+    const mine = renderFactsForAgent(facts, 'jingjing', {
+        placeName: (id) => (id === 'dock' ? '码头' : id),
+        dayWord: '昨天',
+    });
+    assert.equal(mine, '- 昨天，你在码头时，probeagent 来过');
+    assert.ok(!mine.includes('third'), '别人的偶遇不关她的事');
+    assert.equal(renderFactsForAgent(facts, 'jingjing', { includeEncounters: false }), '',
+        '对话回合不带偶遇（T4.5c 的注入边界）');
+    assert.match(renderFactsForAgent(facts, 'probeagent', { placeName: () => '码头' }), /你在码头时，third 来过/);
+});
+
+test('renderFactsForAgent：老检查点没有 encounters 也不崩', () => {
+    assert.equal(renderFactsForAgent({ moves: [], encounters: null }, 'jingjing'), '');
+    assert.equal(renderFactsForAgent({ encounters: [{ a: 'a', b: 'jingjing' }] }, 'jingjing'), '', '没有地点就不编一句');
+});
+
+test('relativeDayWord：今天 / 昨天 / 更早 / 坏输入', () => {
+    assert.equal(relativeDayWord('2026-12-06', '2026-12-06'), '今天');
+    assert.equal(relativeDayWord('2026-12-05', '2026-12-06'), '昨天');
+    assert.equal(relativeDayWord('2026-12-01', '2026-12-06'), '2026-12-01');
+    assert.equal(relativeDayWord('2026-12-06'), '2026-12-06');
+    assert.equal(relativeDayWord(undefined, '2026-12-06'), '');
+    assert.equal(relativeDayWord('不是日期', '2026-12-06'), '');
 });

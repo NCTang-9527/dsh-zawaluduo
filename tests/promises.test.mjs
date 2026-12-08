@@ -17,7 +17,8 @@ import { join } from 'node:path';
 
 import {
     MAX_OPEN_PROMISES, MAX_WHAT_CHARS, PROMPT_PROMISE_LIMIT,
-    addPromise, closePromise, commitmentsFile, openPromises, readPromises,
+    addPromise, closePromise, commitmentsFile, hintShownOn, markHintShown,
+    openPromiseCount, openPromises, readPromises, renderDailyPromiseHint,
     renderPromisesForPrompt, resolveDue, sweepPromises,
 } from '../gateway/promises.mjs';
 
@@ -229,6 +230,56 @@ test('坏文件不崩：commitments.json 被写坏就当成空的', () => {
         assert.deepEqual(openPromises(w.home), []);
         assert.equal(addPromise(w.home, { to: 'a', what: '新的', today: TODAY }).ok, true);
         assert.ok(readFileSync(commitmentsFile(w.home), 'utf8').includes('新的'));
+    }
+    finally { w.cleanup(); }
+});
+
+// ---------- T4.4b：每天一提示 ----------
+
+test('openPromiseCount：只数还没过期的别人的债，自诺不算', () => {
+    const items = [
+        { status: 'open', to: 'a', due: '2026-12-07' },
+        { status: 'open', to: 'b' },
+        { status: 'open', to: 'c', due: TODAY },
+        { status: 'open', to: 'd', due: '2026-12-01' }, // 过期了：下一拍就是失信，不该再报「没做完」
+        { status: 'done', to: 'e' },
+        { status: 'broken', to: 'f' },
+        { status: 'open', to: 'me', due: '2026-12-09' }, // 自己的便条不是欠别人的
+    ];
+    assert.equal(openPromiseCount(items, { today: TODAY }), 3);
+    assert.equal(openPromiseCount([], { today: TODAY }), 0);
+    assert.equal(openPromiseCount(undefined, { today: TODAY }), 0);
+});
+
+test('renderDailyPromiseHint：一行带数量；0 件就整行不输出', () => {
+    const items = [{ status: 'open', to: 'a', due: TODAY }, { status: 'open', to: 'b' }];
+    assert.equal(renderDailyPromiseHint(items, { today: TODAY }),
+        '你还有 2 件答应过别人的事没做完（用 promise list 看是哪几件）。');
+    assert.equal(renderDailyPromiseHint([], { today: TODAY }), '');
+    assert.equal(renderDailyPromiseHint([{ status: 'open', to: 'a', due: '2026-12-01' }], { today: TODAY }), '');
+});
+
+test('markHintShown / hintShownOn：一天只记一次，不弄丢清单', () => {
+    const w = makeHome();
+    try {
+        const { item } = addPromise(w.home, { to: 'a', what: '去码头', today: TODAY });
+        assert.equal(hintShownOn(w.home, TODAY), false);
+        assert.equal(markHintShown(w.home, { day: TODAY }), true);
+        assert.equal(hintShownOn(w.home, TODAY), true);
+        assert.equal(markHintShown(w.home, { day: TODAY }), false, '同一天不重复写');
+        const record = readPromises(w.home);
+        assert.equal(record.items.length, 1);
+        assert.equal(record.items[0].id, item.id);
+    }
+    finally { w.cleanup(); }
+});
+
+test('markHintShown：坏日期不写，也不凭空建文件', () => {
+    const w = makeHome();
+    try {
+        assert.equal(markHintShown(w.home, { day: '明天' }), false);
+        assert.equal(markHintShown(w.home, {}), false);
+        assert.equal(existsSync(commitmentsFile(w.home)), false);
     }
     finally { w.cleanup(); }
 });

@@ -19,6 +19,8 @@ import { existsSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 
 import { appendLine, compactJsonl, readJson, readJsonl, writeJson, writeTextAtomic } from './io.mjs';
+// T11.5：这个世界的路径形状从 layout 推导一次（见 worldPathsFromDir），不在这里拼
+import { worldPathsFromDir, rosterFile } from '../plugin/lib/layout.mjs';
 import { addPromise, closePromise, openPromises, sweepPromises } from './promises.mjs';
 
 const DEFAULT_AP = 10;
@@ -68,16 +70,26 @@ const ACTION_TTL_MS = 24 * 60 * 60 * 1000;
 const today = (now = new Date()) => new Intl.DateTimeFormat('sv-SE').format(now);
 
 export function createWorldEngine({ worldDir, agents, homeOf }) {
-    const mapFile = join(worldDir, 'map.json');
-    const presenceFile = join(worldDir, 'presence.json');
-    const shopsFile = join(worldDir, 'shops.json');
-    const settingsFile = join(worldDir, 'settings.json');
-    const turnsDir = join(worldDir, 'turns');
-    const ledgerFile = join(worldDir, 'ledger.jsonl');
-    const eventsFile = join(worldDir, 'events.jsonl');
-    const appliedFile = join(worldDir, 'applied.jsonl');
+    // 这个世界的路径一律从 layout 推导（worldDir 必须是 `<root>/worlds/<w>` 的形状，
+    // 推不出才退回按目录拼——单测里有时会直接给一个临时目录）
+    const paths = worldPathsFromDir(worldDir);
+    const worldFile = (name) => (paths ? paths.file(name) : join(worldDir, name));
+    const homePath = (id, name) => (paths ? paths.homeFile(id, name) : join(homeOf(id), ...name.split('/')));
+    const mapFile = worldFile('map.json');
+    const presenceFile = worldFile('presence.json');
+    const shopsFile = worldFile('shops.json');
+    const settingsFile = worldFile('settings.json');
+    // lint-layout-ignore: 引擎可以被指向任何目录（单测直接给临时目录），推不出时按目录拼
+    const turnsDir = paths ? paths.turnsDir() : join(worldDir, 'turns');
+    const ledgerFile = worldFile('ledger.jsonl');
+    const eventsFile = worldFile('events.jsonl');
+    const appliedFile = worldFile('applied.jsonl');
 
     let lastCompact = 0;
+
+    // T4.5c：同一拍（回合开始的分钟）里，同一对人、同一地点只记一条 `encounter`。
+    // 一次跑腿里来回两趟不会刷出十条；重启后同一分钟的极端重复不管（收益不值一次读盘）。
+    const encounterKeys = new Map();
 
     // ---------- 种子 ----------
 
@@ -134,7 +146,7 @@ export function createWorldEngine({ worldDir, agents, homeOf }) {
                     touched = true;
                 }
             }
-            const statusFile = join(homeOf(id), 'status.json');
+            const statusFile = homePath(id, 'status.json');
             if (!existsSync(statusFile)) {
                 writeJson(statusFile, { rice: 3, money: DEFAULT_ALLOWANCE, stamps: 1, lastSettle: today() });
                 touched = true;
@@ -161,12 +173,12 @@ export function createWorldEngine({ worldDir, agents, homeOf }) {
         ...(readJson(settingsFile) ?? {}),
     });
     const place = (id) => (map()?.places ?? []).find((p) => p.id === id);
-    const statusFile = (id) => join(homeOf(id), 'status.json');
+    const statusFile = (id) => homePath(id, 'status.json');
     const status = (id) => readJson(statusFile(id)) ?? { rice: 0, money: 0, stamps: 0, lastSettle: today() };
     const saveStatus = (id, value) => writeJson(statusFile(id), value);
     const neighbors = (id) => (map()?.roads ?? []).filter((r) => r.from === id).map((r) => ({ place: r.to, ap: r.ap }));
     const whoIsAt = (placeId) => Object.entries(presence()).filter(([, p]) => p.place === placeId).map(([id]) => id);
-    const turnFile = (id) => join(turnsDir, `${id}.json`);
+    const turnFile = (id) => (paths ? paths.turnFile(id) : join(turnsDir, `${id}.json`));
 
     /**
      * 取今天还开着的回合，**纯读**。
@@ -395,7 +407,7 @@ export function createWorldEngine({ worldDir, agents, homeOf }) {
     function countRanBeatsOf(day, id) {
         const rootDir = dirname(dirname(worldDir));
         const worldId = basename(worldDir);
-        const file = join(rootDir, 'data', 'roster', worldId, `${day}.json`);
+        const file = rosterFile(rootDir, worldId, day);
         const roster = readJson(file);
         if (!roster || !roster.beats || typeof roster.beats !== 'object')
             return 1;
@@ -415,6 +427,43 @@ export function createWorldEngine({ worldDir, agents, homeOf }) {
 
     function logEvent(event) {
         appendLine(eventsFile, event);
+    }
+
+    /**
+     * T4.5c：先在场的人**次日**从检查点知道「有人来过」。
+     *
+     * 为什么不是同轮告知：她的回合已经结束了，那一刻她「不在场」；要同轮知道就得
+     * 让先关的回合重新打开或加一个待办队列，那是把简单问题做成状态机。
+     * 次日知道和信件「下一轮才看到」是同一条规矩：异步世界、延迟信息。
+     *
+     * 只记**当拍在场**的见证人，不扩散；`encounter` 不是唤醒理由、不增减 AP、不进 `speech/`。
+     * 关系投影忽略它（`arrive` 已经算过一次「见过」，再算就双计）。
+     *
+     * 去重键是「谁 | 谁 | 哪儿 | 哪一拍（回合开始的分钟）」：一次跑腿里来回两趟、
+     * 或者重试一次，都只留一条；换了一拍再遇见，那是新的偶遇，该记。
+     */
+    function logEncounter(arriver, witnesses, place, turn) {
+        if (!Array.isArray(witnesses) || !witnesses.length || !place)
+            return;
+        const at = new Date();
+        const beat = String(turn && turn.openedAt ? turn.openedAt : '').slice(0, 16)
+            || at.toISOString().slice(0, 16);
+        for (const witness of witnesses) {
+            if (!witness || witness === arriver)
+                continue;
+            const key = `${arriver}|${witness}|${place}|${beat}`;
+            if (encounterKeys.has(key))
+                continue;
+            encounterKeys.set(key, at.getTime());
+            logEvent({ kind: 'encounter', a: arriver, b: witness, place, at: at.toISOString() });
+        }
+        // 只留最近两分钟：同一拍里的重复已经拦住了，更老的键不可能再撞上。
+        if (encounterKeys.size > 200) {
+            for (const [key, stamp] of encounterKeys) {
+                if (at.getTime() - stamp > 2 * 60 * 1000)
+                    encounterKeys.delete(key);
+            }
+        }
     }
 
     /** 压缩：事件与幂等账；超过 1 万行或最老一条超过 3 天才动。记账本不动。 */
@@ -688,6 +737,8 @@ export function createWorldEngine({ worldDir, agents, homeOf }) {
                     // 关系投影靠它算「见过几次」（注意：T4.3 的可见性**不用**它，那是另一回事）。
                     const seen = whoIsAt(target).filter((x) => x !== id);
                     logEvent({ kind: 'arrive', agent: id, place: target, witnesses: seen });
+                    // T4.5c：先在场的人次日知道「有人来过」（同一次到达已经在 arrive 里算过关系）
+                    logEncounter(id, seen, target, turn);
                     return {
                         ok: true, at: target, ap: turn.ap,
                         seen,
@@ -779,7 +830,7 @@ export function createWorldEngine({ worldDir, agents, homeOf }) {
     // ---------- 收件箱 ----------
 
     function inboxFile(id) {
-        return join(homeOf(id), 'inbox.jsonl');
+        return homePath(id, 'inbox.jsonl');
     }
 
     /**
@@ -792,7 +843,7 @@ export function createWorldEngine({ worldDir, agents, homeOf }) {
      * 把 200 字封顶占满。她要看就自己 `read_file my:speech/<day>.jsonl`。
      */
     function speechFile(id, day) {
-        return join(homeOf(id), 'speech', `${day}.jsonl`);
+        return homePath(id, `speech/${day}.jsonl`);
     }
     function keepSpeech(id, message) {
         try {

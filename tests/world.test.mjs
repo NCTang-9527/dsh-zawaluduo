@@ -410,3 +410,56 @@ test('居民增减后 ensure() 补位置，不覆盖已有位置', () => {
     }
     finally { w.cleanup(); }
 });
+
+// ---------- T4.5c：偶遇 ----------
+
+function readEvents(worldDir) {
+    const file = join(worldDir, 'events.jsonl');
+    if (!existsSync(file))
+        return [];
+    return readFileSync(file, 'utf8').trim().split('\n').filter(Boolean).map((line) => JSON.parse(line));
+}
+
+test('T4.5c：有人到场时，给每个先在场的人记一条 encounter', () => {
+    const w = makeWorld();
+    try {
+        openSlot(w.engine, 'a');
+        w.engine.act('a', 'go', { place: 'dock' });
+        w.engine.act('a', 'end');
+        openSlot(w.engine, 'b');
+        w.engine.act('b', 'go', { place: 'dock' });
+
+        const encounters = readEvents(w.worldDir).filter((e) => e.kind === 'encounter');
+        assert.equal(encounters.length, 1);
+        assert.equal(encounters[0].a, 'b', '到场的是 b');
+        assert.equal(encounters[0].b, 'a', '先在场的是 a，只有他知道有人来过');
+        assert.equal(encounters[0].place, 'dock');
+        assert.ok(encounters[0].at, '带时间戳，检查点按本地日分桶要用');
+    }
+    finally { w.cleanup(); }
+});
+
+test('T4.5c：到场时没人在，就不记 encounter', () => {
+    const w = makeWorld();
+    try {
+        openSlot(w.engine, 'a');
+        w.engine.act('a', 'go', { place: 'dock' });
+        assert.equal(readEvents(w.worldDir).filter((e) => e.kind === 'encounter').length, 0);
+    }
+    finally { w.cleanup(); }
+});
+
+test('T4.5c：同一拍里同一对人同一地点只记一条（来回两趟不刷两条）', () => {
+    const w = makeWorld();
+    try {
+        openSlot(w.engine, 'a');
+        w.engine.act('a', 'go', { place: 'dock' });
+        w.engine.act('a', 'end');
+        openSlot(w.engine, 'b');
+        w.engine.act('b', 'go', { place: 'dock' });   // 第一次遇见
+        w.engine.act('b', 'go', { place: 'home-b' });
+        w.engine.act('b', 'go', { place: 'dock' });   // 同一拍里又回来
+        assert.equal(readEvents(w.worldDir).filter((e) => e.kind === 'encounter').length, 1);
+    }
+    finally { w.cleanup(); }
+});

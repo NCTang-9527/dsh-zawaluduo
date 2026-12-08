@@ -26,6 +26,8 @@ import { dirname, join } from 'node:path';
 // 「城主来找过她」不算世界事件（它是她自己的回合，不开回合、不改世界），
 // 但它确实是这一天发生过的事——所以由检查点单独统计，见 `saidBy`。
 import { countSaysByDay } from './says.mjs';
+// T11.5：世界内路径（checkpoints/、turns/、events.jsonl、diary）统一从 layout 取
+import { worldPathsFromDir } from './layout.mjs';
 
 function stripBom(text) {
     return text.charCodeAt(0) === 0xFEFF ? text.slice(1) : text;
@@ -78,11 +80,14 @@ function writeTextAtomic(file, text) {
 
 /** 检查点目录：按世界分，按天一个文件。 */
 export function checkpointDir(worldDir) {
-    return join(worldDir, 'checkpoints');
+    const p = worldPathsFromDir(worldDir);
+    // lint-layout-ignore: `p` 为空说明 worldDir 不是布局形状（单测），layout 无从推导
+    return p ? p.checkpointsDir() : join(worldDir, 'checkpoints');
 }
 
 export function checkpointFile(worldDir, day) {
-    return join(checkpointDir(worldDir), `${day}.json`);
+    const p = worldPathsFromDir(worldDir);
+    return p ? p.checkpointFile(day) : join(checkpointDir(worldDir), `${day}.json`);
 }
 
 /** 某个事件的本地日期（用记录自带的 at，转成本地日历日）。 */
@@ -100,12 +105,23 @@ export function dayOf(record, timeZone) {
 
 /** 取某一天的事件（按 `at` 的本地日过滤，不信任文件名）。 */
 export function eventsOfDay(worldDir, day, timeZone) {
-    return readJsonl(join(worldDir, 'events.jsonl')).filter((record) => dayOf(record, timeZone) === day);
+    return readJsonl(worldEventsFile(worldDir)).filter((record) => dayOf(record, timeZone) === day);
 }
 
 /** 取某一天的账。 */
 export function ledgerOfDay(worldDir, day, timeZone) {
-    return readJsonl(join(worldDir, 'ledger.jsonl')).filter((record) => dayOf(record, timeZone) === day);
+    return readJsonl(worldLedgerFile(worldDir)).filter((record) => dayOf(record, timeZone) === day);
+}
+
+/** `events.jsonl` / `ledger.jsonl`：世界级文件，形状归 layout 管。 */
+function worldEventsFile(worldDir) {
+    const p = worldPathsFromDir(worldDir);
+    return p ? p.file('events.jsonl') : join(worldDir, 'events.jsonl');
+}
+
+function worldLedgerFile(worldDir) {
+    const p = worldPathsFromDir(worldDir);
+    return p ? p.file('ledger.jsonl') : join(worldDir, 'ledger.jsonl');
 }
 
 /**
@@ -115,7 +131,9 @@ export function ledgerOfDay(worldDir, day, timeZone) {
  * 跨天残留的旧回合不算今天的账（它属于那天）。
  */
 export function turnsOfDay(worldDir, day) {
-    const dir = join(worldDir, 'turns');
+    const p = worldPathsFromDir(worldDir);
+    // lint-layout-ignore: worldDir 不是 layout 形状（单测）时的直连拼法
+    const dir = p ? p.turnsDir() : join(worldDir, 'turns');
     const out = [];
     let names = [];
     try {
@@ -161,6 +179,8 @@ export function buildFacts({ worldDir, day, agents, timeZone }) {
     const hungry = new Set();
     // T4.4：谁失信了（答应了到期没做）
     const brokenPromises = [];
+    // T4.5c：偶遇（别人到场时她在）。只给见证人看，是对她说的「你在码头时，X 来过」。
+    const encounters = [];
     // 哪些回合超时 / 僵尸收尾
     const badCloses = [];
     for (const event of events) {
@@ -177,6 +197,8 @@ export function buildFacts({ worldDir, day, agents, timeZone }) {
             hungry.add(event.agent);
         else if (kind === 'broken-promise')
             brokenPromises.push({ agent: event.agent, to: event.to, what: event.what, due: event.due });
+        else if (kind === 'encounter' && event.a && event.b)
+            encounters.push({ a: event.a, b: event.b, place: event.place });
         else if (kind === 'turn/close' && event.reason && event.reason !== 'model' && event.reason !== 'done' && event.reason !== 'wait')
             badCloses.push({ agent: event.agent, reason: event.reason });
     }
@@ -241,6 +263,8 @@ export function buildFacts({ worldDir, day, agents, timeZone }) {
         saidBy: countSaysByDay(worldDir, day),
         // T4.4：失信（答应了、到期没做）。它是一天里的事实，写进检查点而不是每轮提示词。
         brokenPromises,
+        // T4.5c：偶遇。`b` 是见证人，渲染时只对他出现。
+        encounters,
         money,
         spent: Math.round(spent * 100) / 100,
         earned: Math.round(earned * 100) / 100,
@@ -321,6 +345,32 @@ export function renderFacts(facts) {
 }
 
 /**
+ * 检查点里那一天该怎么称呼：今天 / 昨天 / 具体日期。
+ *
+ * 偶遇的措辞要带「昨天」（T4.5c）：先在场者次日才知道有人来过。
+ * 但检查点也可能因为上下文压力在**当天**写，所以不能写死「昨天」——那会让她以为
+ * 前天的事发生在昨天。拿不准就退回具体日期，宁可啰嗦，不可说错。
+ *
+ * @param {string} day   检查点的日子（YYYY-MM-DD）
+ * @param {string} today 今天（同一个本地日历）
+ * @returns {string} 空串 = 调用方别加前缀
+ */
+export function relativeDayWord(day, today) {
+    const valid = (value) => typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value);
+    if (!valid(day))
+        return '';
+    if (!valid(today))
+        return day;
+    if (day === today)
+        return '今天';
+    const from = Date.parse(`${day}T00:00:00Z`);
+    const to = Date.parse(`${today}T00:00:00Z`);
+    if (Number.isFinite(from) && Number.isFinite(to) && from === to - 86400000)
+        return '昨天';
+    return day;
+}
+
+/**
  * 按人过滤的事实（T4.3 的落地）。
  *
  * 世界级事实里有「行动：jingjing、probeagent」「走动：jingjing→…；probeagent→…」——
@@ -330,13 +380,18 @@ export function renderFacts(facts) {
  * 所以进她提示词的这一份只留三样：她自己走过的、跟她有关的说话/通信、城主来找过她。
  * 世界级那份（`renderFacts`）不动——它给控制台和观察者看，那是档案，不该被削。
  *
+ * T4.5c 加第四样：**别人到场时她在**的偶遇（`facts.encounters` 里 `b === 她`）。
+ * 同一次到达不重复说，按「谁 + 哪儿」去重。
+ *
  * @param {object} facts  `buildFacts()` 的结果
  * @param {string} agent
  * @param {object} [options]
  * @param {(id: string) => string} [options.placeName]
+ * @param {string} [options.dayWord]  「昨天」/「今天」/日期；空串就不加前缀
+ * @param {boolean} [options.includeEncounters] 默认 true；对话回合不带偶遇（信息已经够多）
  * @returns {string} 空串 = 这一份没什么可说的
  */
-export function renderFactsForAgent(facts, agent, { placeName } = {}) {
+export function renderFactsForAgent(facts, agent, { placeName, dayWord, includeEncounters = true } = {}) {
     if (!facts || typeof facts !== 'object' || !agent)
         return '';
     const where = (id) => {
@@ -361,10 +416,26 @@ export function renderFactsForAgent(facts, agent, { placeName } = {}) {
     const said = Number(facts.saidBy && facts.saidBy[agent]) || 0;
     const broken = (Array.isArray(facts.brokenPromises) ? facts.brokenPromises : [])
         .filter((item) => item && item.agent === agent);
+    // 只留她当见证人的那几条；同一对人同一地点只提一次。
+    const encounters = (includeEncounters && Array.isArray(facts.encounters) ? facts.encounters : [])
+        .filter((item) => item && item.b === agent && item.a && item.place);
+    const encountered = [];
+    const seen = new Set();
+    for (const item of encounters) {
+        const key = `${item.a}|${item.place}`;
+        if (seen.has(key))
+            continue;
+        seen.add(key);
+        encountered.push(`你在${where(item.place)}时，${item.a} 来过`);
+    }
 
     const lines = [];
     if (moves.length)
         lines.push(`- 你走到：${[...new Set(moves)].join('、')}`);
+    if (encountered.length) {
+        const prefix = typeof dayWord === 'string' && dayWord ? `${dayWord}，` : '';
+        lines.push(`- ${prefix}${encountered.join('；')}`);
+    }
     if (talks.length) {
         const others = [...new Set(talks.map((talk) => (talk.from === agent ? talk.to : talk.from)).filter(Boolean))];
         if (others.length)
@@ -435,7 +506,9 @@ export function checkpointDays(worldDir, limit = 30) {
 
 /** 读某人的当天日记原文（她写的那份）。 */
 export function readDiary(worldDir, agent, day) {
-    return readText(join(worldDir, 'homes', agent, 'diary', `${day}.md`));
+    const p = worldPathsFromDir(worldDir);
+    // lint-layout-ignore: 同上（worldDir 推不出 root 时）
+    return readText(p ? p.homeFile(agent, `diary/${day}.md`) : join(worldDir, 'homes', agent, 'diary', `${day}.md`));
 }
 
 /**
@@ -481,7 +554,7 @@ export function shouldCheckpointOnPressure({ pressureTokens, contextWindow, rati
 /** 活动的日子：从 events.jsonl 里抽出出现过的本地日。 */
 export function activeDays(worldDir, timeZone) {
     const days = new Set();
-    for (const record of readJsonl(join(worldDir, 'events.jsonl'))) {
+    for (const record of readJsonl(worldEventsFile(worldDir))) {
         const day = dayOf(record, timeZone);
         if (day)
             days.add(day);

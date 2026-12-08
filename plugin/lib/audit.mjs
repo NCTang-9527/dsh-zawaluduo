@@ -16,6 +16,9 @@
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 
+// T11.5：审计目录（`<root>/audit/<day>.jsonl`）归 layout 管，网关读的是同一个目录
+import { auditDir as layoutAuditDir, auditFile as layoutAuditFile } from './layout.mjs';
+
 /**
  * 哪些动作算「创世」级别，必须审计。
  *
@@ -45,11 +48,11 @@ export function needsAudit(action) {
 }
 
 export function auditDir(root) {
-    return join(root, 'audit');
+    return layoutAuditDir(root);
 }
 
 export function auditFile(root, day) {
-    return join(auditDir(root), `${day}.jsonl`);
+    return layoutAuditFile(root, day);
 }
 
 /**

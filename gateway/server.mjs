@@ -33,10 +33,16 @@
 import { createServer } from 'node:http';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync, renameSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { extname, join, resolve } from 'node:path';
+import { extname, dirname, join, resolve } from 'node:path';
 import { createWorldEngine } from './world.mjs';
 import { stripBom } from './io.mjs';
 import { fail, safeResolve, resolveScope as resolveScopeIn, makePrincipal } from './paths.mjs';
+// T11.5：世界/家/审计的路径形状归 layout 管（网关与插件用同一份）
+import {
+    auditFile as layoutAuditFile, diaryFile as layoutDiaryFile, homeDir as layoutHomeDir,
+    homeFile as layoutHomeFile, homesDirOf as layoutHomesDir, postsFile as layoutPostsFile,
+    worldDir as layoutWorldDir,
+} from '../plugin/lib/layout.mjs';
 
 const IMAGE_EXT = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif']);
 const MAX_BODY = 256 * 1024;
@@ -71,7 +77,7 @@ function loadConfig() {
 }
 
 const config = loadConfig();
-const worldDir = join(config.root, 'worlds', config.world);
+const worldDir = layoutWorldDir(config.root, config.world);
 
 // 世界引擎：地图、位置、行动值、回合。状态全在 worldDir 下的文件里。
 const worldEngine = createWorldEngine({
@@ -85,19 +91,19 @@ const worldEngine = createWorldEngine({
             }
         }
         catch { /* 没有 token 目录 */ }
-        return [...ids].filter((id) => existsSync(join(worldDir, 'homes', id, 'agent.json')));
+        return [...ids].filter((id) => existsSync(layoutHomeFile(config.root, config.world, id, 'agent.json')));
     },
-    homeOf: (id) => join(worldDir, 'homes', id),
+    homeOf: (id) => layoutHomeDir(config.root, config.world, id),
 });
 
 // ---------- 审计 ----------
 
 function audit(entry) {
     try {
-        const dir = join(config.root, 'audit');
-        mkdirSync(dir, { recursive: true });
         const day = new Date().toISOString().slice(0, 10);
-        appendFileSync(join(dir, `${day}.jsonl`), JSON.stringify({ at: new Date().toISOString(), ...entry }) + '\n', 'utf8');
+        const file = layoutAuditFile(config.root, day);
+        mkdirSync(dirname(file), { recursive: true });
+        appendFileSync(file, JSON.stringify({ at: new Date().toISOString(), ...entry }) + '\n', 'utf8');
     }
     catch { /* 审计失败不影响主流程 */ }
 }
@@ -133,7 +139,7 @@ function principalOf(req) {
 // ---------- 路径 ----------
 
 function agentHome(agent) {
-    return join(worldDir, 'homes', agent);
+    return layoutHomeDir(config.root, config.world, agent);
 }
 
 /**
@@ -179,7 +185,7 @@ function writeText(file, text) {
 // ---------- 说说 ----------
 
 function postsFile(agent) {
-    return join(agentHome(agent), 'space', 'posts.jsonl');
+    return layoutPostsFile(config.root, config.world, agent);
 }
 
 function readPosts(agent) {
@@ -337,7 +343,7 @@ function handle(principal, req, res, url) {
         const date = url.searchParams.get('date') ?? '';
         if (!/^\d{4}-\d{2}-\d{2}$/.test(date))
             throw fail(400, 'BAD_DATE', 'date must be YYYY-MM-DD');
-        const file = join(agentHome(principal.id), 'diary', `${date}.md`);
+        const file = layoutDiaryFile(config.root, config.world, principal.id, date);
         return { status: 200, body: { date, text: readText(file) } };
     }
 
@@ -370,7 +376,7 @@ function handle(principal, req, res, url) {
     }
 
     if (path === '/v1/town' && method === 'GET') {
-        const homes = join(worldDir, 'homes');
+        const homes = layoutHomesDir(config.root, config.world);
         const agents = existsSync(homes)
             ? readdirSync(homes, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => e.name)
             : [];
@@ -395,7 +401,7 @@ function handle(principal, req, res, url) {
             const text = String(body.text ?? '').trim();
             if (!text || text.length > 2000)
                 throw fail(400, 'BAD_TEXT', 'text must be 1..2000 chars');
-            const dir = join(agentHome(other), 'public', 'guestbook');
+            const dir = layoutHomeFile(config.root, config.world, other, 'public/guestbook');
             mkdirSync(dir, { recursive: true });
             const name = `${new Date().toISOString().replace(/[:.]/g, '-')}-from-${principal.id}.md`;
             writeFileSync(join(dir, name), `# 留言\n\n来自：${principal.id}\n\n${text}\n`, 'utf8');
@@ -407,7 +413,7 @@ function handle(principal, req, res, url) {
         if (principal.kind !== 'owner')
             throw fail(403, 'OWNER_ONLY', 'owner only');
         const day = url.searchParams.get('date') ?? new Date().toISOString().slice(0, 10);
-        const file = join(config.root, 'audit', `${day}.jsonl`);
+        const file = layoutAuditFile(config.root, day);
         const text = existsSync(file) ? readFileSync(file, 'utf8') : '';
         return { status: 200, body: { date: day, lines: text.split('\n').filter(Boolean).length, text } };
     }

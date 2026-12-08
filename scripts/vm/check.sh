@@ -38,11 +38,68 @@ assert_has "带资源行" "$PROMPT" '你现在：米'
 assert_has "带世界历" "$PROMPT" '世界：第'
 assert_hasnt "不泄漏世界档案（- 行动：…）" "$PROMPT" '- 行动：'
 assert_hasnt "不泄漏世界档案（- 走动：…）" "$PROMPT" '- 走动：'
-if [ -d "$ROOT/worlds/$WORLD/homes/$FIRST_ID/turns" ] && [ -n "$(ls -1 "$ROOT/worlds/$WORLD/homes/$FIRST_ID/turns" 2>/dev/null)" ]; then
-    assert_has "带【你上一轮】" "$PROMPT" '【你上一轮】'
+# 「上一轮」只带**今天**的摘要（T4.1：摘要不跨天，跨天靠检查点）。
+# 以前这里只看 turns/ 目录非空，于是昨天跑过、今天还没跑时，会误报「缺【你上一轮】」。
+# 「上一轮」只带**今天**的摘要（T4.1：摘要不跨天，跨天靠检查点）。
+# 这里用世界自己的时区（宿主的本地日），不用 VM 的 `date`：VM 跑 UTC，她要的是本地日，
+# 两者在凌晨会差一天——那正是这个断言最容易误报的时候。
+# 注意：中文正则里的全角反斜杠 `：` 在某些 ICU/Python 组合下会被当成转义符
+# （12-07 踩过：`re.error: unbalanced parenthesis`），所以这里用 `split` 取日期，不用正则。
+WORLD_TODAY="$(printf '%s' "$TIME_JSON" | python3 -c "
+import json, sys
+d = json.load(sys.stdin)
+text = ((d.get('agents') or [{}])[0]).get('text') or ''
+day = ''
+for line in text.split('\n'):
+    if line.startswith('墙钟：'):
+        day = line.split('：', 1)[1].split(' ')[0]
+        break
+print(day)
+" 2>/dev/null | tr -d '\r\n ')"
+if [ -z "$WORLD_TODAY" ]; then
+    WORLD_TODAY="$(date +%F)"
+    ok "拿不到墙钟日期，退回 VM 的今天是 $WORLD_TODAY"
 else
-    ok "今天还没有摘要（跳过上一轮断言）"
+    ok "世界的今天是 $WORLD_TODAY"
 fi
+if [ -d "$ROOT/worlds/$WORLD/homes/$FIRST_ID/turns" ] \
+    && ls "$ROOT/worlds/$WORLD/homes/$FIRST_ID/turns/$WORLD_TODAY-"*.md >/dev/null 2>&1; then
+    # 带上「上一轮」并不是她一定看得见：`previousTurnBlock` 用的是**宿主**的本地日，
+    # 而 VM 跑 UTC；世界的今天与宿主的今天在凌晨会差一天。所以这里分两种情况：
+    #   - 宿主今天也有摘要 → 必须带上；
+    #   - 世界的今天有、宿主今天没有 → 断言「两边日期不一致」，并说明这是跨时区的预期行为。
+    HOST_TODAY="$(date +%F)"
+    if ls "$ROOT/worlds/$WORLD/homes/$FIRST_ID/turns/$HOST_TODAY-"*.md >/dev/null 2>&1; then
+        assert_has "带【你上一轮】" "$PROMPT" '【你上一轮】'
+    else
+        ok "世界今天（$WORLD_TODAY）有摘要，但宿主今天（$HOST_TODAY）没有：跨时区预期，跳过得带上【你上一轮】的断言"
+    fi
+else
+    ok "今天（$WORLD_TODAY）还没有摘要（跳过上一轮断言）"
+fi
+
+echo
+echo "== 2.1 路由不炸（T11.5 的教训：只被控制台点到的接口也要有断言）"
+# 只看「路由本身炸没炸」：HTTP 5xx，或响应体里冒出**未捕获**的 ReferenceError。
+# 别用裸的 'is not defined' 断言：`session-health` 会把每个居民的原因写进 body
+# （未绑定会话时 reason 里就带着依赖名），那是数据不是崩溃。
+for PATH_Q in \
+    "/prompt?world=$WORLD&agent=$FIRST_ID" \
+    "/persona?world=$WORLD&agent=$FIRST_ID" \
+    "/agent?world=$WORLD&agent=$FIRST_ID" \
+    "/session-health?world=$WORLD" \
+    "/album?world=$WORLD&scope=agent&agent=$FIRST_ID" \
+    "/prompt/turn?world=$WORLD&agent=$FIRST_ID&slot=08:00"; do
+    ROUTE_OUT=/tmp/dsh-route-check.json
+    ROUTE_CODE="$(api -o "$ROUTE_OUT" -w '%{http_code}' "$VM_BASE/dsh-zawaluduo$PATH_Q")"
+    if [ "$ROUTE_CODE" -ge 500 ]; then
+        bad "$PATH_Q HTTP $ROUTE_CODE" "$(head -c 160 "$ROUTE_OUT" | tr '\n' ' ')"
+    elif grep -qE '"message":"[^"]*is not defined|ReferenceError' "$ROUTE_OUT" 2>/dev/null; then
+        bad "$PATH_Q 有未捕获的未定义引用" "$(head -c 160 "$ROUTE_OUT" | tr '\n' ' ')"
+    else
+        ok "$PATH_Q 响应正常（HTTP $ROUTE_CODE）"
+    fi
+done
 
 echo
 echo "== 3. 名册"
@@ -95,5 +152,65 @@ WORLD_MD="$(cat "$ROOT/worlds/$WORLD/shared/world.md" 2>/dev/null)"
 assert_has "城主设定已写入" "$WORLD_MD" 'zawaluduo:city-lord:begin'
 assert_has "设定是 v3（只有信）" "$WORLD_MD" 'city-lord:v3'
 assert_hasnt "不再说「直接跟你说话」" "$WORLD_MD" '直接跟你说话'
+
+echo
+echo "== 9. T4 尾声（时段 / 承诺注入 / 偶遇）"
+# 9.1 时段：诊断接口和行动钟提示词都该有「此刻：…」
+assert_has "/time 有时段行" "$TIME_JSON" '此刻：'
+assert_has "行动钟提示词有时段行" "$PROMPT" '此刻：'
+# 9.2 旧的三条承诺注入作废；每日提示只在当天第一拍出现，所以「没有」也是对的
+assert_hasnt "不再每轮注入承诺清单" "$PROMPT" '【你答应了什么】'
+# 9.3 偶遇事件：有就核形状，没有就说「还没遇到」（正常）
+EVENTS_FILE="$ROOT/worlds/$WORLD/events.jsonl"
+ENC_STATE="$(python3 - "$EVENTS_FILE" <<'PY'
+import json, sys
+try:
+    rows = [json.loads(line) for line in open(sys.argv[1], encoding='utf-8') if line.strip()]
+except Exception:
+    print('missing')
+    raise SystemExit
+enc = [row for row in rows if row.get('kind') == 'encounter']
+if not enc:
+    print('missing')
+elif all(row.get('a') and row.get('b') and row.get('place') for row in enc):
+    print('ok')
+else:
+    print('bad')
+PY
+)"
+case "$ENC_STATE" in
+    ok) ok "偶遇事件带 a/b/place" ;;
+    missing) ok "还没有偶遇（正常：两人没在同一拍先后到场）" ;;
+    *) bad "偶遇事件缺字段" "$ENC_STATE" ;;
+esac
+# 9.4 检查点：新字段有就核，旧检查点不该因为少字段而报错
+CK_DAY="$(printf '%s' "$CK_JSON" | jget "d['days'][0] if d.get('days') else None")"
+if [ "$CK_DAY" != "None" ] && [ -n "$CK_DAY" ]; then
+    if grep -q '"encounters"' "$ROOT/worlds/$WORLD/checkpoints/$CK_DAY.json" 2>/dev/null; then
+        ok "检查点带 encounters 字段"
+    else
+        ok "检查点无 encounters（旧检查点，兼容）"
+    fi
+else
+    ok "还没有检查点（第一次日结之前正常）"
+fi
+# 9.5 每日提示：记过 hintDay 就核形状，没记过说明还没跑过回合或当天已提示
+HINT_JSON="$ROOT/worlds/$WORLD/homes/$FIRST_ID/commitments.json"
+if [ -f "$HINT_JSON" ] && grep -q '"hintDay"' "$HINT_JSON" 2>/dev/null; then
+    HINT_DAY="$(python3 - "$HINT_JSON" <<'PY'
+import json, sys
+try:
+    print(json.load(open(sys.argv[1], encoding='utf-8')).get('hintDay') or '')
+except Exception:
+    print('')
+PY
+)"
+    case "$HINT_DAY" in
+        [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]) ok "每日提示记了 hintDay（$HINT_DAY）" ;;
+        *) bad "hintDay 形状不对" "$HINT_DAY" ;;
+    esac
+else
+    ok "还没有每日提示记录（commitments 不存在或没提示过）"
+fi
 
 summary

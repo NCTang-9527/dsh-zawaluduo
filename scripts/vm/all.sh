@@ -14,7 +14,7 @@ FAILED_STEP=""
 
 step() { printf '\n######## %s ########\n' "$1"; }
 
-step "1/4 单元测试"
+step "1/5 单元测试"
 if (cd "$REPO" && node --test --test-isolation=none \
     tests/world.test.mjs tests/world-p0.test.mjs tests/gateway-paths.test.mjs \
     tests/timetable.test.mjs tests/roster.test.mjs tests/checkpoint.test.mjs \
@@ -27,25 +27,32 @@ else
     FAILED_STEP="$FAILED_STEP 单测"
 fi
 
-step "2/4 重启 DSH 与世界服务"
+step "2/5 重启 DSH 与世界服务"
 if bash ./restart.sh; then
     :
 else
     FAILED_STEP="$FAILED_STEP 重启"
 fi
 
-step "3/4 冒烟"
+step "3/5 冒烟"
 if (cd "$REPO" && node scripts/smoke-test.mjs --root "$ROOT" --world "$WORLD" --base "$VM_BASE" 2>&1 | tail -12); then
     :
 else
     FAILED_STEP="$FAILED_STEP 冒烟"
 fi
 
-step "4/4 验收检查"
+step "4/5 验收检查"
 if bash ./check.sh; then
     :
 else
     FAILED_STEP="$FAILED_STEP 验收"
+fi
+
+step "5/5 路由探针（只读，抓「重启后才炸」的 500）"
+if bash ./routes.sh; then
+    :
+else
+    FAILED_STEP="$FAILED_STEP 路由探针"
 fi
 
 if [ "${BEAT:-0}" = "1" ]; then

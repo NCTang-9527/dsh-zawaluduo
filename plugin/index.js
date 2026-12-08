@@ -28,7 +28,7 @@ import { randomBytes } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { createConnection } from 'node:net';
 import { homedir } from 'node:os';
-import { extname, join, resolve, sep, dirname } from 'node:path';
+import { basename, extname, join, resolve, sep, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import {
@@ -43,8 +43,8 @@ import {
 } from './lib/roster.mjs';
 import {
     activeDays, buildFacts, checkpointDays, hasCheckpoint, readCheckpoint,
-    readDiary as readDiaryFile, renderFacts, renderFactsForAgent, shouldCheckpointOnPressure,
-    staleCheckpoints, writeCheckpoint,
+    readDiary as readDiaryFile, relativeDayWord, renderFacts, renderFactsForAgent,
+    shouldCheckpointOnPressure, staleCheckpoints, writeCheckpoint,
 } from './lib/checkpoint.mjs';
 import {
     DEFAULT_AUTO_RECONNECT, DEFAULT_RECONNECT_LIMIT, HEALTH,
@@ -60,7 +60,45 @@ import {
     SUMMARY_KINDS, buildTurnFacts, packForPrompt, readSummaryForPrompt, renderTurnSummary,
     summaryName,
 } from './lib/turn-summary.mjs';
-import { openPromises, renderPromisesForPrompt } from '../gateway/promises.mjs';
+import { markHintShown, readPromises, renderDailyPromiseHint } from '../gateway/promises.mjs';
+import {
+    backupDir as layoutBackupDir,
+    chronicleDir as layoutChronicleDir,
+    chronicleFile as layoutChronicleFile,
+    chronicleStateFile as layoutChronicleStateFile,
+    dataDir as layoutDataDir,
+    deadLetterFile as layoutDeadLetterFile,
+    diaryFile as layoutDiaryFile,
+    fogMarkerFile as layoutFogMarkerFile,
+    homeDir as layoutHomeDir,
+    homeFile as layoutHomeFile,
+    homesDirOf as layoutHomesDir,
+    logDir as layoutLogDir,
+    postsFile as layoutPostsFile,
+    rootConfigFile as layoutRootConfigFile,
+    rootSettingsFile as layoutRootSettingsFile,
+    rosterFile as layoutRosterFile,
+    runFile as layoutRunFile,
+    serviceLogFile as layoutServiceLogFile,
+    seenFile as layoutSeenFile,
+    spendFile as layoutSpendFile,
+    trashDir as layoutTrashDir,
+    trashEntry as layoutTrashEntry,
+    turnSummaryDir as layoutTurnSummaryDir,
+    turnSummaryFile as layoutTurnSummaryFile,
+    turnFile as layoutTurnFile,
+    usageFile as layoutUsageFile,
+    legacySlotsFile as layoutLegacySlotsFile,
+    workspaceDir as layoutWorkspaceDir,
+    parseHomePath,
+    sharedDir as layoutSharedDir,
+    sharedFile as layoutSharedFile,
+    worldDir as layoutWorldDir,
+    worldFile as layoutWorldFile,
+    worldMetaFile as layoutWorldMetaFile,
+    worldsDir as layoutWorldsDir,
+    isValidDay,
+} from './lib/layout.mjs';
 import { RELATION_WINDOW_DAYS, buildRelations, renderRelations } from './lib/relations.mjs';
 import { appendSay, readSays, renderSaysForDiary } from './lib/says.mjs';
 import { rotatedMeta, shouldRotateSession } from './lib/session-rotate.mjs';
@@ -120,15 +158,15 @@ function isAllowedPath(target) {
 
 function worldsRoot() {
     const root = baseRoot();
-    return root ? join(root, 'worlds') : undefined;
+    return root ? layoutWorldsDir(root) : undefined;
 }
 
 function worldDir(id) {
-    return join(worldsRoot(), id);
+    return layoutWorldDir(baseRoot(), id);
 }
 
 function agentDir(world, agent) {
-    return join(worldDir(world), 'homes', agent);
+    return layoutHomeDir(baseRoot(), world, agent);
 }
 
 function validId(value) {
@@ -172,24 +210,26 @@ function createAgentLayout(world, id, name, model) {
     for (const dir of ['private', 'public/album', 'public/notes', 'public/guestbook', 'outbox', 'diary', 'space', '.dsh', 'workspace'])
         mkdirSync(join(home, dir), { recursive: true });
     const now = new Date().toISOString();
-    if (!existsSync(join(home, 'agent.json')))
-        writeFileSync(join(home, 'agent.json'), JSON.stringify({
+    // 这个函数里已经有 `world` / `id`，直接用 layout 的 (root, world, agent) 形式
+    const homePath = (name) => layoutHomeFile(root, world, id, name);
+    if (!existsSync(homePath('agent.json')))
+        writeFileSync(homePath('agent.json'), JSON.stringify({
             schemaVersion: 2, id, name: name || id, color: '#c9a227', role: 'resident', createdAt: now,
             ...(model ? { model } : {}),
         }, null, 2) + '\n');
-    if (!existsSync(join(home, 'persona.md')))
-        writeFileSync(join(home, 'persona.md'), `# ${name || id}\n\n（在这里写她是谁。）\n`);
-    if (!existsSync(join(home, 'who.md')))
-        writeFileSync(join(home, 'who.md'), `# ${name || id}\n\n名字：${name || id}\n称呼：\n一句话：\n`);
+    if (!existsSync(homePath('persona.md')))
+        writeFileSync(homePath('persona.md'), `# ${name || id}\n\n（在这里写她是谁。）\n`);
+    if (!existsSync(homePath('who.md')))
+        writeFileSync(homePath('who.md'), `# ${name || id}\n\n名字：${name || id}\n称呼：\n一句话：\n`);
     // prompt.md 必须先落地：控制台的「提示词」页 GET/PUT 都按文件存在判断，
     // 少了这个文件那一页会 404（和当初漏写 token 是同一类同源 bug）。
-    if (!existsSync(join(home, 'prompt.md')))
-        writeFileSync(join(home, 'prompt.md'), `# 你眼里的世界\n\n（她自己的视角：规则、地名、人物。会写进系统提示。）\n`);
+    if (!existsSync(homePath('prompt.md')))
+        writeFileSync(homePath('prompt.md'), `# 你眼里的世界\n\n（她自己的视角：规则、地名、人物。会写进系统提示。）\n`);
     const token = randomBytes(24).toString('hex');
     mkdirSync(join(root, 'tokens'), { recursive: true });
     writeFileSync(join(root, 'tokens', `${id}.token`), token + '\n', { mode: 0o600 });
-    writeFileSync(join(home, '.gateway-token'), token + '\n', { mode: 0o600 });
-    return { id, name: name || id, token, home, workspace: join(home, 'workspace') };
+    writeFileSync(homePath('.gateway-token'), token + '\n', { mode: 0o600 });
+    return { id, name: name || id, token, home, workspace: layoutWorkspaceDir(root, world, id) };
 }
 
 function listWorlds() {
@@ -204,7 +244,7 @@ function listWorlds() {
 }
 
 function listAgents(world) {
-    const dir = join(worldDir(world), 'homes');
+    const dir = layoutHomesDir(baseRoot(), world);
     if (!existsSync(dir))
         return [];
     return readdirSync(dir, { withFileTypes: true })
@@ -219,7 +259,7 @@ function listAgents(world) {
 }
 
 function worldMeta(world) {
-    const meta = readJson(join(worldDir(world), 'world.json')) ?? {};
+    const meta = readJson(layoutWorldMetaFile(baseRoot(), world)) ?? {};
     return {
         id: world,
         name: typeof meta.name === 'string' ? meta.name : world,
@@ -230,7 +270,7 @@ function worldMeta(world) {
 }
 
 function setWorldState(world, state) {
-    const file = join(worldDir(world), 'world.json');
+    const file = layoutWorldMetaFile(baseRoot(), world);
     const meta = readJson(file) ?? {};
     writeFileSync(file, JSON.stringify({ ...meta, state, stateAt: new Date().toISOString() }, null, 2) + '\n', 'utf8');
 }
@@ -241,9 +281,10 @@ function removeAgentData(world, agent) {
     const home = agentDir(world, agent);
     if (!root || !existsSync(home))
         return false;
-    mkdirSync(join(root, 'trash'), { recursive: true });
+    mkdirSync(layoutTrashDir(root), { recursive: true });
+    // 回收站名字里带冒号会被 Windows 拒绝：先把 ISO 时间里的 `:` 与 `.` 换成 `-`
     const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-    renameSync(home, join(root, 'trash', `${world}-${agent}-${stamp}`));
+    renameSync(home, layoutTrashEntry(root, world, agent, stamp));
     const token = join(root, 'tokens', `${agent}.token`);
     if (existsSync(token))
         rmSync(token, { force: true });
@@ -275,11 +316,11 @@ function firstExisting(candidates) {
 }
 
 function runFile(world, service) {
-    return join(baseRoot(), 'run', `${world}.${service}.json`);
+    return layoutRunFile(baseRoot(), world, service);
 }
 
 function logFile(world, service) {
-    return join(baseRoot(), 'logs', `${world}.${service}.log`);
+    return layoutServiceLogFile(baseRoot(), world, service);
 }
 
 function readPidRecord(world, service) {
@@ -356,8 +397,8 @@ function servicesConfig(world) {
     const root = baseRoot();
     if (!root)
         return { commands: [] };
-    const rootLevel = readJson(join(root, 'services.json')) ?? {};
-    const worldLevel = readJson(join(worldDir(world), 'services.json')) ?? {};
+    const rootLevel = readJson(layoutRootConfigFile(root, 'services.json')) ?? {};
+    const worldLevel = readJson(worldPath(world, 'services.json')) ?? {};
     const commands = [
         ...(Array.isArray(rootLevel.commands) ? rootLevel.commands : []),
         ...(Array.isArray(worldLevel.commands) ? worldLevel.commands : []),
@@ -381,8 +422,8 @@ function detectServices(world) {
     const gateway = config.gateway && typeof config.gateway === 'object' ? config.gateway : {};
     const gatewayConfig = firstExisting([
         resolveMaybe(gateway.config),
-        join(root, 'gateway.json'),
-        join(worldDir(world), 'gateway.json'),
+        layoutRootConfigFile(root, 'gateway.json'),
+        worldPath(world, 'gateway.json'),
         join(worldDir(world), 'gateway', 'config.json'),
     ]);
     const gatewayScript = firstExisting([
@@ -450,8 +491,8 @@ function detectServices(world) {
     const moments = config.moments && typeof config.moments === 'object' ? config.moments : {};
     const momentsConfig = firstExisting([
         resolveMaybe(moments.config),
-        join(root, 'moments.json'),
-        join(worldDir(world), 'moments.json'),
+        layoutRootConfigFile(root, 'moments.json'),
+        worldPath(world, 'moments.json'),
     ]);
     const momentsScript = firstExisting([
         resolveMaybe(moments.script),
@@ -827,7 +868,7 @@ function isHiddenPath(relPath) {
 
 function scopeRoot(world, scope, agent) {
     if (scope === 'world')
-        return join(worldDir(world), 'shared');
+        return layoutSharedDir(baseRoot(), world);
     if (scope === 'agent' && validId(agent))
         return agentDir(world, agent);
     return undefined;
@@ -909,9 +950,9 @@ const ROOM_IDENTITY_FILES = new Set(['我是谁.md', 'who.md', 'persona.md', 'pr
 /** 世界层的内容：设定（lore）、房间（room 顶层 md），并把身份文件挑出来 */
 function worldFileList(world) {
     const lore = [];
-    listMarkdown(join(worldDir(world), 'shared', 'lore'), 'lore', 0, lore, 'lore');
+    listMarkdown(layoutSharedFile(baseRoot(), world, 'lore'), 'lore', 0, lore, 'lore');
     const room = [];
-    listMarkdown(join(worldDir(world), 'shared', 'room'), 'room', 0, room, 'room', 0);
+    listMarkdown(layoutSharedFile(baseRoot(), world, 'room'), 'room', 0, room, 'room', 0);
     const roomDocs = [];
     const roomIgnored = [];
     for (const item of room) {
@@ -925,7 +966,7 @@ function worldFileList(world) {
 
 /** 世界主文件（shared/world.md）：可能还没写 */
 function worldDocInfo(world) {
-    const file = join(worldDir(world), 'shared', 'world.md');
+    const file = layoutSharedFile(baseRoot(), world, 'world.md');
     let bytes = 0;
     try {
         if (existsSync(file))
@@ -940,10 +981,10 @@ function worldDocInfo(world) {
 const CHRONICLE_DAY = /^\d{4}-\d{2}-\d{2}$/;
 
 function chronicleDir(world) {
-    return join(worldDir(world), 'chronicle');
+    return layoutChronicleDir(baseRoot(), world);
 }
 function chronicleFile(world, day) {
-    return join(chronicleDir(world), `${day}.md`);
+    return layoutChronicleFile(baseRoot(), world, day);
 }
 /** 有编年史的日子，新的在前。 */
 function chronicleDays(world) {
@@ -980,7 +1021,7 @@ function appendChronicle(world, entry) {
     if (entry.refs)
         lines.push(`- 证据：${entry.refs}`);
     writeFileSync(file, head + lines.join('\n') + '\n', 'utf8');
-    writeFileSync(join(dir, '.state.json'), JSON.stringify({ lastDay: entry.day, updatedAt: new Date().toISOString() }, null, 2) + '\n', 'utf8');
+    writeFileSync(layoutChronicleStateFile(baseRoot(), world), JSON.stringify({ lastDay: entry.day, updatedAt: new Date().toISOString() }, null, 2) + '\n', 'utf8');
     return file;
 }
 
@@ -1002,7 +1043,7 @@ function fileList(world, scope, agent) {
 // ---------- 说说 ----------
 
 function postsFile(world, agent) {
-    return join(agentDir(world, agent), 'space', 'posts.jsonl');
+    return layoutPostsFile(baseRoot(), world, agent);
 }
 
 function readPosts(world, agent) {
@@ -1056,7 +1097,7 @@ function deletePost(world, agent, index) {
 // ---------- 日记 ----------
 
 function listDiary(world, agent) {
-    const dir = join(agentDir(world, agent), 'diary');
+    const dir = layoutHomeFile(baseRoot(), world, agent, 'diary');
     if (!existsSync(dir))
         return [];
     const days = [];
@@ -1078,9 +1119,9 @@ function listDiary(world, agent) {
 }
 
 function readDiary(world, agent, date) {
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(date))
+    if (!isValidDay(date))
         return undefined;
-    return readText(join(agentDir(world, agent), 'diary', `${date}.md`));
+    return readText(layoutDiaryFile(baseRoot(), world, agent, date));
 }
 
 // ---------- 图片 ----------
@@ -1123,10 +1164,18 @@ function walkPhotos(root, limit) {
     return found;
 }
 
+/** 角色相册目录：`<home>/public/album`（photoList 与 servePhoto 共用一处）。 */
+function agentAlbumDir(world, agent) {
+    return layoutHomeFile(baseRoot(), world, agent, 'public/album');
+}
+
+/** 世界的共享房间：`<world>/shared/room`。 */
+function sharedRoomDir(world) {
+    return layoutSharedFile(baseRoot(), world, 'room');
+}
+
 function photoList(world, scope, agent) {
-    const root = scope === 'agent'
-        ? join(agentDir(world, agent), 'public', 'album')
-        : join(worldDir(world), 'shared', 'room');
+    const root = scope === 'agent' ? agentAlbumDir(world, agent) : sharedRoomDir(world);
     if (!existsSync(root))
         return [];
     const base = resolve(root);
@@ -1223,9 +1272,8 @@ function authorizeRequest(ctx, req, res) {
 }
 
 function servePhoto(req, res, world, scope, agent, relPath) {
-    const root = scope === 'agent'
-        ? join(agentDir(world, agent), 'public', 'album')
-        : join(worldDir(world), 'shared', 'room');
+    // 相册：角色自己的 `public/album`，或世界的 `shared/room`（与 `photoList` 同源）
+    const root = scope === 'agent' ? agentAlbumDir(world, agent) : sharedRoomDir(world);
     const target = safeJoin(resolve(root), relPath);
     if (!target || !IMAGE_EXT.has(extname(target).toLowerCase()) || !existsSync(target)) {
         sendJson(res, 404, { error: 'not found' });
@@ -1247,7 +1295,7 @@ function servePhoto(req, res, world, scope, agent, relPath) {
 
 /** 建工作区 + 会话，并把会话挂进工作区；DSH 服务不在时返回空 */
 async function createAgentSession(ctx, home, name, presetId = 'zawaluduo', model, options = {}) {
-    const workspacePath = join(home, 'workspace');
+    const workspacePath = layoutWorkspaceDir(baseRoot(), world, agent);
     mkdirSync(workspacePath, { recursive: true });
     const registry = ctx.get('workspaceRegistry');
     const sessions = ctx.get('sessionController');
@@ -1377,7 +1425,7 @@ function localDay(date = new Date()) {
     catch { return date.toISOString().slice(0, 10); }
 }
 function settingsFile() {
-    return join(baseRoot(), 'settings.json');
+    return layoutRootSettingsFile(baseRoot());
 }
 function loadSettings() {
     const raw = readJson(settingsFile()) ?? {};
@@ -1439,7 +1487,7 @@ function stepCost(usage, model, at = new Date()) {
     return (n(usage.cacheReadTokens) * price.hit[peak] + n(usage.inputTokens) * price.miss[peak] + n(usage.outputTokens) * price.out[peak]) / 1e6;
 }
 function spendFile() {
-    return join(baseRoot(), 'data', 'spend.json');
+    return layoutSpendFile(baseRoot());
 }
 function readSpend() {
     const raw = readJson(spendFile()) ?? {};
@@ -1448,39 +1496,13 @@ function readSpend() {
 /** 从会话 cwd 反推 `{ world, agent }`：cwd 必须在 `<root>/worlds/<world>/homes/<agent>/…` 下。 */
 function worldHomeOfSession(session) {
     const cwd = session && session.header && session.header.cwd;
-    const root = baseRoot();
-    if (typeof cwd !== 'string' || !root)
-        return undefined;
-    try {
-        const base = resolve(join(root, 'worlds'));
-        const target = resolve(cwd);
-        if (!target.startsWith(base + sep))
-            return undefined;
-        const parts = target.slice(base.length + 1).split(/[\\/]/);
-        const [world, marker, agent] = parts;
-        if (!validId(world) || marker !== 'homes' || !validId(agent))
-            return undefined;
-        return { world, agent };
-    }
-    catch {
-        return undefined;
-    }
+    return parseHomePath(baseRoot(), cwd);
 }
 
 /** 只记这个世界里「角色家」会话的花费：工作区要在 <root>/worlds/.../homes/ 下面（观察者会话不算）。 */
 function isWorldSession(session) {
     const cwd = session && session.header && session.header.cwd;
-    const root = baseRoot();
-    if (typeof cwd !== 'string' || !root)
-        return false;
-    try {
-        const base = resolve(join(root, 'worlds')).toLowerCase();
-        const path = resolve(cwd).toLowerCase();
-        return path.startsWith(base) && /[\\/]homes[\\/]/.test(path);
-    }
-    catch {
-        return false;
-    }
+    return parseHomePath(baseRoot(), cwd) !== undefined;
 }
 function addSpend(usage, model) {
     if (!baseRoot())
@@ -1488,14 +1510,14 @@ function addSpend(usage, model) {
     const day = localDay();
     const now = readSpend();
     const yuan = (now.day === day ? now.yuan : 0) + stepCost(usage, model);
-    mkdirSync(join(baseRoot(), 'data'), { recursive: true });
+    mkdirSync(layoutDataDir(baseRoot()), { recursive: true });
     writeFileAtomic(spendFile(), JSON.stringify({ day, yuan: Math.round(yuan * 1e6) / 1e6 }, null, 2) + '\n');
 }
 
 // ---------- Token 账（T2.7） ----------
 
 function usageFile() {
-    return join(baseRoot(), 'data', 'usage.json');
+    return layoutUsageFile(baseRoot());
 }
 
 /**
@@ -1522,7 +1544,7 @@ function addUsageUsage(usage, agent) {
         return;
     const today = readUsage();
     const next = addUsage({ day: today.day, world: today.world, residents: today.residents }, usage, agent);
-    mkdirSync(join(baseRoot(), 'data'), { recursive: true });
+    mkdirSync(layoutDataDir(baseRoot()), { recursive: true });
     writeFileAtomic(usageFile(), JSON.stringify({
         day: today.day,
         world: next.world,
@@ -1573,16 +1595,10 @@ function checkpointOnPressure(ctx, session, day) {
         }))
             return undefined;
         // 找出这段会话属于哪个世界：cwd 在 worlds/<id>/homes/ 下
-        const cwd = session && session.header && session.header.cwd;
-        const root = baseRoot();
-        if (typeof cwd !== 'string' || !root)
+        const found = parseHomePath(baseRoot(), session && session.header && session.header.cwd);
+        if (!found)
             return undefined;
-        const worldsRootPath = resolve(join(root, 'worlds'));
-        const rel = resolve(cwd).slice(worldsRootPath.length + 1).split(/[\\/]/);
-        const world = rel[0];
-        if (!world || !validId(world))
-            return undefined;
-        return writeDailyCheckpoint(world, day ?? localDay(), 'pressure');
+        return writeDailyCheckpoint(found.world, day ?? localDay(), 'pressure');
     }
     catch {
         return undefined;
@@ -1695,7 +1711,7 @@ async function tryReconnectSession(ctx, world, agent, meta, home) {
     try {
         const registry = ctx.get('workspaceRegistry');
         if (registry && typeof registry.list === 'function') {
-            const expected = resolve(join(home, 'workspace'));
+            const expected = resolve(layoutWorkspaceDir(baseRoot(), world, agent));
             const record = registry.list().find((item) => {
                 try {
                     return resolve(item.path) === expected;
@@ -1731,7 +1747,7 @@ async function sessionHealthReport(ctx, world) {
     const out = [];
     for (const item of listAgents(world)) {
         const home = agentDir(world, item.id);
-        const meta = readJsonSafe(join(home, 'agent.json')) ?? {};
+        const meta = readJsonSafe(layoutHomeFile(baseRoot(), world, item.id, 'agent.json')) ?? {};
         let status;
         try {
             status = await sessionStatus(ctx, home, meta);
@@ -1872,7 +1888,7 @@ async function runClockLocked(ctx, options, settings, day) {
 
         for (const item of agents) {
             const home = agentDir(world, item.id);
-            const meta = readJson(join(home, 'agent.json')) ?? {};
+            const meta = readJson(layoutHomeFile(baseRoot(), world, item.id, 'agent.json')) ?? {};
             // 未激活的居民不叫醒：没住进来就没有日记要写，也不该产生花费
             if (!isActivated(meta)) {
                 recordEntry(baseRoot(), world, slotKey, item.id, {
@@ -1904,7 +1920,7 @@ async function runClockLocked(ctx, options, settings, day) {
                 continue;
             }
             // 开总结回合：kind='summary' → 引擎只放行总结/写日记，不发 AP
-            const file = worldPath(world, join('turns', `${item.id}.json`));
+            const file = layoutTurnFile(baseRoot(), world, item.id);
             const previous = readJsonSafe(file);
             if (!options.force && previous && previous.closedAt && previous.slotKey === slotKey) {
                 recordEntry(baseRoot(), world, slotKey, item.id, {
@@ -2015,7 +2031,7 @@ async function rotateSessionsForWorld(ctx, world, day, results, settings) {
         if (!done.has(item.id))
             continue;
         const home = agentDir(world, item.id);
-        const meta = readJson(join(home, 'agent.json')) ?? {};
+        const meta = readJson(layoutHomeFile(baseRoot(), world, item.id, 'agent.json')) ?? {};
         if (!shouldRotateSession({ enabled: true, summaryOk: true, activated: isActivated(meta) }))
             continue;
         try {
@@ -2029,7 +2045,7 @@ async function rotateSessionsForWorld(ctx, world, day, results, settings) {
                 workspaceId: fresh.workspaceId,
                 at: new Date().toISOString(),
             });
-            writeFileAtomic(join(home, 'agent.json'), JSON.stringify(next, null, 2) + '\n');
+            writeFileAtomic(layoutHomeFile(baseRoot(), world, item.id, 'agent.json'), JSON.stringify(next, null, 2) + '\n');
             out.push({ world, agent: item.id, ok: true, sessionId: fresh.sessionId, previous: meta.sessionId ?? null });
             try {
                 ctx.logger?.info?.(`dsh-zawaluduo: ${item.id} 的会话已轮换（${String(meta.sessionId).slice(0, 18)}… → ${String(fresh.sessionId).slice(0, 18)}…）`);
@@ -2110,7 +2126,7 @@ async function withTurnLock(task) {
 }
 
 function slotsFile() {
-    return join(baseRoot(), 'data', 'slots.json');
+    return layoutLegacySlotsFile(baseRoot());
 }
 function readJsonSafe(file) {
     try { return JSON.parse(stripBom(readFileSync(file, 'utf8'))); } catch { return undefined; }
@@ -2147,11 +2163,13 @@ function markSlot(day, time, agent) {
     const list = new Set(all[key] ?? []);
     list.add(agent);
     all[key] = [...list];
-    mkdirSync(join(baseRoot(), 'data'), { recursive: true });
+    mkdirSync(layoutDataDir(baseRoot()), { recursive: true });
     writeFileAtomic(slotsFile(), JSON.stringify(all, null, 2) + '\n');
 }
 function worldPath(world, rel) {
-    return join(worldDir(world), rel);
+    // T11.5：世界级文件只有 `WORLD_FILE` 里那几个（白名单），别的路径走 layout 的具名函数。
+    // 以前这里是 `join(worldDir(world), rel)`，谁都能传任意名字，等于没有约束。
+    return layoutWorldFile(baseRoot(), world, rel);
 }
 /**
  * 读未读留言。
@@ -2163,7 +2181,7 @@ const UNREAD_LIMIT = 3;
 const UNREAD_CHARS = 200;
 
 function readUnread(world, agent) {
-    const file = join(agentDir(world, agent), 'inbox.jsonl');
+    const file = layoutHomeFile(baseRoot(), world, agent, 'inbox.jsonl');
     if (!existsSync(file))
         return [];
     try {
@@ -2187,7 +2205,7 @@ function primaryAgentOfWorld(world) {
 
 /** 「她上一次真的有过回合」存在这里（T3 · Q3）。 */
 function seenFile(world) {
-    return worldPath(world, 'seen.json');
+    return layoutSeenFile(baseRoot(), world);
 }
 
 /**
@@ -2343,7 +2361,7 @@ function timeBlockFor(world, agent, now = new Date(), options = {}) {
 /** 同一次雾只记一条编年史；键用「上一次醒着」的时刻。 */
 function logFogOnce(world, since, gapMs, now) {
     try {
-        const marker = worldPath(world, 'fog.json');
+        const marker = layoutFogMarkerFile(baseRoot(), world);
         const key = String(since ?? '');
         const state = readJsonSafe(marker) ?? {};
         if (state.lastSince === key)
@@ -2370,7 +2388,7 @@ function logFogOnce(world, since, gapMs, now) {
  */
 function ensureCityLord(world) {
     try {
-        const file = worldPath(world, join('shared', 'world.md'));
+        const file = layoutSharedFile(baseRoot(), world, 'world.md');
         const current = readTextSafe(file);
         const merged = mergeCityLordSection(current);
         if (!merged.changed)
@@ -2419,7 +2437,7 @@ function readJsonLines(file) {
  */
 function writeTurnSummary(world, agent) {
     try {
-        const file = worldPath(world, join('turns', `${agent}.json`));
+        const file = layoutTurnFile(baseRoot(), world, agent);
         const turn = readJsonSafe(file);
         if (!turn || !turn.closedAt || !SUMMARY_KINDS.has(turn.kind))
             return undefined;
@@ -2434,8 +2452,8 @@ function writeTurnSummary(world, agent) {
             turn: { ...turn, day },
             events: readJsonLines(worldPath(world, 'events.jsonl')).filter(ofDay),
             ledger: readJsonLines(worldPath(world, 'ledger.jsonl')).filter(ofDay),
-            inbox: readJsonLines(join(agentDir(world, agent), 'inbox.jsonl')),
-            status: readJsonSafe(join(agentDir(world, agent), 'status.json')) ?? {},
+            inbox: readJsonLines(layoutHomeFile(baseRoot(), world, agent, 'inbox.jsonl')),
+            status: readJsonSafe(layoutHomeFile(baseRoot(), world, agent, 'status.json')) ?? {},
             placeName: (id) => places.get(id) ?? id,
             now: Date.parse(turn.closedAt),
         });
@@ -2444,9 +2462,9 @@ function writeTurnSummary(world, agent) {
         const name = summaryName({ ...turn, day });
         if (!name)
             return undefined;
-        const dir = join(agentDir(world, agent), 'turns');
+        const dir = layoutTurnSummaryDir(baseRoot(), world, agent);
         mkdirSync(dir, { recursive: true });
-        writeFileAtomic(join(dir, name), `${renderTurnSummary(facts)}\n`);
+        writeFileAtomic(layoutTurnSummaryFile(baseRoot(), world, agent, name), `${renderTurnSummary(facts)}\n`);
         return name;
     }
     catch {
@@ -2463,7 +2481,7 @@ function backfillTurnSummaries() {
     const done = [];
     for (const world of listWorlds()) {
         for (const item of listAgents(world)) {
-            const turn = readJsonSafe(worldPath(world, join('turns', `${item.id}.json`)));
+            const turn = readJsonSafe(layoutTurnFile(baseRoot(), world, item.id));
             if (!turn || !turn.closedAt || !SUMMARY_KINDS.has(turn.kind))
                 continue;
             if ((turn.day || day) !== day)
@@ -2471,7 +2489,7 @@ function backfillTurnSummaries() {
             const name = summaryName({ ...turn, day });
             if (!name)
                 continue;
-            if (existsSync(join(agentDir(world, item.id), 'turns', name)))
+            if (existsSync(layoutTurnSummaryFile(baseRoot(), world, item.id, name)))
                 continue;
             if (writeTurnSummary(world, item.id))
                 done.push(`${world}/${item.id}/${name}`);
@@ -2482,7 +2500,7 @@ function backfillTurnSummaries() {
 
 /** 今天还能注入的摘要（按文件名排序，旧的在前；空回合的已经被过滤掉）。 */
 function recentSummaries(world, agent) {
-    const dir = join(agentDir(world, agent), 'turns');
+    const dir = layoutTurnSummaryDir(baseRoot(), world, agent);
     const day = localDay();
     try {
         return readdirSync(dir)
@@ -2534,14 +2552,35 @@ function relationsBlock(world, agent) {
     }
 }
 
-/** 拼「你答应了什么」（T4.4）。只带未了结的，最多三条。 */
-function promisesBlock(world, agent) {
+/**
+ * 拼「你答应了什么」（T4.4b：每天一次提示，她自己查）。
+ *
+ * 以前每轮把三条承诺硬塞进提示词，等于旁白替她记事。现在只在**当天第一个真的跑起来的回合**
+ * 顶部放一行带数量的提示，其余回合什么都不加；要看是哪几件，她自己 `promise list`。
+ *
+ * 幂等靠 `commitments.json` 的 `hintDay`：消费点在 `runSlotLocked` 叫醒成功之后——
+ * 唤醒失败的那一拍不算「跑起来」，不该把当天的提示吃掉。
+ */
+function dailyPromiseHint(world, agent) {
     try {
-        return renderPromisesForPrompt(openPromises(agentDir(world, agent)), { today: localDay() });
+        const home = agentDir(world, agent);
+        const today = localDay();
+        const record = readPromises(home);
+        if (record.hintDay === today)
+            return '';
+        return renderDailyPromiseHint(record.items, { today });
     }
     catch {
         return '';
     }
+}
+
+/** 叫醒成功之后才记「今天提示过了」。 */
+function markDailyHint(world, agent, day) {
+    try {
+        markHintShown(agentDir(world, agent), { day });
+    }
+    catch { /* 记不住提示状态不该挡住回合 */ }
 }
 
 /**
@@ -2551,7 +2590,7 @@ function promisesBlock(world, agent) {
  * 它给控制台和观察者看没问题，但**不该整段进她的提示词**——那会让她知道别人今天去了哪。
  * 用户定的规矩：只知道镇上有谁；和对方有关的事必须自己经历过才知道。
  */
-function dayFactsBlock(world, agent) {
+function dayFactsBlock(world, agent, { includeEncounters = true } = {}) {
     try {
         const recent = checkpointDays(worldDir(world), 1)[0];
         const point = recent ? readCheckpoint(worldDir(world), recent) : undefined;
@@ -2560,7 +2599,12 @@ function dayFactsBlock(world, agent) {
             return '';
         const map = readJsonSafe(worldPath(world, 'map.json')) ?? { places: [] };
         const places = new Map((map.places ?? []).map((place) => [place.id, place.name]));
-        const text = renderFactsForAgent(point.facts, agent, { placeName: (id) => places.get(id) ?? id });
+        const text = renderFactsForAgent(point.facts, agent, {
+            placeName: (id) => places.get(id) ?? id,
+            // T4.5c：偶遇要带「昨天」；当天写的检查点（上下文压力触发）就带「今天」。
+            dayWord: relativeDayWord(recent, localDay()),
+            includeEncounters,
+        });
         return text ? `【${recent} 你这一天的记录】\n${text}` : '';
     }
     catch {
@@ -2571,8 +2615,8 @@ function dayFactsBlock(world, agent) {
 /** 拼回合提示词：位置、AP、米钱邮票、看到谁、几封信。 */function turnPrompt(world, agent, slot, turn) {
     const map = readJsonSafe(worldPath(world, 'map.json')) ?? { places: [], roads: [] };
     const presence = readJsonSafe(worldPath(world, 'presence.json')) ?? {};
-    const status = readJsonSafe(join(agentDir(world, agent), 'status.json')) ?? {};
-    const meta = readJsonSafe(join(agentDir(world, agent), 'agent.json')) ?? {};
+    const status = readJsonSafe(layoutHomeFile(baseRoot(), world, agent, 'status.json')) ?? {};
+    const meta = readJsonSafe(layoutHomeFile(baseRoot(), world, agent, 'agent.json')) ?? {};
     const here = presence[agent]?.place ?? turn.place;
     const place = (map.places ?? []).find((p) => p.id === here) ?? { id: here, name: here };
     const others = Object.entries(presence).filter(([id, p]) => id !== agent && p.place === here).map(([id]) => id);
@@ -2582,6 +2626,10 @@ function dayFactsBlock(world, agent) {
     // 我上一次是什么时候」，这是「她还活着」的最小证据，也是压缩掉上下文之后唯一
     // 还站在她这边的信息。
     lines.push(timeBlockFor(world, agent).text);
+    // T4.4b：每天第一行提示（只在当天第一个真正跑起来的回合出现，见 `dailyPromiseHint`）。
+    const promiseHint = dailyPromiseHint(world, agent);
+    if (promiseHint)
+        lines.push(promiseHint);
     lines.push(`你是 ${meta.name || agent}。位置：${place.name}。行动值：${turn.ap}。`);
     lines.push(`你现在：米 ${status.rice ?? 0} 袋，钱 ¥${status.money ?? 0}，邮票 ${status.stamps ?? 0} 张。`);
     // T4.1：她上一轮做过什么。日结轮换（T3.6）之后，新会话里只有这一条能证明「她昨天下午在场」。
@@ -2591,9 +2639,6 @@ function dayFactsBlock(world, agent) {
     const relations = relationsBlock(world, agent);
     if (relations)
         lines.push(relations);
-    const promises = promisesBlock(world, agent);
-    if (promises)
-        lines.push(promises);
     lines.push(others.length ? `你看到：${others.join('、')}。` : '你看到：没有人。');
     if (unread.length) {
         lines.push(`你有 ${unread.length} 条没看：`);
@@ -2602,7 +2647,7 @@ function dayFactsBlock(world, agent) {
     }
     lines.push('用 world 工具行动：state 看状态、look 看这里、go 移动、buy 买东西、talk 当面说话、letter 寄信、mail 收信、wait 用掉行动值、end 结束回合。');
     // T4.4：她答应别人的事要自己记下来——不记就永远不存在（见 34 §5.5 的边界说明）
-    lines.push('答应别人的事用 promise 记下来（add 记一条、done 标完成），不然到期会算失信。');
+    lines.push('答应别人的事用 promise 记下来（add 记一条、done 标完成、list 看全部），不然到期会算失信。');
     // T2.3 + T4.3：带上最近一份检查点，但**只带她自己那份**（按人过滤，见 dayFactsBlock）。
     // 这条以前带的是世界档案，于是她知道探针今天去了哪——那正是 T4.3 要削掉的。
     const dayFacts = dayFactsBlock(world, agent);
@@ -2625,8 +2670,8 @@ function dayFactsBlock(world, agent) {
 function userTurnPrompt(world, agent, text, turn) {
     const map = readJsonSafe(worldPath(world, 'map.json')) ?? { places: [] };
     const presence = readJsonSafe(worldPath(world, 'presence.json')) ?? {};
-    const status = readJsonSafe(join(agentDir(world, agent), 'status.json')) ?? {};
-    const meta = readJsonSafe(join(agentDir(world, agent), 'agent.json')) ?? {};
+    const status = readJsonSafe(layoutHomeFile(baseRoot(), world, agent, 'status.json')) ?? {};
+    const meta = readJsonSafe(layoutHomeFile(baseRoot(), world, agent, 'agent.json')) ?? {};
     const here = presence[agent]?.place ?? turn.place;
     const place = (map.places ?? []).find((p) => p.id === here) ?? { id: here, name: here };
     const unread = readUnread(world, agent);
@@ -2640,7 +2685,8 @@ function userTurnPrompt(world, agent, text, turn) {
     // 是新会话里的第一句话，她手上只有人设和这段事实。没有它，昨天买的米、
     // 昨天欠的那句话，她一概答不上来——而主人问的往往正是这些。
     // 只带事实摘要（几行、约 40 token），不带日记正文；而且只带**她自己那份**（T4.3）。
-    const dayFacts = dayFactsBlock(world, agent);
+    // T4.5c：对话回合**不带偶遇**——她是写信，不是过日子；信息已经够多。
+    const dayFacts = dayFactsBlock(world, agent, { includeEncounters: false });
     if (dayFacts)
         lines.push(dayFacts);
     // T4.1：写信的时候她也在「过日子」，上一轮做过什么同样该在手上。
@@ -2665,7 +2711,7 @@ function userTurnPrompt(world, agent, text, turn) {
 /** 把回合文件收尾（已有 closedAt 就不动）。 */
 function closeTurnFile(world, agent, reason) {
     try {
-        const file = worldPath(world, join('turns', `${agent}.json`));
+        const file = layoutTurnFile(baseRoot(), world, agent);
         const turn = readJsonSafe(file);
         if (!turn || turn.closedAt)
             return false;
@@ -2681,7 +2727,7 @@ function closeTurnFile(world, agent, reason) {
 
 /** 等回合结束（模型调 end/wait 或超时）。 */
 async function waitTurnClosed(world, agent, timeoutMs) {
-    const file = worldPath(world, join('turns', `${agent}.json`));
+    const file = layoutTurnFile(baseRoot(), world, agent);
     const deadline = Date.now() + timeoutMs;
     while (Date.now() < deadline) {
         await new Promise((resolve) => setTimeout(resolve, 1500));
@@ -2768,7 +2814,7 @@ async function runSlotLocked(ctx, slot, options = {}) {
         const { order, plan } = planBeat({
             agents,
             done: finished,
-            activated: (id) => isActivated(readJsonSafe(join(agentDir(world, id), 'agent.json')) ?? {}),
+            activated: (id) => isActivated(readJsonSafe(layoutHomeFile(baseRoot(), world, id, 'agent.json')) ?? {}),
             // 小钟不受当日**钱**额度限制（主人已明确要花这几次钱），但 token 上限照旧
             overBudget: isManual ? false : over,
         });
@@ -2810,7 +2856,7 @@ async function runSlotLocked(ctx, slot, options = {}) {
                 continue;
             }
             const home = agentDir(world, item.agent);
-            const meta = readJsonSafe(join(home, 'agent.json')) ?? {};
+            const meta = readJsonSafe(layoutHomeFile(baseRoot(), world, agents.find((a) => a.id === item.agent), 'agent.json')) ?? {};
             let session;
             try {
                 session = await sessionStatus(ctx, home, meta);
@@ -2846,7 +2892,7 @@ async function runSlotLocked(ctx, slot, options = {}) {
             const map = readJsonSafe(worldPath(world, 'map.json')) ?? { start: 'home' };
             const presence = readJsonSafe(worldPath(world, 'presence.json')) ?? {};
             const worldSettings = readJsonSafe(worldPath(world, 'settings.json')) ?? {};
-            const file = worldPath(world, join('turns', `${item.agent}.json`));
+            const file = layoutTurnFile(baseRoot(), world, item.agent);
             // 这一段回合的幂等键：同一天同一个钟点只算一次。
             // 引擎拿它做防重开——一个关掉的 slotKey 不许再开第二次，
             // 否则重试一次唤醒，同一个时间点就能白拿第二份满 AP（31 · T1.3）。
@@ -2898,6 +2944,8 @@ async function runSlotLocked(ctx, slot, options = {}) {
                     lastError = woke ? undefined : ((wake && wake.error) ?? 'wake-failed');
                     if (woke) {
                         opened = true;
+                        // T4.4b：真的叫醒了才算「当天第一个跑起来的回合」，这时才消费掉那行提示。
+                        markDailyHint(world, agent.id, day);
                         closed = await waitTurnClosed(world, agent.id, TURN_TIMEOUT_MS);
                     }
                     else {
@@ -3204,7 +3252,7 @@ function stripTitle(text) {
 
 function readPersonaFields(world, agent, meta) {
     const home = agentDir(world, agent);
-    const jsonFile = join(home, 'persona.json');
+    const jsonFile = layoutHomeFile(baseRoot(), world, agent, 'persona.json');
     if (existsSync(jsonFile)) {
         try {
             const parsed = JSON.parse(stripBom(readFileSync(jsonFile, 'utf8')));
@@ -3216,8 +3264,8 @@ function readPersonaFields(world, agent, meta) {
         catch { /* 落到迁移 */ }
     }
     // 迁移：从 who.md / persona.md 猜
-    const who = stripTitle(readText(join(home, 'who.md')));
-    const persona = stripTitle(readText(join(home, 'persona.md')));
+    const who = stripTitle(readText(layoutHomeFile(baseRoot(), world, agent, 'who.md')));
+    const persona = stripTitle(readText(layoutHomeFile(baseRoot(), world, agent, 'persona.md')));
     const fields = { 名字: meta.name || agent, 她是谁: '', 性格: '', 说话方式: '', 愿景: '', 补充: '' };
     for (const line of who.split('\n')) {
         const match = line.trim().match(/^(名字|称呼|一句话)[:：]\s*(.*)$/);
@@ -3254,9 +3302,9 @@ function savePersonaFields(world, agent, meta, fields) {
     const clean = {};
     for (const layer of PERSONA_LAYERS)
         clean[layer.key] = String(fields[layer.key] ?? '').slice(0, 8000);
-    writeFileSync(join(home, 'persona.json'), JSON.stringify(clean, null, 2) + '\n', 'utf8');
+    writeFileSync(layoutHomeFile(baseRoot(), world, agent, 'persona.json'), JSON.stringify(clean, null, 2) + '\n', 'utf8');
     const text = renderPersonaFields(clean);
-    writeFileSync(join(home, 'persona.md'), text, 'utf8');
+    writeFileSync(layoutHomeFile(baseRoot(), world, agent, 'persona.md'), text, 'utf8');
     return { fields: clean, text };
 }
 
@@ -3302,10 +3350,13 @@ function renderIdentity(home) {
     if (prompt)
         parts.push(`# 你眼里的世界\n\n${prompt}`);
     const worldRoot = dirname(dirname(home));
-    const world = readTextSafe(join(worldRoot, 'shared', 'world.md')).trim();
+    // 世界目录是 `<root>/worlds/<w>`：退两层拿根，再走 layout 取共享区
+    const layoutRoot = dirname(worldRoot);
+    const layoutWorld = basename(worldRoot);
+    const world = readTextSafe(layoutSharedFile(baseRoot() ?? layoutRoot, layoutWorld, 'world.md')).trim();
     if (world)
         parts.push(`# 世界\n\n${world}`);
-    const loreDir = join(worldRoot, 'shared', 'lore');
+    const loreDir = layoutSharedFile(baseRoot() ?? layoutRoot, layoutWorld, 'lore');
     if (existsSync(loreDir)) {
         try {
             const names = readdirSync(loreDir).filter((n) => n.endsWith('.md')).slice(0, 20);
@@ -4153,7 +4204,7 @@ export function apply(ctx) {
                     }
                     const world = String(url.searchParams.get('world') ?? 'default');
                     const home = agentDir(world, target);
-                    const turn = readJsonSafe(worldPath(world, join('turns', `${target}.json`))) ?? {};
+                    const turn = readJsonSafe(layoutTurnFile(baseRoot(), world, target)) ?? {};
                     const presence = readJsonSafe(worldPath(world, 'presence.json')) ?? {};
                     const map = readJsonSafe(worldPath(world, 'map.json')) ?? { places: [] };
                     const status = readJsonSafe(join(home, 'status.json')) ?? {};
@@ -4289,7 +4340,7 @@ export function apply(ctx) {
                         return;
                     }
                     const home = agentDir(targetWorld, targetAgent);
-                    const meta = readJson(join(home, 'agent.json'));
+                    const meta = readJson(layoutHomeFile(baseRoot(), targetWorld, targetAgent, 'agent.json'));
                     const status = await sessionStatus(ctx, home, meta ?? {});
                     if (!status.valid) {
                         sendJson(res, 409, { error: 'NO_SESSION', message: '没有可用的会话：' + (status.reason || 'missing') });
@@ -4322,7 +4373,7 @@ export function apply(ctx) {
                         sendJson(res, 404, { error: 'NOT_FOUND' });
                         return;
                     }
-                    const meta = readJson(join(home, 'agent.json')) ?? { id: targetAgent, name: targetAgent };
+                    const meta = readJson(layoutHomeFile(baseRoot(), targetWorld, targetAgent, 'agent.json')) ?? { id: targetAgent, name: targetAgent };
                     if (method === 'GET') {
                         const fields = readPersonaFields(targetWorld, targetAgent, meta);
                         sendJson(res, 200, { fields, layers: PERSONA_LAYERS, text: renderPersonaFields(fields) });
@@ -4330,7 +4381,7 @@ export function apply(ctx) {
                     }
                     const saved = savePersonaFields(targetWorld, targetAgent, meta, body.fields || body);
                     if (body.fields && body.fields.名字)
-                        writeFileSync(join(home, 'who.md'), `# ${body.fields.名字}\n\n${body.fields.她是谁 || ''}\n`, 'utf8');
+                        writeFileSync(layoutHomeFile(baseRoot(), targetWorld, targetAgent, 'who.md'), `# ${body.fields.名字}\n\n${body.fields.她是谁 || ''}\n`, 'utf8');
                     sendJson(res, 200, { ok: true, ...saved });
                     return;
                 }
@@ -4356,7 +4407,7 @@ export function apply(ctx) {
                         return;
                     }
                     const home = agentDir(targetWorld, targetAgent);
-                    const metaFile = join(home, 'agent.json');
+                    const metaFile = layoutHomeFile(baseRoot(), targetWorld, targetAgent, 'agent.json');
                     if (!existsSync(metaFile)) {
                         sendJson(res, 404, { error: 'NOT_FOUND' });
                         return;
@@ -4401,12 +4452,12 @@ export function apply(ctx) {
                     const registry = ctx.get('workspaceRegistry');
                     for (const item of (shouldWake ? listAgents(targetWorld) : [])) {
                         const home = agentDir(targetWorld, item.id);
-                        const meta = readJson(join(home, 'agent.json')) ?? { id: item.id, name: item.name };
+                        const meta = readJson(layoutHomeFile(baseRoot(), targetWorld, item.id, 'agent.json')) ?? { id: item.id, name: item.name };
                         // 已关联的会话：优先取工作区记录里的；没有就建一个
                         let ids = [];
                         try {
                             const record = registry && typeof registry.create === 'function'
-                                ? await registry.create(join(home, 'workspace'), meta.name || item.id)
+                                ? await registry.create(layoutWorkspaceDir(baseRoot(), targetWorld, item.id), meta.name || item.id)
                                 : undefined;
                             if (record && Array.isArray(record.sessionIds))
                                 ids = record.sessionIds.filter((id) => typeof id === 'string' && id);
@@ -4422,7 +4473,7 @@ export function apply(ctx) {
                                 const created = await createAgentSession(ctx, home, meta.name || item.id, 'zawaluduo', meta.model);
                                 if (created.sessionId) {
                                     ids = [created.sessionId];
-                                    writeFileSync(join(home, 'agent.json'), JSON.stringify({
+                                    writeFileSync(layoutHomeFile(baseRoot(), targetWorld, item.id, 'agent.json'), JSON.stringify({
                                         ...meta,
                                         workspaceId: created.workspaceId || meta.workspaceId,
                                         sessionId: created.sessionId,
@@ -4471,7 +4522,7 @@ export function apply(ctx) {
                     const sessions = ctx.get('sessionController');
                     for (const item of listAgents(targetWorld)) {
                         const home = agentDir(targetWorld, item.id);
-                        const meta = readJson(join(home, 'agent.json')) ?? { id: item.id };
+                        const meta = readJson(layoutHomeFile(baseRoot(), targetWorld, item.id, 'agent.json')) ?? { id: item.id };
                         let status;
                         try {
                             status = await sessionStatus(ctx, home, meta);
@@ -4576,7 +4627,7 @@ export function apply(ctx) {
                         return;
                     }
                     const home = agentDir(targetWorld, targetAgent);
-                    const meta = readJson(join(home, 'agent.json')) ?? { id: targetAgent };
+                    const meta = readJson(layoutHomeFile(baseRoot(), targetWorld, targetAgent, 'agent.json')) ?? { id: targetAgent };
                     const status = await sessionStatus(ctx, home, meta);
                     if (!status.valid || !status.id) {
                         sendJson(res, 409, { error: 'NO_SESSION' });
@@ -4619,11 +4670,11 @@ export function apply(ctx) {
                         return;
                     }
                     const home = agentDir(targetWorld, targetAgent);
-                    if (!existsSync(join(home, 'agent.json'))) {
+                    if (!existsSync(layoutHomeFile(baseRoot(), targetWorld, targetAgent, 'agent.json'))) {
                         sendJson(res, 404, { error: 'NOT_FOUND', message: '没有这个角色' });
                         return;
                     }
-                    const metaFile = join(home, 'agent.json');
+                    const metaFile = layoutHomeFile(baseRoot(), targetWorld, targetAgent, 'agent.json');
                     const meta = readJson(metaFile) ?? { id: targetAgent, name: targetAgent };
                     // 已经有能用会话：只叫醒她，不再开新会话（否则每点一次「再唤醒」就多一个）
                     const existing = await sessionStatus(ctx, home, meta);
@@ -4632,7 +4683,7 @@ export function apply(ctx) {
                         sendJson(res, 200, {
                             ok: wake.ok,
                             agent: targetAgent,
-                            workspace: join(home, 'workspace'),
+                            workspace: layoutWorkspaceDir(baseRoot(), world, agent),
                             workspaceId: meta.workspaceId,
                             sessionId: existing.id,
                             reused: true,
@@ -4673,7 +4724,7 @@ export function apply(ctx) {
                     sendJson(res, sessionId ? 201 : 500, {
                         ok: Boolean(sessionId),
                         agent: targetAgent,
-                        workspace: join(home, 'workspace'),
+                        workspace: layoutWorkspaceDir(baseRoot(), world, agent),
                         workspaceId,
                         sessionId,
                         woke,
@@ -4784,13 +4835,13 @@ export function apply(ctx) {
                         return;
                     }
                     const dir = worldDir(id);
-                    if (existsSync(join(dir, 'world.json'))) {
+                    if (existsSync(layoutWorldMetaFile(baseRoot(), id))) {
                         sendJson(res, 409, { error: 'ALREADY_EXISTS', message: '这个世界已经存在' });
                         return;
                     }
                     for (const sub of ['shared/lore', 'shared/room', 'shared/album', 'homes'])
                         mkdirSync(join(dir, sub), { recursive: true });
-                    writeFileSync(join(dir, 'world.json'), JSON.stringify({ schemaVersion: 2, id, name: name || id, createdAt: new Date().toISOString() }, null, 2) + '\n');
+                    writeFileSync(layoutWorldMetaFile(baseRoot(), id), JSON.stringify({ schemaVersion: 2, id, name: name || id, createdAt: new Date().toISOString() }, null, 2) + '\n');
                     // T3.4：建世界就把城主那一段写进 shared/world.md，居民一入住就有世界观。
                     ensureCityLord(id);
                     let createdAgent;
@@ -4954,13 +5005,13 @@ export function apply(ctx) {
                         return;
                     }
                     const home = agentDir(world, agent);
-                    if (!existsSync(join(home, 'agent.json'))) {
+                    if (!existsSync(layoutHomeFile(baseRoot(), world, agent, 'agent.json'))) {
                         sendJson(res, 404, { error: 'NOT_FOUND' });
                         return;
                     }
                     const meta = readJson(join(home, 'agent.json')) ?? { id: agent, name: agent };
                     const identity = renderIdentity(home);
-                    const firstLine = readTextSafe(join(home, 'who.md'))
+                    const firstLine = readTextSafe(layoutHomeFile(baseRoot(), world, agent, 'who.md'))
                         .split('\n').map((line) => line.replace(/^#+\s*/, '').trim()).find(Boolean) ?? '';
                     let attached = false;
                     let injectionError = identityErrors.get(meta.sessionId) ?? identityErrors.get(agent);

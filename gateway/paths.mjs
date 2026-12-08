@@ -11,6 +11,9 @@
  */
 import { join, resolve, sep } from 'node:path';
 
+// T11.5：`world:` 落在共享区、`town:` 落在别人家——这两个目录名归 layout 管
+import { homeDir as layoutHomeDir, sharedDir as layoutSharedDir } from '../plugin/lib/layout.mjs';
+
 /** 带 HTTP 状态码的错误；路由层直接拿来当响应。 */
 export function fail(status, error, message) {
     const err = new Error(message ?? error);
@@ -56,7 +59,7 @@ export function resolveScope(principal, logical, dirs) {
 
     const world = /^world:(.*)$/.exec(logical);
     if (world) {
-        return { base: join(dirs.worldDir, 'shared'), rel: world[1] ?? '', writable: principal.kind === 'owner', kind: 'world' };
+        return { base: sharedBase(dirs), rel: world[1] ?? '', writable: principal.kind === 'owner', kind: 'world' };
     }
 
     const town = /^town:([\w.-]+):(.*)$/.exec(logical);
@@ -64,10 +67,41 @@ export function resolveScope(principal, logical, dirs) {
         const [, other, rest = ''] = town;
         if (!rest.startsWith('public'))
             throw fail(403, 'NOT_PUBLIC', `only public areas are visible (asked for ${rest || 'root'})`);
-        return { base: join(dirs.worldDir, 'homes', other), rel: rest, writable: false, kind: 'town' };
+        return { base: homeBase(dirs, other), rel: rest, writable: false, kind: 'town' };
     }
 
     throw fail(400, 'BAD_SCOPE', 'path must start with my:, world: or town:<agent>:');
+}
+
+/**
+ * 共享区目录：`<root>/worlds/<w>/shared`。
+ *
+ * `dirs` 由调用方给（网关给 `{ worldDir, agentHome }`），这里要的是 root + world。
+ * `worldDir` 一定是 `<root>/worlds/<w>`，所以退两层就是根；形状对不上（单测常这样传）
+ * 才退回按目录拼——单测里的 `worldDir` 本来就不是真世界的布局。
+ */
+function sharedBase(dirs) {
+    const found = splitWorldDir(dirs && dirs.worldDir);
+    // lint-layout-ignore: 同上，形状推不出时的直连拼法
+    return found ? layoutSharedDir(found.root, found.world) : join(dirs.worldDir, 'shared');
+}
+
+function homeBase(dirs, agent) {
+    const found = splitWorldDir(dirs && dirs.worldDir);
+    // lint-layout-ignore: worldDir 不是布局形状（单测）时的直连拼法
+    return found ? layoutHomeDir(found.root, found.world, agent) : join(dirs.worldDir, 'homes', agent);
+}
+
+/** `<root>/worlds/<w>` → `{ root, world }`；形状不对返回 undefined。 */
+function splitWorldDir(worldDir) {
+    if (typeof worldDir !== 'string' || !worldDir)
+        return undefined;
+    const world = worldDir.replace(/[\\/]+$/, '').split(/[\\/]/).pop();
+    const rest = worldDir.replace(/[\\/]+$/, '').slice(0, worldDir.replace(/[\\/]+$/, '').length - world.length);
+    const parent = rest.replace(/[\\/]+$/, '');
+    if (!world || !parent || !/[\\/]worlds$/.test(parent))
+        return undefined;
+    return { root: parent.replace(/[\\/]worlds$/, ''), world };
 }
 
 /** 造一个 principal；测试和路由层共用，保证形状一致。 */

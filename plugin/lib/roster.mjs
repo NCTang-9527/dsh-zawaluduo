@@ -32,6 +32,12 @@
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 
+// T11.5：路径从 layout 拿，不在这里拼（data/roster、data/deadletter 这些曾散在各处）
+import {
+    dataDir, deadLetterFile as layoutDeadLetterFile, legacySlotsFile as layoutLegacySlotsFile,
+    rosterArchiveFile as layoutRosterArchiveFile, rosterDir as layoutRosterDir, rosterFile as layoutRosterFile,
+} from './layout.mjs';
+
 /** 去掉 UTF-8 BOM：PowerShell 5.1 的 Set-Content -Encoding UTF8 会写。 */
 function stripBom(text) {
     return text.charCodeAt(0) === 0xFEFF ? text.slice(1) : text;
@@ -55,7 +61,7 @@ function writeJsonAtomic(file, value) {
 }
 
 export function rosterFile(root, world, day) {
-    return join(root, 'data', 'roster', world, `${day}.json`);
+    return layoutRosterFile(root, world, day);
 }
 
 function emptyRoster(day) {
@@ -91,7 +97,7 @@ export function saveRoster(root, world, roster) {
  * 旧账只有「谁跑过」，所以回退时一律当成 `ran`。
  */
 export function loadLegacySlots(root) {
-    const raw = readJson(join(root, 'data', 'slots.json'));
+    const raw = readJson(layoutLegacySlotsFile(root));
     return raw && typeof raw === 'object' ? raw : {};
 }
 
@@ -105,7 +111,9 @@ export function beatOf(roster, slotKey, legacySlots) {
         return undefined;
     const entries = {};
     for (const agent of ran)
-        entries[agent] = { status: 'ran', attempts: 1, migratedFrom: 'slots.json' };
+        // lint-layout-ignore: 下面是记录里的**出处**标记，不是路径
+    entries[agent] = { status: 'ran', attempts: 1, migratedFrom: 'slots.json' };
+    // lint-layout-ignore: 同上，出处标记
     return { slotKey, order: [...ran], entries, migratedFrom: 'slots.json' };
 }
 
@@ -233,7 +241,7 @@ export function listBeats(roster) {
 
 /** 最近 N 天的名册文件名（给「运行」分区做历史列表）。 */
 export function recentRosterDays(root, world, limit = 14) {
-    const dir = join(root, 'data', 'roster', world);
+    const dir = layoutRosterDir(root, world);
     try {
         return readdirSync(dir)
             .filter((name) => /^\d{4}-\d{2}-\d{2}\.json$/.test(name))
@@ -258,7 +266,7 @@ export function recentRosterDays(root, world, limit = 14) {
  * 但每一条都值得留着。
  */
 export function deadLetterFile(root, world) {
-    return join(root, 'data', 'deadletter', world, 'dead.jsonl');
+    return layoutDeadLetterFile(root, world);
 }
 
 export function fileDeadLetter(root, world, record) {
@@ -361,7 +369,7 @@ export function rosterArchivePlan({ days, today, keepDays = DEFAULT_ROSTER_KEEP_
 
 /** 归档后的位置：按年月分桶，方便一眼看出是哪个月的。 */
 export function rosterArchiveFile(root, world, day) {
-    return join(root, 'data', 'roster-archive', world, String(day).slice(0, 7), `${day}.json`);
+    return layoutRosterArchiveFile(root, world, day);
 }
 
 /**
@@ -380,10 +388,11 @@ export function archiveOldRosters({ root, keepDays = DEFAULT_ROSTER_KEEP_DAYS, n
     const errors = [];
     if (!root)
         return { moved, errors };
-    const base = join(root, 'data', 'roster');
     let worlds = [];
+    const base = dataDir(root);
     try {
-        worlds = readdirSync(base, { withFileTypes: true })
+        // lint-layout-ignore: 这里是在枚举 `data/` 下**已存在**的世界子目录，先 readdir 再逐个走 layoutRosterDir
+        worlds = readdirSync(join(base, 'roster'), { withFileTypes: true })
             .filter((entry) => entry.isDirectory())
             .map((entry) => entry.name);
     }
@@ -396,7 +405,7 @@ export function archiveOldRosters({ root, keepDays = DEFAULT_ROSTER_KEEP_DAYS, n
     for (const world of worlds) {
         let names = [];
         try {
-            names = readdirSync(join(base, world));
+            names = readdirSync(layoutRosterDir(root, world));
         }
         catch {
             continue;
@@ -404,7 +413,7 @@ export function archiveOldRosters({ root, keepDays = DEFAULT_ROSTER_KEEP_DAYS, n
         const days = names.filter((name) => /^\d{4}-\d{2}-\d{2}\.json$/.test(name)).map((name) => name.slice(0, -5));
         const { archive } = rosterArchivePlan({ days, today, keepDays });
         for (const day of archive) {
-            const from = join(base, world, `${day}.json`);
+            const from = layoutRosterFile(root, world, day);
             const to = rosterArchiveFile(root, world, day);
             try {
                 mkdirSync(dirname(to), { recursive: true });

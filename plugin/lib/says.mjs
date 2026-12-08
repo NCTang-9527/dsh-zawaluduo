@@ -18,7 +18,10 @@
  * 这里要的是「有人来过」这个事实，写太满反而会变成剧本。
  */
 import { appendFileSync, mkdirSync, readFileSync, readdirSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
+
+// T11.5：`says/<agent>/<day>.jsonl` 的形状归 layout 管
+import { saysDir as layoutSaysDir, saysFile as layoutSaysFile } from './layout.mjs';
 
 /** 每条只留这么多字。她要的是「说了什么」，不是逐字稿。 */
 export const SAY_TEXT_LIMIT = 200;
@@ -27,12 +30,29 @@ function stripBom(text) {
     return text.charCodeAt(0) === 0xFEFF ? text.slice(1) : text;
 }
 
+/**
+ * 这个模块只拿到了 `worldDir`（`<root>/worlds/<w>`），而 layout 以 `root` 为入口。
+ * 世界目录永远是 `<root>/worlds/<w>`，退两层就是根；**反推不出**（单测常传一个
+ * `<tmp>/worlds/default`，形状碰巧也对，真反推错了会写到别的树里）就按目录拼，
+ * `says/` 这张表只在这一层出现一次。
+ */
+function saysLayout(worldDir) {
+    const parent = dirname(worldDir);
+    if (basename(parent) !== 'worlds')
+        return undefined;
+    const root = dirname(parent);
+    return { root, world: basename(worldDir) };
+}
+
 export function saysDir(worldDir) {
-    return join(worldDir, 'says');
+    const found = saysLayout(worldDir);
+    // lint-layout-ignore: `found` 为空说明 worldDir 不是布局形状（单测）
+    return found ? layoutSaysDir(found.root, found.world) : join(worldDir, 'says');
 }
 
 export function saysFile(worldDir, agent, day) {
-    return join(saysDir(worldDir), agent, `${day}.jsonl`);
+    const found = saysLayout(worldDir);
+    return found ? layoutSaysFile(found.root, found.world, agent, day) : join(saysDir(worldDir), agent, `${day}.jsonl`);
 }
 
 /**

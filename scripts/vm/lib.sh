@@ -42,6 +42,19 @@ login() {
     curl -s -c "$JAR" "$VM_BASE/connect?token=$token" -o /dev/null
 }
 
+# 登录并把浏览器用的 cookie 形（`k=v; k=v`）打到标准输出。
+# 有些脚本要自己 `curl -b`，拿 cookie jar 文件不方便（-b 吃的是 key=value）。
+login_cookie() {
+    local token
+    token="$(grep -o 'token=[A-Za-z0-9_-]*' "$LOG" 2>/dev/null | tail -1 | cut -d= -f2)"
+    if [ -z "$token" ]; then
+        echo "拿不到 DSH token（看 $LOG）" >&2
+        return 1
+    fi
+    curl -s -c "$JAR" "$VM_BASE/connect?token=$token" -o /dev/null
+    awk 'NF >= 7 && $6 != "" { printf "%s%s=%s", sep, $6, $7; sep="; " }' "$JAR"
+}
+
 api() { curl -s -b "$JAR" "$@"; }
 
 # POST 到插件路由：正文写文件，不内联

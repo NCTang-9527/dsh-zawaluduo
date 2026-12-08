@@ -14,8 +14,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
-    FOG_THRESHOLD_MS, dayKey, describeGap, describeMoment,
-    formatWallClock, formatWorldDay, humanizeGap, renderTimeBlock, worldDayNumber,
+    FOG_THRESHOLD_MS, clockHour, dayKey, describeGap, describeMoment,
+    formatWallClock, formatWorldDay, humanizeGap, renderTimeBlock, timeOfDay, worldDayNumber,
 } from '../plugin/lib/clockface.mjs';
 
 const TZ = 'Asia/Shanghai';
@@ -213,6 +213,53 @@ test('describeGap：阈值可以改，但默认就是 6 小时', () => {
     assert.equal(long.kind, 'fog');
 });
 
+// ---------- 时段（T4.5b） ----------
+
+test('timeOfDay：七档边界，按 2026-12-07 定稿', () => {
+    const table = [
+        [23, '深夜'], [0, '深夜'], [4, '深夜'],
+        [5, '清晨'], [7, '清晨'],
+        [8, '上午'], [10, '上午'],
+        [11, '中午'], [12, '中午'],
+        [13, '下午'], [16, '下午'],
+        [17, '傍晚'], [18, '傍晚'],
+        [19, '夜里'], [22, '夜里'],
+    ];
+    for (const [hour, want] of table)
+        assert.equal(timeOfDay(hour), want, `${hour} 点`);
+});
+
+test('timeOfDay：坏输入给空串，调用方就整行不输出', () => {
+    for (const bad of [-1, 24, 99, NaN, undefined, null, '', false, '傍晚'])
+        assert.equal(timeOfDay(bad), '', String(bad));
+});
+
+test('clockHour：按给定时区取整点，午夜归一化成 0', () => {
+    assert.equal(clockHour('2026-12-06T09:30:00Z', TZ), 17, 'UTC 09:30 = 上海 17:30');
+    assert.equal(clockHour('2026-12-05T16:00:00Z', TZ), 0, 'UTC 16:00 = 上海 00:00，不能是 24');
+    assert.equal(clockHour(undefined, TZ), undefined);
+    assert.equal(clockHour('不是时间', TZ), undefined);
+});
+
+test('时段边界：4:59 还是深夜，5:00 就是清晨（按时区算，不按 UTC）', () => {
+    // 上海 04:59 = UTC 前一天 20:59；上海 05:00 = UTC 前一天 21:00
+    assert.equal(timeOfDay(clockHour('2026-12-05T20:59:00Z', TZ)), '深夜');
+    assert.equal(timeOfDay(clockHour('2026-12-05T21:00:00Z', TZ)), '清晨');
+    // 上海 07:59 → 清晨；08:00 → 上午
+    assert.equal(timeOfDay(clockHour('2026-12-05T23:59:00Z', TZ)), '清晨');
+    assert.equal(timeOfDay(clockHour('2026-12-06T00:00:00Z', TZ)), '上午');
+    // 上海 17:00 / 18:59 傍晚，19:00 夜里
+    assert.equal(timeOfDay(clockHour('2026-12-06T09:00:00Z', TZ)), '傍晚');
+    assert.equal(timeOfDay(clockHour('2026-12-06T10:59:00Z', TZ)), '傍晚');
+    assert.equal(timeOfDay(clockHour('2026-12-06T11:00:00Z', TZ)), '夜里');
+});
+
+test('renderTimeBlock：没有 createdAt 也照样给「此刻」', () => {
+    const block = renderTimeBlock({ now: '2026-12-06T09:30:00Z', timeZone: TZ });
+    assert.ok(block.text.includes('此刻：傍晚'));
+    assert.ok(!block.text.includes('世界：'));
+});
+
 // ---------- 整段 ----------
 
 test('renderTimeBlock：三段齐全，间隔句单独一段', () => {
@@ -228,6 +275,7 @@ test('renderTimeBlock：三段齐全，间隔句单独一段', () => {
         '【时间】',
         '墙钟：2026-12-06 周日 14:00',
         '世界：第 6 天',
+        '此刻：下午',
         '',
         '上一次是今天 12:30。',
     ].join('\n'));

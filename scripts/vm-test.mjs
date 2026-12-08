@@ -11,7 +11,10 @@
  *   node scripts/vm-test.mjs              # 本地 + 推送 + VM 单测 + 重启 + 冒烟 + 验收
  *   node scripts/vm-test.mjs --skip-push  # 只跑（已经推过）
  *   node scripts/vm-test.mjs --beat       # 额外真起一拍（会花钱）
- *   node scripts/vm-test.mjs --tests-only # 只跑本地单测
+ *   node scripts/vm-test.mjs --tests-only # 只跑本地检查（= npm run check）
+ *
+ * 本地那一半不在这里实现：`scripts/check-local.mjs` 是唯一的本地入口
+ * （语法、全量单测、空白检查、T4 尾声四项演示），本脚本只负责推送与 VM 侧。
  *
  * 环境变量：
  *   VM_HOST      默认 nctang@192.168.116.129
@@ -42,8 +45,6 @@ const TESTS_ONLY = args.has('--tests-only');
 
 /** 推上去的源码目录（不含 data/、node_modules、.git）。 */
 const PUSH_PATHS = ['plugin', 'gateway', 'agent', 'tests', 'scripts', 'package.json'];
-/** 语法检查的目标（node --check 只吃单文件）。 */
-const SYNTAX_DIRS = ['plugin', 'gateway', 'agent'];
 
 const steps = [];
 let failed = 0;
@@ -149,39 +150,18 @@ function pushedFiles() {
     return [...new Set(files)];
 }
 
-// ── 1. 本地语法 ───────────────────────────────────────────────────────────
+// ── 1. 本地检查（语法 / 单测 / 演示；唯一实现见 scripts/check-local.mjs） ──
 
-function localSyntax() {
-    const files = [];
-    for (const dir of SYNTAX_DIRS)
-        walk(join(REPO, dir), files);
-    const list = files.filter((file) => /\.(mjs|js)$/.test(file));
-    let broken = '';
-    for (const file of list) {
-        const result = run(process.execPath, ['--check', file], { capture: true, allowFail: true });
-        if (result.status !== 0) {
-            broken = relative(REPO, file);
-            process.stderr.write(result.stderr ?? '');
-            break;
-        }
-    }
-    record(`本地语法（${list.length} 个文件）`, !broken, broken);
-}
-
-// ── 2. 本地单测 ───────────────────────────────────────────────────────────
-
-function localTests() {
-    const pkg = JSON.parse(readFileSync(join(REPO, 'package.json'), 'utf8'));
-    const argv = pkg.scripts.test.split(' ').slice(1);
-    const result = run(process.execPath, argv, { capture: true, allowFail: true });
+function localChecks() {
+    const result = run(process.execPath, [join(REPO, 'scripts', 'check-local.mjs')], { capture: true });
     const text = `${result.stdout ?? ''}${result.stderr ?? ''}`;
-    const line = (text.match(/^ℹ (?:tests|pass|fail) \d+$/gm) ?? []).join(' ').replace(/\n/g, ' ');
-    if (result.status !== 0)
-        process.stderr.write(text.slice(-3000));
-    record('本地单测', result.status === 0, line);
+    process.stdout.write(text);
+    const lines = text.trim().split('\n').filter(Boolean);
+    record('本地检查（语法/单测/演示）', result.status === 0, lines[lines.length - 1] ?? '');
+    return result.status === 0;
 }
 
-// ── 3. 推送 + 校验 ────────────────────────────────────────────────────────
+// ── 2. 推送 + 校验 ────────────────────────────────────────────────────────
 
 function push() {
     const tar = run('tar', ['-czf', TARBALL, ...PUSH_PATHS], { capture: true, allowFail: true });
@@ -216,7 +196,7 @@ function push() {
     return bad.length === 0;
 }
 
-// ── 4. VM 侧 ──────────────────────────────────────────────────────────────
+// ── 3. VM 侧 ──────────────────────────────────────────────────────────────
 
 function remoteSuite() {
     const beat = BEAT ? 'BEAT=1 ' : '';
@@ -232,8 +212,7 @@ function remoteSuite() {
 
 process.stdout.write(`仓库：${REPO}\nVM：${VM_HOST}:${VM_DIR}\n\n`);
 
-localSyntax();
-localTests();
+localChecks();
 
 if (TESTS_ONLY) {
     process.stdout.write(`\n${failed ? '有失败' : '本地全绿'}\n`);

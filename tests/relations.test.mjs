@@ -12,7 +12,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
-    RELATION_WINDOW_DAYS, buildRelations, describeRelation, renderRelations,
+    PLACE_HABIT_MIN, RELATION_WINDOW_DAYS, buildRelations, describeRelation, renderRelations,
 } from '../plugin/lib/relations.mjs';
 
 const ME = 'jingjing';
@@ -80,9 +80,14 @@ test('buildRelations：since 之前的不要', () => {
         events: [
             { kind: 'talk', from: ME, to: OTHER, at: AT(1) },
             { kind: 'talk', from: ME, to: OTHER, at: AT(6) },
+            // 窗口外的「见过」也不能进地点分布
+            { kind: 'arrive', agent: ME, place: 'studio', witnesses: [OTHER], at: AT(2) },
+            { kind: 'arrive', agent: ME, place: 'dock', witnesses: [OTHER], at: AT(6) },
         ],
     });
     assert.equal(rows[0].talked, 1, '只数 since 之后那一次');
+    assert.equal(rows[0].met, 1);
+    assert.deepEqual(rows[0].places, { dock: 1 });
 });
 
 test('buildRelations：坏事件、坏时间都不炸', () => {
@@ -146,4 +151,72 @@ test('renderRelations：最多带几个人，空的不占位', () => {
 
 test('RELATION_WINDOW_DAYS：默认看两周', () => {
     assert.equal(RELATION_WINDOW_DAYS, 14);
+});
+
+// ---------- T4.5a：他人动向（地点分布） ----------
+
+test('buildRelations：places 只数她目击到的到达', () => {
+    const rows = buildRelations({
+        agent: ME,
+        events: [
+            // 她到场，他在
+            { kind: 'arrive', agent: ME, place: 'dock', witnesses: [OTHER], at: AT(1) },
+            // 他到场，她在
+            { kind: 'arrive', agent: OTHER, place: 'rice-shop', witnesses: [ME], at: AT(2) },
+            // 她没经历：他到场，见证人里没有她
+            { kind: 'arrive', agent: OTHER, place: 'studio', witnesses: ['third'], at: AT(3) },
+        ],
+    });
+    assert.equal(rows[0].met, 2);
+    assert.deepEqual(rows[0].places, { dock: 1, 'rice-shop': 1 });
+});
+
+test('buildRelations：talk 的地点不算「见过的地方」', () => {
+    const rows = buildRelations({
+        agent: ME,
+        events: [{ kind: 'talk', from: ME, to: OTHER, place: 'dock', at: AT(1) }],
+    });
+    assert.deepEqual(rows[0].places, {}, '没「见过」过，就没有地点分布');
+});
+
+test('buildRelations：encounter 不参与投影（见过不双计）', () => {
+    const rows = buildRelations({
+        agent: ME,
+        events: [
+            { kind: 'arrive', agent: OTHER, place: 'dock', witnesses: [ME], at: AT(1) },
+            { kind: 'encounter', a: OTHER, b: ME, place: 'dock', at: AT(2) },
+        ],
+    });
+    assert.equal(rows[0].met, 1, '同一次到达只能算一次');
+    assert.deepEqual(rows[0].places, { dock: 1 });
+});
+
+test('describeRelation：多地分布多说半句「大多在」，但不写比例', () => {
+    const text = describeRelation({
+        agent: OTHER, met: 4, talked: 5, letters: 0,
+        places: { dock: 3, 'rice-shop': 1 }, lastAt: AT(2), lastPlace: 'dock',
+    }, {
+        moment: () => '今天 12:30',
+        placeName: (id) => (id === 'dock' ? '码头' : id === 'rice-shop' ? '粮店' : id),
+    });
+    assert.equal(text, '你和 probeagent 说过 5 次话、见过 4 次，你见到他的时候大多在码头，最近一次是今天 12:30，在码头。');
+    assert.ok(!/\d+\s*次里有/.test(text), '不给她第二个可以优化的数字');
+});
+
+test('describeRelation：只在一个地方见过就不说「大多」', () => {
+    const text = describeRelation({ agent: OTHER, met: 3, places: { dock: 3 } }, { placeName: () => '码头' });
+    assert.equal(text, '你和 probeagent 见过 3 次。');
+});
+
+test('describeRelation：正好一半、或最常去的地方不到 2 次，都不说「大多」', () => {
+    assert.equal(describeRelation({ agent: OTHER, met: 4, places: { dock: 2, 'rice-shop': 2 } }),
+        '你和 probeagent 见过 4 次。');
+    assert.equal(describeRelation({ agent: OTHER, met: 2, places: { dock: 1, 'rice-shop': 1 } }),
+        '你和 probeagent 见过 2 次。');
+    assert.equal(PLACE_HABIT_MIN, 2);
+});
+
+test('describeRelation：老数据没有 places，就只保留原句', () => {
+    const text = describeRelation({ agent: OTHER, met: 2, lastPlace: 'dock' }, { placeName: () => '码头' });
+    assert.equal(text, '你和 probeagent 见过 2 次，最近一次在码头。');
 });

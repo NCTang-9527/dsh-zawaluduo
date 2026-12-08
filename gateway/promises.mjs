@@ -16,6 +16,9 @@
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 
+// T11.5：承诺文件在家目录下的名字由 layout 定（`HOME_FILE.commitments`）
+import { HOME_FILE } from '../plugin/lib/layout.mjs';
+
 /** 一个居民最多同时欠多少条。太多了提示词会被占满，反而干扰判断。 */
 export const MAX_OPEN_PROMISES = 8;
 
@@ -28,7 +31,7 @@ export const PROMPT_PROMISE_LIMIT = 3;
 const STATUS = { OPEN: 'open', DONE: 'done', BROKEN: 'broken' };
 
 export function commitmentsFile(home) {
-    return join(home, 'commitments.json');
+    return join(home, HOME_FILE.commitments);
 }
 
 function readJson(file) {
@@ -217,4 +220,59 @@ export function renderPromisesForPrompt(items, { today } = {}) {
     if (rest > 0)
         lines.push(`- 另外还有 ${rest} 件没了的承诺`);
     return `【你答应了什么】\n${lines.join('\n')}`;
+}
+
+/**
+ * T4.4b：还欠着别人几件。
+ *
+ * 口径与 `sweepPromises()` 对齐：已经过期（`due < 今天`）但还没被扫成 broken 的，
+ * **不再算「没做完」**——她下一拍查的时候它已经是失信，再报一次就是重复责怪。
+ *
+ * 也不把 `to: 'me'` 算进来：那是她自己的便条，不是欠别人的债（T4.7）。
+ */
+export function openPromiseCount(items, { today } = {}) {
+    const list = Array.isArray(items) ? items : [];
+    const day = /^\d{4}-\d{2}-\d{2}$/.test(String(today ?? '')) ? String(today) : '';
+    return list.filter((item) => item
+        && item.status === STATUS.OPEN
+        && item.to !== 'me'
+        && (!day || !item.due || String(item.due) >= day)).length;
+}
+
+/**
+ * T4.4b：每天第一行提示。计数为 0 就整行不输出——「0 件」是噪声。
+ *
+ * 一天只响一次，其余回合什么都不加；她要看是哪几件，自己 `promise list`。
+ */
+export function renderDailyPromiseHint(items, { today } = {}) {
+    const count = openPromiseCount(items, { today });
+    if (!count)
+        return '';
+    return `你还有 ${count} 件答应过别人的事没做完（用 promise list 看是哪几件）。`;
+}
+
+/** 今天是不是已经提示过（`commitments.json` 的 `hintDay`）。 */
+export function hintShownOn(home, day) {
+    return readPromises(home).hintDay === day;
+}
+
+/**
+ * 记下「今天已经提示过」。只动 `hintDay`，不碰 `items`。
+ *
+ * 为什么写在 `commitments.json` 而不是另开一个文件：提示是承诺的派生状态，
+ * 放一起就不会出现「清单清空了、提示还记着」的错位。写入前重读一遍，尽量不盖掉
+ * 同一时刻网关刚 add/done 的那一条（窗口很小，且提示不是世界事实，坏一次无伤大雅）。
+ *
+ * @returns {boolean} 真的写了才 true（同一天重复调用是 false）
+ */
+export function markHintShown(home, { day, now = new Date().toISOString() } = {}) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(String(day ?? '')))
+        return false;
+    const record = readPromises(home);
+    if (record.hintDay === day)
+        return false;
+    record.hintDay = day;
+    record.hintAt = now;
+    save(home, record);
+    return true;
 }
