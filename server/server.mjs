@@ -2,30 +2,50 @@
 /**
  * 世界宿主 · 窗户（独立服务器版）
  *
- * 一个零依赖的 Node 服务：把她世界里的说说、日记、相册做成网页，先只对局域网开放。
+ * 一个零依赖的 Node 服务：把她世界里的说说、日记、相册做成网页。
  *
  * 用法：
- *   node server.mjs --root /srv/world --port 8080 --host 0.0.0.0
+ *   node server.mjs --root /srv/world                       # 只绑回环，不用认证
+ *   node server.mjs --root /srv/world --host 0.0.0.0 --auth owner:密码
+ *   node server.mjs --root /srv/world --auth-file auth.json # scrypt 记录，见 scripts/hash-password.mjs
  *
  * 路由：
- *   /                时间线（说说 + 最近日记）
- *   /diary           日记列表
+ *   /                时间线（说说 + 最近日记）   ?agent=&limit=&before=
+ *   /diary           日记列表                    ?agent=&limit=&before=
  *   /diary/<date>    某天日记
- *   /album           相册
+ *   /album           相册                        ?limit=&before=
  *   /photo/<path>    图片
+ *   /about           房间文档
+ *   /room/<name>     单个文档
  *   /api/overview    数据
- *   /health          健康检查
+ *   /health          健康检查（唯一不需要认证）
+ *
+ * T04（D-42）：默认绑回环；非回环必须配认证，否则拒绝启动；支持按居民筛选与游标分页。
  */
 import { createServer } from 'node:http';
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { extname, join, resolve, sep } from 'node:path';
 
+import { checkBindPolicy, isLoopbackHost, makeUserRecord, verifyBasic } from './lib/auth.mjs';
+import { isInside, realPathOf } from '../plugin/lib/safepath.mjs';
+
 const IMAGE_EXT = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif']);
 const MAX_PHOTOS = 300;
 const MAX_POSTS = 200;
+const DEFAULT_PAGE = 20;
 
 function parseArgs(argv) {
-    const out = { root: process.env.WORLDHOST_ROOT || '', port: Number(process.env.WORLDHOST_PORT || 8080), host: process.env.WORLDHOST_HOST || '0.0.0.0', title: process.env.WORLDHOST_TITLE || '她的空间' };
+    const out = {
+        root: process.env.WORLDHOST_ROOT || '',
+        port: Number(process.env.WORLDHOST_PORT || 8080),
+        // T04：默认回环。以前默认 0.0.0.0，等于「一跑就上局域网」。
+        host: process.env.WORLDHOST_HOST || '127.0.0.1',
+        title: process.env.WORLDHOST_TITLE || '她的空间',
+        auth: process.env.WORLDHOST_AUTH || '',
+        authFile: process.env.WORLDHOST_AUTH_FILE || '',
+        insecure: false,
+        page: Number(process.env.WORLDHOST_PAGE || DEFAULT_PAGE),
+    };
     for (let i = 0; i < argv.length; i += 1) {
         const key = argv[i];
         const next = argv[i + 1];
@@ -33,9 +53,13 @@ function parseArgs(argv) {
         else if (key === '--port' && next) out.port = Number(next);
         else if (key === '--host' && next) out.host = next;
         else if (key === '--title' && next) out.title = next;
+        else if (key === '--auth' && next) out.auth = next;
+        else if (key === '--auth-file' && next) out.authFile = next;
+        else if (key === '--page' && next) out.page = Number(next);
+        else if (key === '--insecure') out.insecure = true;
     }
     if (!out.root) {
-        console.error('用法：node server.mjs --root <世界目录> [--port 8080] [--host 0.0.0.0]');
+        console.error('用法：node server.mjs --root <世界目录> [--port 8080] [--host 127.0.0.1] [--auth user:pass | --auth-file auth.json]');
         process.exit(2);
     }
     out.root = resolve(out.root);
@@ -43,6 +67,38 @@ function parseArgs(argv) {
 }
 
 const config = parseArgs(process.argv.slice(2));
+
+/** 认证用户表：`--auth` 的明文只在内存里转成 scrypt 记录，不落盘。 */
+const users = {};
+if (config.authFile) {
+    try {
+        const raw = JSON.parse(readFileSync(config.authFile, 'utf8'));
+        Object.assign(users, raw.users ?? {});
+    }
+    catch (error) {
+        console.error(`读不了 auth-file：${String(error && error.message || error)}`);
+        process.exit(2);
+    }
+}
+if (config.auth) {
+    const index = config.auth.indexOf(':');
+    if (index <= 0) {
+        console.error('--auth 的格式是 user:password');
+        process.exit(2);
+    }
+    // 明文口令不落盘：这里直接算成 scrypt 记录，和 auth-file 走同一套校验
+    const { makeUserRecord } = await import('./lib/auth.mjs');
+    users[config.auth.slice(0, index)] = makeUserRecord(config.auth.slice(index + 1));
+}
+
+const hasAuth = Object.keys(users).length > 0;
+const policy = checkBindPolicy({ host: config.host, hasAuth, insecure: config.insecure });
+if (!policy.ok) {
+    console.error(policy.reason);
+    process.exit(2);
+}
+if (policy.warning)
+    console.error(`⚠ ${policy.warning}`);
 
 /** v2 布局：<root>/shared/room；旧的扁平布局退回 <root>/room。 */
 const roomDir = existsSync(join(config.root, 'shared', 'room'))
@@ -63,17 +119,17 @@ function listHomes() {
         try { meta = JSON.parse(readFileSync(join(home, 'agent.json'), 'utf8')); } catch { /* 名字退回 id */ }
         homes.push({ id: name, name: typeof meta.name === 'string' && meta.name ? meta.name : name, dir: home });
     }
-    return homes;
+    return homes.sort((a, b) => (a.id < b.id ? -1 : 1));
 }
 
 // ---------- 数据 ----------
 
-/** 说说：v2 按角色家聚合，旧版读 <root>/space/posts.jsonl。 */
-function readPosts() {
-    const homes = listHomes();
+/** 说说：v2 按角色家聚合，旧版读 <root>/space/posts.jsonl。可按 agent 过滤。 */
+function readPosts({ agent } = {}) {
+    const homes = listHomes().filter((home) => !agent || home.id === agent);
     const sources = homes.length
         ? homes.map((home) => ({ from: home.name, file: join(home.dir, 'space', 'posts.jsonl') }))
-        : [{ from: '', file: join(config.root, 'space', 'posts.jsonl') }];
+        : (agent ? [] : [{ from: '', file: join(config.root, 'space', 'posts.jsonl') }]);
     const out = [];
     for (const source of sources) {
         if (!existsSync(source.file)) continue;
@@ -108,16 +164,16 @@ function excerpt(markdown) {
 }
 
 /** 日记：v2 按角色家聚合（同一天可能不止一个角色的），旧版读 <root>/diary。 */
-function diarySources() {
-    const homes = listHomes();
+function diarySources({ agent } = {}) {
+    const homes = listHomes().filter((home) => !agent || home.id === agent);
     return homes.length
         ? homes.map((home) => ({ from: home.name, dir: join(home.dir, 'diary') }))
-        : [{ from: '', dir: join(config.root, 'diary') }];
+        : (agent ? [] : [{ from: '', dir: join(config.root, 'diary') }]);
 }
 
-function listDiary() {
+function listDiary({ agent } = {}) {
     const days = [];
-    for (const source of diarySources()) {
+    for (const source of diarySources({ agent })) {
         if (!existsSync(source.dir)) continue;
         let names = [];
         try { names = readdirSync(source.dir); } catch { continue; }
@@ -169,10 +225,10 @@ function listPhotos() {
 }
 
 /** 某一天：把所有角色当天的日记都取出来（可能不止一篇）。 */
-function readDiary(date) {
+function readDiary(date, { agent } = {}) {
     if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return [];
     const found = [];
-    for (const source of diarySources()) {
+    for (const source of diarySources({ agent })) {
         const file = join(source.dir, `${date}.md`);
         if (!existsSync(file)) continue;
         try { found.push({ from: source.from, text: readFileSync(file, 'utf8') }); } catch { /* 读不到就跳过 */ }
@@ -195,11 +251,28 @@ function listRoomDocs() {
         .sort((a, b) => (a.name < b.name ? -1 : 1));
 }
 
+/** 房间文档：先做字符串边界，再解真实路径（T02a/T04：软链不能跑出 room）。 */
 function readRoomDoc(name) {
     if (!roomDir || !/^[^/\\]+\.md$/.test(name) || name.startsWith('.')) return undefined;
     const file = resolve(join(roomDir, name));
     if (!file.startsWith(roomDir + sep) || !existsSync(file)) return undefined;
-    try { return readFileSync(file, 'utf8'); } catch { return undefined; }
+    try {
+        if (!isInside(realPathOf(roomDir), realPathOf(file)))
+            return undefined;
+        return readFileSync(file, 'utf8');
+    }
+    catch { return undefined; }
+}
+
+// ---------- 分页 ----------
+
+/** 通用游标分页：items 已按「新的在前」排好；cursor 取上一页最后一条的键。 */
+function paginate(items, { limit, cursor, keyOf }) {
+    const size = Number.isFinite(limit) && limit > 0 ? Math.min(200, Math.floor(limit)) : DEFAULT_PAGE;
+    const start = cursor ? items.filter((item) => keyOf(item) < cursor) : items;
+    const page = start.slice(0, size);
+    const rest = start.length > size;
+    return { page, next: rest && page.length ? keyOf(page[page.length - 1]) : null };
 }
 
 // ---------- 渲染 ----------
@@ -224,63 +297,81 @@ header{display:flex;gap:14px;align-items:baseline;flex-wrap:wrap;margin-bottom:2
 h1{font-size:20px;margin:0}
 nav a{color:var(--muted);text-decoration:none;margin-right:14px;font-size:14px}
 nav a.on{color:var(--accent);font-weight:600}
+.who{margin:0 0 18px;font-size:13px;color:var(--muted)}
+.who a{margin-right:10px}
 .card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:16px 18px;margin-bottom:12px}
 .meta{color:var(--muted);font-size:12.5px}
 p.text{margin:0 0 8px;white-space:pre-wrap;word-break:break-word}
-pre{diem:0}
+pre.diem{display:none}
 pre.body{white-space:pre-wrap;word-break:break-word;margin:0;font:inherit;line-height:1.75}
 .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(140px,1fr));gap:10px}
 .grid img{width:100%;aspect-ratio:1/1;object-fit:cover;border-radius:10px;border:1px solid var(--line);display:block}
 a.plain{color:inherit;text-decoration:none}
 .empty{color:var(--muted);padding:14px 0}
+.more{margin:18px 0 0}
 footer{color:var(--muted);font-size:12px;margin-top:28px}
 `;
 
-function layout(title, body, active) {
+function layout(title, body, active, { agent } = {}) {
+    const homes = listHomes();
+    const who = homes.length
+        ? `<p class="who">看谁：<a class="${!agent ? 'on' : ''}" href="/">全部</a>`
+            + homes.map((home) => `<a class="${agent === home.id ? 'on' : ''}" href="/?agent=${encodeURIComponent(home.id)}">${esc(home.name)}</a>`).join('')
+            + '</p>'
+        : '';
     return `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>${esc(title)}</title><style>${CSS}</style></head><body><div class="wrap">
 <header><h1>${esc(config.title)}</h1>
 <nav><a href="/" class="${active === 'home' ? 'on' : ''}">时间线</a><a href="/diary" class="${active === 'diary' ? 'on' : ''}">日记</a><a href="/album" class="${active === 'album' ? 'on' : ''}">相册</a><a href="/about" class="${active === 'about' ? 'on' : ''}">她的房间</a></nav></header>
+${who}
 ${body}
-<footer>世界宿主 v0.1 · 只读 · ${new Date().toISOString().slice(0, 16).replace('T', ' ')}</footer>
+<footer>世界宿主 v0.2 · 只读 · ${new Date().toISOString().slice(0, 16).replace('T', ' ')}</footer>
 </div></body></html>`;
 }
 
-function homePage() {
-    const posts = readPosts();
-    const days = listDiary().slice(0, 6);
-    const postHtml = posts.length
-        ? posts.map((p) => `<div class="card"><p class="text">${esc(p.text)}</p><div class="meta">${when(p.at)}</div></div>`).join('')
+function homePage({ agent, limit, before }) {
+    const posts = paginate(readPosts({ agent }), { limit, cursor: before, keyOf: (p) => p.at });
+    const days = listDiary({ agent }).slice(0, 6);
+    const postHtml = posts.page.length
+        ? posts.page.map((p) => `<div class="card"><p class="text">${esc(p.text)}</p><div class="meta">${esc(p.from ? p.from + ' · ' : '')}${when(p.at)}</div></div>`).join('')
         : '<p class="empty">还没有说说。她写进 space/posts.jsonl 就会出现在这里。</p>';
     const diaryHtml = days.length
-        ? days.map((d) => `<div class="card"><a class="plain" href="/diary/${esc(d.date)}"><div class="meta">${d.from ? esc(d.from) + ' · ' : ''}${esc(d.date)} · ${d.bytes} 字节</div><p class="text">${esc(d.excerpt)}…</p></a></div>`).join('')
+        ? days.map((d) => `<div class="card"><a class="plain" href="/diary/${esc(d.date)}?agent=${encodeURIComponent(agent ?? '')}"><div class="meta">${d.from ? esc(d.from) + ' · ' : ''}${esc(d.date)} · ${d.bytes} 字节</div><p class="text">${esc(d.excerpt)}…</p></a></div>`).join('')
         : '<p class="empty">还没有日记。</p>';
-    return layout('时间线', `<h2 style="font-size:16px;margin:18px 0 10px">说说</h2>${postHtml}
-<h2 style="font-size:16px;margin:22px 0 10px">最近日记</h2>${diaryHtml}`, 'home');
+    const more = posts.next
+        ? `<p class="more"><a href="/?agent=${encodeURIComponent(agent ?? '')}&before=${encodeURIComponent(posts.next)}">更早的说说 →</a></p>`
+        : '';
+    return layout('时间线', `<h2 style="font-size:16px;margin:18px 0 10px">说说</h2>${postHtml}${more}
+<h2 style="font-size:16px;margin:22px 0 10px">最近日记</h2>${diaryHtml}`, 'home', { agent });
 }
 
-function diaryIndex() {
-    const days = listDiary();
-    const body = days.length
-        ? days.map((d) => `<div class="card"><a class="plain" href="/diary/${esc(d.date)}"><div class="meta">${d.from ? esc(d.from) + ' · ' : ''}${esc(d.date)} · ${d.bytes} 字节</div><p class="text"><strong>${esc(d.title)}</strong></p><p class="text meta">${esc(d.excerpt)}…</p></a></div>`).join('')
+function diaryIndex({ agent, limit, before }) {
+    const all = listDiary({ agent });
+    const { page, next } = paginate(all, { limit, cursor: before, keyOf: (d) => d.date });
+    const body = page.length
+        ? page.map((d) => `<div class="card"><a class="plain" href="/diary/${esc(d.date)}?agent=${encodeURIComponent(agent ?? '')}"><div class="meta">${d.from ? esc(d.from) + ' · ' : ''}${esc(d.date)} · ${d.bytes} 字节</div><p class="text"><strong>${esc(d.title)}</strong></p><p class="text meta">${esc(d.excerpt)}…</p></a></div>`).join('')
         : '<p class="empty">还没有日记。</p>';
-    return layout('日记', body, 'diary');
+    const more = next
+        ? `<p class="more"><a href="/diary?agent=${encodeURIComponent(agent ?? '')}&before=${encodeURIComponent(next)}">更早 →</a></p>`
+        : '';
+    return layout('日记', body + more, 'diary', { agent });
 }
 
-function diaryPage(date) {
-    const entries = readDiary(date);
-    if (!entries.length) return layout('没有这篇日记', '<div class="card"><p class="empty">没有这一天的日记。</p><p><a href="/diary">← 返回日记列表</a></p></div>', 'diary');
+function diaryPage(date, { agent } = {}) {
+    const entries = readDiary(date, { agent });
+    if (!entries.length) return layout('没有这篇日记', '<div class="card"><p class="empty">没有这一天的日记。</p><p><a href="/diary">← 返回日记列表</a></p></div>', 'diary', { agent });
     const body = entries.map((entry) => `<div class="card">${entry.from ? `<div class="meta">${esc(entry.from)}</div>` : ''}<div class="meta">${esc(date)}</div><pre class="body">${esc(entry.text)}</pre></div>`).join('');
-    return layout(date, `${body}<p class="meta"><a href="/diary">← 返回日记列表</a></p>`, 'diary');
+    return layout(date, `${body}<p class="meta"><a href="/diary">← 返回日记列表</a></p>`, 'diary', { agent });
 }
 
-function albumPage() {
-    const photos = listPhotos();
-    const body = photos.length
-        ? `<p class="meta">共 ${photos.length} 张${roomDir ? ' · ' + esc(roomDir) : ''}</p><div class="grid">${photos.map((p) => `<a href="/photo/${encodeURI(p.rel)}" target="_blank" rel="noreferrer" title="${esc(p.name)}"><img src="/photo/${encodeURI(p.rel)}" alt="${esc(p.name)}" loading="lazy"></a>`).join('')}</div>`
+function albumPage({ limit, before }) {
+    const { page, next } = paginate(listPhotos(), { limit: limit ?? 60, cursor: before, keyOf: (p) => p.rel });
+    const body = page.length
+        ? `<p class="meta">共 ${listPhotos().length} 张${roomDir ? ' · ' + esc(roomDir) : ''}</p><div class="grid">${page.map((p) => `<a href="/photo/${encodeURI(p.rel)}" target="_blank" rel="noreferrer" title="${esc(p.name)}"><img src="/photo/${encodeURI(p.rel)}" alt="${esc(p.name)}" loading="lazy"></a>`).join('')}</div>`
         : '<p class="empty">房间里还没有图片。</p>';
-    return layout('相册', body, 'album');
+    const more = next ? `<p class="more"><a href="/album?before=${encodeURIComponent(next)}">更早 →</a></p>` : '';
+    return layout('相册', body + more, 'album');
 }
 
 function aboutPage() {
@@ -299,9 +390,43 @@ function roomDocPage(name) {
 
 // ---------- HTTP ----------
 
-function send(res, status, type, body) {
-    res.writeHead(status, { 'content-type': type, 'content-length': Buffer.byteLength(body), 'cache-control': 'no-store' });
+function send(res, status, type, body, headers) {
+    res.writeHead(status, {
+        'content-type': type,
+        'content-length': Buffer.byteLength(body),
+        'cache-control': 'no-store',
+        'x-content-type-options': 'nosniff',
+        'referrer-policy': 'no-referrer',
+        ...(headers ?? {}),
+    });
     res.end(body);
+}
+
+/** 认证失败次数（按 IP，1 分钟窗口）：挡的是在线爆破。只数**失败**，成功会清零。 */
+const failures = new Map();
+const MAX_FAILURES = 10;
+function failuresExceeded(ip) {
+    const record = failures.get(ip);
+    return Boolean(record && Date.now() - record.start <= 60_000 && record.count > MAX_FAILURES);
+}
+function noteFailure(ip) {
+    const now = Date.now();
+    const record = failures.get(ip);
+    if (!record || now - record.start > 60_000)
+        failures.set(ip, { start: now, count: 1 });
+    else
+        record.count += 1;
+}
+
+function authorized(req) {
+    if (!hasAuth)
+        return { ok: true, user: 'anonymous' };
+    const verdict = verifyBasic(req.headers.authorization, users);
+    if (verdict.ok) {
+        failures.delete(req.socket.remoteAddress ?? '');
+        return verdict;
+    }
+    return verdict;
 }
 
 function servePhoto(res, rawRel) {
@@ -309,7 +434,14 @@ function servePhoto(res, rawRel) {
     let rel;
     try { rel = decodeURIComponent(rawRel); } catch { rel = rawRel; }
     const target = resolve(join(roomDir, rel));
-    if (!target.startsWith(roomDir + sep) || !IMAGE_EXT.has(extname(target).toLowerCase()) || !existsSync(target)) {
+    if (!target.startsWith(roomDir + sep) || !IMAGE_EXT.has(extname(target).toLowerCase()) || !existsSync(target))
+        return send(res, 404, 'text/plain; charset=utf-8', 'not found');
+    // T02a/T04：软链不能把图片指到房间外
+    try {
+        if (!isInside(realPathOf(roomDir), realPathOf(target)))
+            return send(res, 404, 'text/plain; charset=utf-8', 'not found');
+    }
+    catch {
         return send(res, 404, 'text/plain; charset=utf-8', 'not found');
     }
     let data;
@@ -317,7 +449,12 @@ function servePhoto(res, rawRel) {
     const type = extname(target).toLowerCase() === '.png' ? 'image/png'
         : extname(target).toLowerCase() === '.gif' ? 'image/gif'
             : extname(target).toLowerCase() === '.webp' ? 'image/webp' : 'image/jpeg';
-    res.writeHead(200, { 'content-type': type, 'content-length': data.byteLength, 'cache-control': 'private, max-age=300' });
+    res.writeHead(200, {
+        'content-type': type,
+        'content-length': data.byteLength,
+        'cache-control': 'private, max-age=300',
+        'x-content-type-options': 'nosniff',
+    });
     res.end(data);
 }
 
@@ -325,14 +462,38 @@ const server = createServer((req, res) => {
     const url = new URL(req.url ?? '/', 'http://localhost');
     const path = url.pathname;
     if (req.method !== 'GET') return send(res, 405, 'text/plain; charset=utf-8', 'method not allowed');
-    if (path === '/health') return send(res, 200, 'application/json; charset=utf-8', JSON.stringify({ ok: true, root: config.root, room: roomDir ?? null }));
-    if (path === '/api/overview') {
-        return send(res, 200, 'application/json; charset=utf-8', JSON.stringify({ root: config.root, posts: readPosts(), diary: listDiary(), photos: listPhotos(), roomDocs: listRoomDocs() }));
+    if (path === '/health') return send(res, 200, 'application/json; charset=utf-8', JSON.stringify({ ok: true, auth: hasAuth }));
+
+    const ip = req.socket.remoteAddress ?? '';
+    if (hasAuth) {
+        if (failuresExceeded(ip))
+            return send(res, 429, 'text/plain; charset=utf-8', 'too many attempts', { 'retry-after': '60' });
+        const verdict = authorized(req);
+        if (!verdict.ok) {
+            noteFailure(ip);
+            return send(res, 401, 'text/plain; charset=utf-8', '需要登录', {
+                'www-authenticate': 'Basic realm="world", charset="UTF-8"',
+            });
+        }
     }
-    if (path === '/' || path === '/index.html') return send(res, 200, 'text/html; charset=utf-8', homePage());
-    if (path === '/diary' || path === '/diary/') return send(res, 200, 'text/html; charset=utf-8', diaryIndex());
-    if (path.startsWith('/diary/')) return send(res, 200, 'text/html; charset=utf-8', diaryPage(decodeURIComponent(path.slice('/diary/'.length))));
-    if (path === '/album') return send(res, 200, 'text/html; charset=utf-8', albumPage());
+
+    const agent = url.searchParams.get('agent') || undefined;
+    const limit = Number(url.searchParams.get('limit') || config.page);
+    const before = url.searchParams.get('before') || undefined;
+
+    if (path === '/api/overview') {
+        return send(res, 200, 'application/json; charset=utf-8', JSON.stringify({
+            root: config.root,
+            posts: readPosts({ agent }),
+            diary: listDiary({ agent }),
+            photos: listPhotos(),
+            roomDocs: listRoomDocs(),
+        }));
+    }
+    if (path === '/' || path === '/index.html') return send(res, 200, 'text/html; charset=utf-8', homePage({ agent, limit, before }));
+    if (path === '/diary' || path === '/diary/') return send(res, 200, 'text/html; charset=utf-8', diaryIndex({ agent, limit, before }));
+    if (path.startsWith('/diary/')) return send(res, 200, 'text/html; charset=utf-8', diaryPage(decodeURIComponent(path.slice('/diary/'.length)), { agent }));
+    if (path === '/album') return send(res, 200, 'text/html; charset=utf-8', albumPage({ limit, before }));
     if (path === '/about') return send(res, 200, 'text/html; charset=utf-8', aboutPage());
     if (path.startsWith('/room/')) return send(res, 200, 'text/html; charset=utf-8', roomDocPage(decodeURIComponent(path.slice('/room/'.length))));
     if (path.startsWith('/photo/')) return servePhoto(res, path.slice('/photo/'.length));
@@ -341,4 +502,5 @@ const server = createServer((req, res) => {
 
 server.listen(config.port, config.host, () => {
     console.log(`worldhost 已启动: http://${config.host}:${config.port}  root=${config.root}  room=${roomDir ?? '(none)'}`);
+    console.log(`  认证：${hasAuth ? `开（${Object.keys(users).join(', ')}）` : isLoopbackHost(config.host) ? '关（只绑回环）' : '关（--insecure）'}`);
 });
