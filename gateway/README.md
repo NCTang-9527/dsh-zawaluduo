@@ -49,9 +49,10 @@ node gateway/server.mjs --config gateway/config.json
 
 每次网关请求追加到 `<root>/audit/YYYY-MM-DD.jsonl`；拒绝请求也记录。审计写失败不会中断请求。
 
-- 默认 loopback；没有 TLS、CORS 或 token 轮换。
+- 默认 loopback；没有 TLS、CORS。
 - 路径先做规范化字符串校验（`safeResolve`），再解真实路径确认没借软链接跑出作用域
   （`assertRealPath` → `plugin/lib/safepath.mjs`，T02a/D-40）。
+- token 可轮换（T02c/D-40）：`node scripts/rotate-token.mjs --agent <id>`，旧 token 有 24 小时宽限，`--grace-minutes 0` 可立即作废；网关每次请求重读 token 目录，不用重启。
 - 有限流（T02b/D-40）：每个 principal 每分钟 300 次、未认证按 IP 每分钟 20 次，单路由可更严
   （`limits.routes`）；超了返回 429 + `Retry-After`。默认值来自 `scripts/audit-stats.mjs`
   对真实审计日志的统计，换部署后先重跑它再调。

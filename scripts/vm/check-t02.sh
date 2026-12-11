@@ -11,6 +11,7 @@ cd "$(dirname "$0")"
 . ./lib.sh
 
 ID="${ID:-jingjing}"
+REPO="${REPO:-/home/nctang/dsh-zawaluduo}"
 HOME_DIR="$ROOT/worlds/$WORLD/homes/$ID"
 TOKEN="$(agent_token "$ID")"
 OUTSIDE="/tmp/t02-outside"
@@ -72,6 +73,41 @@ else
     # 正常写入不受影响
     CODE="$(req PUT "/v1/write?path=my:private/t02-ok2.md" "$TOKEN" '{"text":"ok"}')"
     assert_eq "普通写入仍然 200" "$CODE" "200"
+fi
+
+echo
+echo "== T02c token 轮换"
+
+if [ -z "$TOKEN" ]; then
+    ok "没有 agent token，跳过轮换"
+else
+    OLD="$TOKEN"
+    if node "$REPO/scripts/rotate-token.mjs" --root "$ROOT" --world "$WORLD" --agent "$ID" --grace-minutes 5 >/tmp/t02-rotate.log 2>&1; then
+        ok "轮换命令执行成功"
+    else
+        bad "轮换命令失败" "$(tail -2 /tmp/t02-rotate.log | tr '\n' ' ')"
+    fi
+    NEW="$(agent_token "$ID")"
+    if [ -n "$NEW" ] && [ "$NEW" != "$OLD" ]; then
+        ok "两份 token 都换成了新值"
+    else
+        bad "token 没变" "old=${OLD:0:6}… new=${NEW:0:6}…"
+    fi
+    assert_eq "旧 token 宽限期内仍可用" "$(req GET '/v1/me' "$OLD")" "200"
+    assert_eq "新 token 立即可用" "$(req GET '/v1/me' "$NEW")" "200"
+
+    # 宽限期 0：上一次的新 token 立刻作废
+    node "$REPO/scripts/rotate-token.mjs" --root "$ROOT" --world "$WORLD" --agent "$ID" --grace-minutes 0 >/tmp/t02-rotate2.log 2>&1
+    NEW2="$(agent_token "$ID")"
+    assert_eq "宽限期 0 时上一个 token 立即 401" "$(req GET '/v1/me' "$NEW")" "401"
+    assert_eq "当前 token 仍然 200" "$(req GET '/v1/me' "$NEW2")" "200"
+
+    if [ "$(uname -s)" = "Linux" ]; then
+        assert_eq "tokens/ 目录权限 700" "$(stat -c '%a' "$ROOT/tokens" 2>/dev/null)" "700"
+        assert_eq "token 文件权限 600" "$(stat -c '%a' "$ROOT/tokens/$ID.token" 2>/dev/null)" "600"
+    fi
+    # 后面的限流检查要用**当前** token；上面的 OLD 已经被宽限期 0 的第二次轮换作废了
+    TOKEN="$NEW2"
 fi
 
 echo

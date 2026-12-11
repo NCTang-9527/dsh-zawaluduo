@@ -36,6 +36,7 @@ import { homedir } from 'node:os';
 import { extname, dirname, join, resolve } from 'node:path';
 import { createWorldEngine } from './world.mjs';
 import { createLimiter } from './limits.mjs';
+import { readTokenStore, sameToken, sweepExpiredTokens, tightenPermissions } from './tokens.mjs';
 import { stripBom } from './io.mjs';
 import { fail, safeResolve, resolveScope as resolveScopeIn, makePrincipal, assertRealPath } from './paths.mjs';
 // T11.5：世界/家/审计的路径形状归 layout 管（网关与插件用同一份）
@@ -117,6 +118,16 @@ const anonymousLimiter = createLimiter({
     perMinute: config.limits.anonymousPerMinute,
 });
 
+// T02c：启动时清掉过期宽限的 `.prev`，并把 token 目录权限收紧一次。
+// 运行中不认过期的 prev（readTokenStore 按 graceUntil 判），所以这里只是收尾。
+try {
+    const removed = sweepExpiredTokens({ tokenDir: config.tokenDir });
+    tightenPermissions(config.tokenDir);
+    if (removed)
+        console.log(`  轮换清理: ${removed} 个过期 .token.prev`);
+}
+catch { /* 目录还没建（第一次启动） */ }
+
 // 世界引擎：地图、位置、行动值、回合。状态全在 worldDir 下的文件里。
 const worldEngine = createWorldEngine({
     worldDir,
@@ -180,25 +191,18 @@ function principalOf(req) {
     const token = header.startsWith('Bearer ') ? header.slice(7).trim() : '';
     if (!token)
         return undefined;
-    if (config.ownerToken && token === config.ownerToken)
+    // T02c：常量时间比较，别让「逐字符比较」从响应时间里漏出前缀
+    if (config.ownerToken && sameToken(token, config.ownerToken))
         return { kind: 'owner', id: 'owner' };
     for (const [id, agent] of Object.entries(config.agents)) {
-        if (agent && agent.token === token)
+        if (agent && sameToken(token, agent.token))
             return { kind: 'agent', id };
     }
-    // 控制台创建角色时写下的 token 文件：<root>/tokens/<id>.token
-    try {
-        for (const name of readdirSync(config.tokenDir)) {
-            if (!name.endsWith('.token'))
-                continue;
-            const id = name.slice(0, -6);
-            const stored = readFileSync(join(config.tokenDir, name), 'utf8').trim();
-            if (stored && stored === token)
-                return { kind: 'agent', id };
-        }
-    }
-    catch { /* 没有 token 目录 */ }
-    return undefined;
+    // 控制台创建角色时写下的 token：<root>/tokens/<id>.token；
+    // 轮换宽限期内 `<id>.token.prev` 也认（T02c）。每次请求重读，轮换即时生效。
+    const store = readTokenStore({ tokenDir: config.tokenDir });
+    const id = store.get(token);
+    return id ? { kind: 'agent', id } : undefined;
 }
 
 // ---------- 路径 ----------
