@@ -37,6 +37,7 @@ import { extname, dirname, join, resolve } from 'node:path';
 import { createWorldEngine } from './world.mjs';
 import { createLimiter } from './limits.mjs';
 import { readTokenStore, sameToken, sweepExpiredTokens, tightenPermissions } from './tokens.mjs';
+import { readAuditPage, sweepAudit } from './audit-store.mjs';
 import { stripBom } from './io.mjs';
 import { fail, safeResolve, resolveScope as resolveScopeIn, makePrincipal, assertRealPath } from './paths.mjs';
 // T11.5：世界/家/审计的路径形状归 layout 管（网关与插件用同一份）
@@ -121,6 +122,7 @@ const anonymousLimiter = createLimiter({
 // T02c：启动时清掉过期宽限的 `.prev`，并把 token 目录权限收紧一次。
 // 运行中不认过期的 prev（readTokenStore 按 graceUntil 判），所以这里只是收尾。
 try {
+    sweepAudit({ auditDir: layoutAuditDir(config.root), keepDays: Number(process.env.DSH_ZAWALUDUO_AUDIT_KEEP_DAYS ?? 90) }).catch(() => {});
     const removed = sweepExpiredTokens({ tokenDir: config.tokenDir });
     tightenPermissions(config.tokenDir);
     if (removed)
@@ -485,9 +487,15 @@ function handle(principal, req, res, url) {
         if (principal.kind !== 'owner')
             throw fail(403, 'OWNER_ONLY', 'owner only');
         const day = url.searchParams.get('date') ?? new Date().toISOString().slice(0, 10);
-        const file = layoutAuditFile(config.root, day);
-        const text = existsSync(file) ? readFileSync(file, 'utf8') : '';
-        return { status: 200, body: { date: day, lines: text.split('\n').filter(Boolean).length, text } };
+        // T05：分页读，别再把整天文件一次塞进内存。
+        // 保留旧的 `text` 字段（只含本页），控制台和 mcp 不用改。
+        const page = readAuditPage({
+            auditDir: layoutAuditDir(config.root),
+            day,
+            offset: Number(url.searchParams.get('offset') ?? 0),
+            limit: Number(url.searchParams.get('limit') ?? 200),
+        });
+        return { status: 200, body: { date: day, ...page, text: page.lines.join('\n') } };
     }
 
     throw fail(404, 'NOT_FOUND', 'no such endpoint');
