@@ -8,8 +8,11 @@
  *
  * 本插件不做任何权限判断——判断只在网关。
  */
-import { existsSync, readFileSync } from 'node:fs';
-import { basename, dirname, join } from 'node:path';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { basename, dirname, join, resolve } from 'node:path';
+
+import { isolateTools } from './isolation.mjs';
+import { dataDir } from '../plugin/lib/layout.mjs';
 
 /**
  * 本地版 defineTool：把参数 DSL 转成 JSON Schema。
@@ -51,6 +54,31 @@ function textResult(text) {
     return { schema: { type: 'string' }, render: () => [{ type: 'text', text }] };
 }
 
+// ---------- 工具隔离（T03 / D-41） ----------
+
+/**
+ * 隔离结果，供 `/health` 读（写到 `<root>/data/tool-isolation.json`）。
+ * 只写一次：每个进程的隔离结果不会变，反复写只会制造噪声。
+ */
+let isolationStatus;
+let isolationWritten = false;
+
+/** 把隔离结果落盘（`/health` 与控制台读它）。root 由第一次工具调用时的家目录推出来。 */
+function writeIsolationStatus(root) {
+    if (isolationWritten || !isolationStatus || !root)
+        return;
+    isolationWritten = true;
+    try {
+        const dir = dataDir(root);
+        mkdirSync(dir, { recursive: true });
+        writeFileSync(join(dir, 'tool-isolation.json'), `${JSON.stringify({
+            ...isolationStatus,
+            at: new Date().toISOString(),
+        }, null, 2)}\n`, 'utf8');
+    }
+    catch { /* 写不了就算了，日志里还有一份 */ }
+}
+
 /** 从工作区路径找 homes/<agent> */
 function agentHomeFromCwd(cwd) {
     let dir = cwd;
@@ -80,6 +108,8 @@ async function resolveBinding(ctx, exec) {
     if (!found)
         return { error: `工作区不在 homes/<id>/ 下：${cwd}` };
     const token = tokenFor(found.home);
+    // 家目录是 <root>/worlds/<w>/homes/<id>，往上四层就是世界根
+    writeIsolationStatus(resolve(found.home, '..', '..', '..', '..'));
     if (!token)
         return { error: `${found.id} 还没有 .gateway-token，先在控制台把它创建完整` };
     return { agent: found.id, token, base: DEFAULT_BASE };
@@ -211,6 +241,30 @@ export function apply(ctx) {
         // 工具执行时要用这个 scoped 上下文取工作目录，外层 ctx 上没有注入的服务
         ctxRef = scoped;
         const tools = scoped.tools;
+
+        // T03：先隔离，再注册自己的工具。
+        // 顺序有意为之——strict 模式下抛错时，一个工具都还没注册，不会留下半个世界。
+        const isolation = isolateTools({ tools, scope: ctx });
+        isolationStatus = isolation;
+        if (isolation.mode === 'restrict' && isolation.verified) {
+            ctx.logger?.info?.(`dsh-zawaluduo-agent: 工具隔离已生效（restrict allow=[]，继承 ${isolation.inherited} 个已全部隐藏）`);
+        }
+        else if (isolation.mode === 'guard') {
+            ctx.logger?.warn?.(`dsh-zawaluduo-agent: tools.restrict 不可用，退到 guard（执行期拒绝；schema 仍会发给模型，见 T03）`);
+        }
+        else if (isolation.mode === 'restrict') {
+            // restrict 调了但复核仍有泄漏：多半是 DSH 改了 restriction 语义
+            ctx.logger?.error?.(`dsh-zawaluduo-agent: 隔离复核失败，仍有 ${isolation.leaked.length} 个宿主工具可见：${isolation.leaked.slice(0, 5).join(', ')}`);
+        }
+        else {
+            const degraded = String(process.env.DSH_ZAWALUDUO_TOOL_ISOLATION ?? '').trim() === 'degraded';
+            const message = 'dsh-zawaluduo-agent: 这个 DSH 版本既没有 tools.restrict 也没有 tools.guard，'
+                + '居民会看见宿主的全部工具（shell / 文件 / 浏览器）。'
+                + (degraded ? '已按 degraded 模式继续运行。' : '拒绝激活（要强行运行请设 DSH_ZAWALUDUO_TOOL_ISOLATION=degraded）。');
+            if (!degraded)
+                throw new Error(message);
+            ctx.logger?.error?.(message);
+        }
 
         tools.register(tool('whoami', '我是谁（角色 id 与世界）', {}, async (b) => callGateway(b, 'GET', '/v1/me')));
 
@@ -364,20 +418,5 @@ export function apply(ctx) {
             }
             throw new Error(`未知 action：${action}`);
         }));
-
-        // 只留这一组工具：把继承来的全局工具（shell、文件、工作目录……）挡掉。
-        // 不限制的话，预设里的 agent 仍然能用宿主的内置工具，网关就形同虚设。
-        try {
-            const own = new Set(['whoami', 'world', 'list_files', 'read_file', 'write_file', 'read_diary', 'list_posts', 'post', 'delete_post', 'town_list', 'town_read', 'town_message', 'moments']);
-            const defs = typeof tools.definitions === 'function' ? tools.definitions(ctx) : [];
-            const deny = (Array.isArray(defs) ? defs : []).map((d) => d.name).filter((n) => n && !own.has(n));
-            if (deny.length && typeof tools.restrict === 'function') {
-                tools.restrict({ deny });
-                ctx.logger?.info?.(`dsh-zawaluduo-agent: restricted ${deny.length} inherited tools`);
-            }
-        }
-        catch (error) {
-            ctx.logger?.warn?.(`dsh-zawaluduo-agent: restrict failed: ${String(error && error.message || error)}`);
-        }
     });
 }

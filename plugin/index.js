@@ -3664,8 +3664,20 @@ export function apply(ctx) {
                 const scope = url.searchParams.get('scope') ?? 'world';
 
                 if (path === '/health') {
-                    // 只报活：不带根目录、不带世界列表，也不需要登录
-                    sendJson(res, 200, { ok: true });
+                    // 只报活：不带根目录、不带世界列表，也不需要登录。
+                    // T03：唯一多报一项「工具隔离模式」——它不含路径也不含身份，
+                    // 但没有它就没法在外部发现「居民其实看得见 shell」这种降级。
+                    let toolIsolation = 'unknown';
+                    try {
+                        const root = baseRoot();
+                        if (root) {
+                            const status = readJson(join(layoutDataDir(root), 'tool-isolation.json'));
+                            if (status && typeof status.mode === 'string')
+                                toolIsolation = status.mode;
+                        }
+                    }
+                    catch { /* 没有根目录就是 unknown */ }
+                    sendJson(res, 200, { ok: true, toolIsolation });
                     return;
                 }
                 // 除 /health 外一律要 DSH 会话（浏览器 cookie 或 API cookie）

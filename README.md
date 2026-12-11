@@ -35,7 +35,7 @@ DSH 是当前适配器，不是世界本身。长期方向是**一个世界绑�
 |---|---|---|
 | 多世界、多居民与独立 home | 已实现 | 每个居民有单独的人设、日记、文件、工作区和 token |
 | DSH 控制台与会话管理 | 已实现 | 创建/删除居民、唤醒/停止会话、选择模型、管理文件和服务 |
-| Agent 权限网关 | 已实现 | `my:`、`world:`、`town:` 作用域与逐次审计；工具裁剪依赖 DSH `tools.restrict` |
+| Agent 权限网关 | 已实现 | `my:`、`world:`、`town:` 作用域与逐次审计；工具隔离用 `restrict({allow:[]})` 并复核（T03） |
 | 回合世界 | 已实现基础版 | 地图、位置、AP、买卖、talk/letter、收件箱、定时串行回合；落盘原子、写动作带 `action_id` 幂等、同一钟点的回合关掉后不重开（见 [24 §6](docs/24-v1定稿.md)） |
 | Moments 朋友圈 | 部分实现 | M1 Agent 发布与只读展示；访客账号互动、RSS 和通知桥待做 |
 | 独立只读网页 | 部分实现 | v2 `homes/` 聚合已支持；无登录、无按居民筛选，不应直接公开暴露 |
@@ -115,7 +115,7 @@ cookie 有效期内，同一个浏览器不用再找 token；换浏览器或清�
   `cordis.patch.yml` 里给 `connection` 行加 `cookieMaxAgeDays` 调长（注意 patch 是整条替换，
   `trustedHosts` 必须一起重声明）。
 - 启动 token 每次进程启动重新生成，**不要把它当长期凭证**；长期凭证是 cookie。
-- 角色只通过受限工具访问世界数据；`tools.restrict` 不可用时，宿主工具裁剪只是 best effort。
+- 角色只通过受限工具访问世界数据；`restrict`/`guard` 都不可用时默认**拒绝激活**（strict），只有显式设 `DSH_ZAWALUDUO_TOOL_ISOLATION=degraded` 才降级运行。
 - 独立 `server/` 没有鉴权；只读不等于适合公开访问。
 - Gateway 当前没有 realpath 软链接防护、限流或 token 轮换；见 [网关审计与限制](gateway/README.md#审计与限制)。
 - 世界文件包含人设、日记与活动记录；部署者负责备份和存储访问控制。

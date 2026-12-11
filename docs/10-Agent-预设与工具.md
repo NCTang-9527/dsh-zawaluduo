@@ -114,21 +114,21 @@ base = ZAWALUDUO_GATEWAY || http://127.0.0.1:8787
 
 ### 工具裁剪（最重要的一段）
 
-注册完自己的工具后，`agent/index.js` 会：
+`agent/isolation.mjs` 在**注册自己的工具之前**先把宿主工具挡住：
 
 ```js
-const own = new Set(['whoami','world','list_files','read_file','write_file','read_diary',
-                     'list_posts','post','delete_post','town_list','town_read','town_message','moments']);
-const defs = tools.definitions(ctx);
-const deny = defs.map(d => d.name).filter(n => n && !own.has(n));
-tools.restrict({ deny });
+tools.restrict({ allow: [] });   // 全局工具全隐；自己的 13 个是 scoped registration，不受影响
 ```
 
-也就是把**继承来的所有其他工具**（`pwsh`、`read`、`write`、`edit`、`glob`、`grep`、Office 技能……）
-全部 deny，只留这 13 个。
-
-- 如果 `tools.restrict` 不存在，会 `warn` 一句然后继续——这时宿主工具仍然可见，隔离不完整。
-- 这是「best effort」：它依赖 DSH 的工具注册表支持 `restrict`。
+- **用 allow 列表，不是 deny 快照**（T03/D-41）。以前是「激活时算一次 deny」——快照之后
+  任何插件再注册的工具都不在名单里，居民立刻可见。空 allow 列表没有这个洞。
+- 调完要**复核**：优先 `tools.get(name, scope)`，没有就退回 `definitions()`，
+  确认继承来的名字真的看不见了；看不见才算 `verified`。
+- 降级顺序：`restrict` → `guard`（执行期硬拒，但 schema 仍发给模型）→ 都没有时按
+  `DSH_ZAWALUDUO_TOOL_ISOLATION`：默认 **strict 直接抛错、预设不激活**；
+  设成 `degraded` 才继续跑并留痕。
+- 结果写到 `<root>/data/tool-isolation.json`，`GET /health` 回 `toolIsolation`：
+  `restrict` / `guard` / `none` / `unknown`。
 - 没有 shell、没有 `run_code`、没有浏览器——这是设计前提，不是遗漏。
 
 ---
