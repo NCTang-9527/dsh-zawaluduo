@@ -22,7 +22,13 @@ import {
     worldMetaFile, worldPathsFromDir, worldsDir, workspaceDir,
 } from '../plugin/lib/layout.mjs';
 
-const ROOT = join('C:', 'worlds-root');
+/**
+ * 世界根必须是**绝对路径**：`worldPathsFromDir()` 是从路径字符串反推 root 的，
+ * 相对路径在 POSIX 上会被 `resolve()` 补上 cwd，于是「推回来的 root」和
+ * `worldFile(ROOT, …)` 拼出来的对不上——这个用例 12-12 才在 VM（Linux）上暴露，
+ * 因为之前 VM 侧的写死清单里没有 layout.test.mjs。
+ */
+const ROOT = process.platform === 'win32' ? join('C:', 'worlds-root') : '/srv/worlds-root';
 const W = 'default';
 const A = 'jingjing';
 
