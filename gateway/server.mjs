@@ -35,6 +35,7 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statS
 import { homedir } from 'node:os';
 import { extname, dirname, join, resolve } from 'node:path';
 import { createWorldEngine } from './world.mjs';
+import { createLimiter } from './limits.mjs';
 import { stripBom } from './io.mjs';
 import { fail, safeResolve, resolveScope as resolveScopeIn, makePrincipal, assertRealPath } from './paths.mjs';
 // T11.5：世界/家/审计的路径形状归 layout 管（网关与插件用同一份）
@@ -73,11 +74,48 @@ function loadConfig() {
         ownerToken: raw.ownerToken ?? '',
         agents: raw.agents ?? {},
         tokenDir: raw.tokenDir ? resolve(raw.tokenDir) : join(root, 'tokens'),
+        // T02b：限流。默认值来自 audit-stats 的实测分布（探针峰值 80/分），
+        // 取 300 留足余量；单路由再收紧。关掉写 "limits": { "enabled": false }。
+        limits: {
+            enabled: raw.limits?.enabled !== false,
+            windowMs: 60_000,
+            perMinute: positiveNumber(raw.limits?.perMinute) ?? 300,
+            // 没带 token 的请求按 IP 单独限：挡的是「刷审计日志」，不是「猜 token」
+            anonymousPerMinute: positiveNumber(raw.limits?.anonymousPerMinute) ?? 20,
+            routes: sanitizeRoutes(raw.limits?.routes),
+        },
     };
+}
+
+function positiveNumber(value) {
+    return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : undefined;
+}
+
+/** 单路由上限：只认正整数，形状不对就当没配（宁可不限，也不要 NaN 把所有人拒掉）。 */
+function sanitizeRoutes(raw) {
+    if (!raw || typeof raw !== 'object')
+        return {};
+    const out = {};
+    for (const [path, value] of Object.entries(raw)) {
+        if (typeof path === 'string' && path.startsWith('/') && positiveNumber(value))
+            out[path] = value;
+    }
+    return out;
 }
 
 const config = loadConfig();
 const worldDir = layoutWorldDir(config.root, config.world);
+// T02b：限流器是进程内的（重启清零），键由下面的 principal 决定
+const limiter = createLimiter({
+    windowMs: config.limits.windowMs,
+    perMinute: config.limits.perMinute,
+    routes: config.limits.routes,
+});
+/** 未认证请求单独一个桶：按 IP 记，上限更紧。 */
+const anonymousLimiter = createLimiter({
+    windowMs: config.limits.windowMs,
+    perMinute: config.limits.anonymousPerMinute,
+});
 
 // 世界引擎：地图、位置、行动值、回合。状态全在 worldDir 下的文件里。
 const worldEngine = createWorldEngine({
@@ -106,6 +144,33 @@ function audit(entry) {
         appendFileSync(file, JSON.stringify({ at: new Date().toISOString(), ...entry }) + '\n', 'utf8');
     }
     catch { /* 审计失败不影响主流程 */ }
+}
+
+/**
+ * 限流拒绝的审计防放大（T02b）：同一键同一窗口只记第一条，
+ * 窗口翻篇时补一条汇总——否则被刷的时候，审计日志本身就成了攻击面。
+ */
+const denialLog = new Map();
+function noteDenial(key) {
+    const windowIndex = Math.floor(Date.now() / config.limits.windowMs);
+    const anonymous = key.startsWith('anonymous:');
+    let record = denialLog.get(key);
+    if (!record || record.window !== windowIndex) {
+        if (record && record.count > 0) {
+            audit({
+                kind: anonymous ? 'anonymous' : 'agent', agent: anonymous ? undefined : key,
+                op: '*', path: '*', ok: false, code: 'RATE_LIMITED',
+                summary: true, denied: record.count, window: record.window,
+            });
+        }
+        record = { window: windowIndex, logged: false, count: 0 };
+        denialLog.set(key, record);
+    }
+    record.count += 1;
+    if (record.logged)
+        return false;
+    record.logged = true;
+    return true;
 }
 
 // ---------- 身份 ----------
@@ -230,12 +295,13 @@ function deletePost(agent, index) {
 
 // ---------- HTTP ----------
 
-function send(res, status, body) {
+function send(res, status, body, headers) {
     const text = JSON.stringify(body);
     res.writeHead(status, {
         'content-type': 'application/json; charset=utf-8',
         'content-length': Buffer.byteLength(text),
         'cache-control': 'no-store',
+        ...(headers ?? {}),
     });
     res.end(text);
 }
@@ -427,6 +493,31 @@ const server = createServer(async (req, res) => {
     const url = new URL(req.url ?? '/', 'http://localhost');
     const principal = principalOf(req);
     const started = Date.now();
+
+    // T02b：先限流，再认人。未认证的请求也要限——否则刷 401 就能把审计日志写爆。
+    if (config.limits.enabled && url.pathname !== '/v1/me') {
+        const key = principal
+            ? (principal.kind === 'agent' ? `agent:${principal.id}` : principal.kind)
+            : `anonymous:${req.socket.remoteAddress ?? 'unknown'}`;
+        const verdict = principal
+            ? limiter.check(key, url.pathname)
+            : anonymousLimiter.check(key, '/anonymous');
+        if (!verdict.ok) {
+            if (noteDenial(key)) {
+                audit({
+                    kind: principal?.kind ?? 'anonymous', agent: principal?.id,
+                    op: req.method, path: url.pathname, ok: false,
+                    code: 'RATE_LIMITED', scope: verdict.scope, limit: verdict.limit,
+                });
+            }
+            send(res, 429, {
+                error: 'RATE_LIMITED',
+                message: `${verdict.scope === 'route' ? '这个接口' : '整体'}请求太快，${verdict.retryAfter} 秒后再试`,
+                retryAfter: verdict.retryAfter,
+            }, { 'retry-after': String(verdict.retryAfter) });
+            return;
+        }
+    }
 
     if (!principal) {
         audit({ kind: 'anonymous', op: req.method, path: url.pathname, ok: false, reason: 'unauthorized' });
