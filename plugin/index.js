@@ -3425,6 +3425,47 @@ function faultEnabled(kind) {
     return raw.split(',').map((item) => item.trim()).includes(kind);
 }
 
+/** 网关地址：和 agent 包用同一个环境变量，别在两处各写一份。 */
+const GATEWAY_BASE = process.env.ZAWALUDUO_GATEWAY?.trim() || 'http://127.0.0.1:8787';
+
+/**
+ * 探一次网关（T13）。用 `/v1/me` 而不是健康检查：网关没有 `/health`，
+ * 而 `/v1/me` 同时证明两件事——网关在，且这个 token 被认。
+ *
+ * 返回 `GATEWAY_DOWN` / `TOKEN_REJECTED` / `TOKEN_MISSING` / `HTTP_xxx`；
+ * 只有前三种算「确定不能开工」，其余交给调用方决定要不要继续。
+ */
+async function probeGateway(token, { timeoutMs = 1000, attempts = 2 } = {}) {
+    if (!token)
+        return { ok: false, error: 'TOKEN_MISSING' };
+    for (let attempt = 0; attempt < attempts; attempt += 1) {
+        try {
+            const controller = new AbortController();
+            const timer = setTimeout(() => controller.abort(), timeoutMs);
+            let response;
+            try {
+                response = await fetch(`${GATEWAY_BASE}/v1/me`, {
+                    headers: { authorization: `Bearer ${token}` },
+                    signal: controller.signal,
+                });
+            }
+            finally {
+                clearTimeout(timer);
+            }
+            if (response.status === 401)
+                return { ok: false, error: 'TOKEN_REJECTED' };
+            if (!response.ok)
+                return { ok: false, error: `HTTP_${response.status}` };
+            const body = await response.json().catch(() => ({}));
+            return { ok: true, agent: body.agent };
+        }
+        catch {
+            if (attempt + 1 < attempts)
+                await new Promise((resolve) => setTimeout(resolve, 300));
+        }
+    }
+    return { ok: false, error: 'GATEWAY_DOWN' };
+}
 /** 唤醒一次：发消息并观察这个会话接下来 8 秒内的事件，把真相记下来 */
 async function wakeAgent(ctx, sessionId, text, waitMs = 8000) {
     if (!sessionId)
@@ -3461,18 +3502,39 @@ async function wakeAgent(ctx, sessionId, text, waitMs = 8000) {
             error = 'agent-unavailable';
         }
         else {
+            // T13：唤醒前先探一次网关。网关没起时她会真的醒来、花一轮钱，
+            // 然后 13 个工具全部 fetch failed——宁可不叫醒。
+            let blocked;
+            let cwd;
             try {
-                const cwd = await ctx.get('workingDirectory')?.ensure(agent, undefined);
+                cwd = await ctx.get('workingDirectory')?.ensure(agent, undefined);
                 if (cwd)
                     installIdentitySection(agent, dirname(cwd));
             }
             catch { /* 注入失败不挡唤醒 */ }
-            agent.followup(makeUserMessage(text));
-            via = 'followup';
-            if (watch) {
-                const timer = setTimeout(() => finish(), Math.max(1000, waitMs));
-                await done;
-                clearTimeout(timer);
+            try {
+                const home = cwd ? parseHomePath(baseRoot(), cwd) : undefined;
+                if (home) {
+                    const token = readTextSafe(join(agentDir(home.world, home.agent), '.gateway-token')).trim();
+                    const probe = await probeGateway(token);
+                    // 只有「网关没起」和「token 被拒」才挡：其它异常（超时抖动）不该让世界停摆
+                    if (probe.error === 'GATEWAY_DOWN' || probe.error === 'TOKEN_REJECTED' || probe.error === 'TOKEN_MISSING')
+                        blocked = probe.error;
+                }
+            }
+            catch { /* 探活本身出错就按老行为继续 */ }
+
+            if (blocked) {
+                error = blocked;
+            }
+            else {
+                agent.followup(makeUserMessage(text));
+                via = 'followup';
+                if (watch) {
+                    const timer = setTimeout(() => finish(), Math.max(1000, waitMs));
+                    await done;
+                    clearTimeout(timer);
+                }
             }
         }
     }
@@ -3493,6 +3555,9 @@ async function wakeAgent(ctx, sessionId, text, waitMs = 8000) {
         via,
         events: events.slice(0, 24),
         error: error || (woke ? undefined : 'no-events'),
+        ...(error === 'GATEWAY_DOWN' || error === 'TOKEN_REJECTED' || error === 'TOKEN_MISSING'
+            ? { hint: '先点「开始世界」把网关拉起来；token 不对就看角色的 .gateway-token' }
+            : {}),
     };
 }
 
