@@ -13,6 +13,8 @@ import { join, resolve, sep } from 'node:path';
 
 // T11.5：`world:` 落在共享区、`town:` 落在别人家——这两个目录名归 layout 管
 import { homeDir as layoutHomeDir, sharedDir as layoutSharedDir } from '../plugin/lib/layout.mjs';
+// T02a：软链接逃逸的判定在 safepath（纯函数，可单测），这里只负责映射成 HTTP 错误
+import { realPathOf, isInside } from '../plugin/lib/safepath.mjs';
 
 /** 带 HTTP 状态码的错误；路由层直接拿来当响应。 */
 export function fail(status, error, message) {
@@ -34,6 +36,33 @@ export function safeResolve(base, rel) {
     if (target !== baseResolved && !target.startsWith(baseResolved + sep))
         throw fail(403, 'TRAVERSAL', 'path escapes its scope');
     return target;
+}
+
+/**
+ * 真实路径守卫：`safeResolve()` 之后再确认一遍，目标没有借软链接跑出作用域。
+ *
+ * 为什么不用新错误码：对客户端来说「路径越界」只有一种处理方式（换一个路径），
+ * 新增 `SYMLINK_ESCAPE` 只会让 `mcp.mjs`、控制台、冒烟脚本各多一个分支。
+ * 拒绝理由写进 message，排查时看得见。
+ *
+ * @param {string} base   作用域根（可能不存在，例如还没建过的家目录）
+ * @param {string} target `safeResolve()` 的结果
+ * @returns {string} 真实路径（调用方可以拿它去读，避免「检查一个、打开另一个」）
+ */
+export function assertRealPath(base, target) {
+    let realBase;
+    let realTarget;
+    try {
+        realBase = realPathOf(base);
+        realTarget = realPathOf(target);
+    }
+    catch (error) {
+        // 解析失败一律拒绝：宁可 403，也不要「检查不了就放行」
+        throw fail(403, 'TRAVERSAL', `path cannot be resolved: ${String(error && error.message || error)}`);
+    }
+    if (!isInside(realBase, realTarget))
+        throw fail(403, 'TRAVERSAL', 'path escapes its scope through a link');
+    return realTarget;
 }
 
 /**

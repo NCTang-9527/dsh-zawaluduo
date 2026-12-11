@@ -36,7 +36,7 @@ import { homedir } from 'node:os';
 import { extname, dirname, join, resolve } from 'node:path';
 import { createWorldEngine } from './world.mjs';
 import { stripBom } from './io.mjs';
-import { fail, safeResolve, resolveScope as resolveScopeIn, makePrincipal } from './paths.mjs';
+import { fail, safeResolve, resolveScope as resolveScopeIn, makePrincipal, assertRealPath } from './paths.mjs';
 // T11.5：世界/家/审计的路径形状归 layout 管（网关与插件用同一份）
 import {
     auditFile as layoutAuditFile, diaryFile as layoutDiaryFile, homeDir as layoutHomeDir,
@@ -311,13 +311,14 @@ function handle(principal, req, res, url) {
 
     if (path === '/v1/list' && method === 'GET') {
         const scope = resolveScope(principal, url.searchParams.get('path') ?? 'my:');
-        const target = safeResolve(scope.base, scope.rel);
+        // T02a：先做字符串判定（挡住 .. / 反斜杠），再解开软链接确认没跑出去
+        const target = assertRealPath(scope.base, safeResolve(scope.base, scope.rel));
         return { status: 200, body: { path: url.searchParams.get('path'), entries: listDir(target) } };
     }
 
     if (path === '/v1/read' && method === 'GET') {
         const scope = resolveScope(principal, url.searchParams.get('path') ?? '');
-        const target = safeResolve(scope.base, scope.rel);
+        const target = assertRealPath(scope.base, safeResolve(scope.base, scope.rel));
         const text = readText(target);
         return { status: 200, body: { path: url.searchParams.get('path'), text } };
     }
@@ -331,7 +332,8 @@ function handle(principal, req, res, url) {
         return readBody(req).then((body) => {
             if (typeof body.text !== 'string')
                 throw fail(400, 'TEXT_REQUIRED', 'text required');
-            const target = safeResolve(scope.base, scope.rel);
+            // 目标可能还不存在：assertRealPath 会退到最近存在的祖先，新建文件也挡得住
+            const target = assertRealPath(scope.base, safeResolve(scope.base, scope.rel));
             writeText(target, body.text);
             return { status: 200, body: { ok: true, path: url.searchParams.get('path'), bytes: Buffer.byteLength(body.text) } };
         });
@@ -389,7 +391,7 @@ function handle(principal, req, res, url) {
         const other = slash >= 0 ? rest.slice(0, slash) : rest;
         const sub = url.searchParams.get('path') ?? 'public';
         const scope = resolveScope(principal, `town:${other}:${sub}`);
-        const target = safeResolve(scope.base, scope.rel);
+        const target = assertRealPath(scope.base, safeResolve(scope.base, scope.rel));
         return { status: 200, body: { agent: other, path: sub, entries: listDir(target) } };
     }
 

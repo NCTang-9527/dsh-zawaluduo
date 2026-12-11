@@ -50,7 +50,8 @@ node gateway/server.mjs --config gateway/config.json
 每次网关请求追加到 `<root>/audit/YYYY-MM-DD.jsonl`；拒绝请求也记录。审计写失败不会中断请求。
 
 - 默认 loopback；没有 TLS、CORS、限流或 token 轮换。
-- 路径按规范化字符串校验，尚无 `realpath` 校验；软链接边界需要后续加固。
+- 路径先做规范化字符串校验（`safeResolve`），再解真实路径确认没借软链接跑出作用域
+  （`assertRealPath` → `plugin/lib/safepath.mjs`，T02a/D-40）。
 - 路径策略（`my:` / `world:` / `town:` 边界、`..` 穿越、保留目录）有 `node:test` 单元测试
   （`tests/gateway-paths.test.mjs`，跑 `node --test tests/`）；端到端鉴权由
   `scripts/smoke-test.mjs` 第 3 层覆盖；其余策略级检查仍依赖手工回归，见 [17 清单](../docs/17-重启后的测试清单.md)。
