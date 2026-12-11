@@ -102,6 +102,7 @@ import {
 import { RELATION_WINDOW_DAYS, buildRelations, renderRelations } from './lib/relations.mjs';
 import { appendSay, readSays, renderSaysForDiary } from './lib/says.mjs';
 import { rotatedMeta, shouldRotateSession } from './lib/session-rotate.mjs';
+import { chooseModel, pickModelSelection } from './lib/models.mjs';
 
 const PREFIX = '/dsh-zawaluduo';
 const IMAGE_EXT = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif']);
@@ -1319,8 +1320,8 @@ async function createAgentSession(ctx, home, name, presetId = 'zawaluduo', model
         agentPreset: presetId,
     });
     const sessionId = session?.sessionId;
-    // 模型：优先用这个角色自己的，其次用配置里的
-    const wanted = model || loadRootConfig()?.model;
+    // 模型：角色自己的 → settings.models.default → 根配置（T06）
+    const { selection: wanted } = resolveModelSelection(model);
     if (sessionId && wanted && typeof sessions.selectModel === 'function') {
         try {
             await sessions.selectModel({ sessionId, ...wanted });
@@ -1420,6 +1421,14 @@ function localDay(date = new Date()) {
 function settingsFile() {
     return layoutRootSettingsFile(baseRoot());
 }
+/**
+ * 新会话用哪个模型（T06 / D-44）：角色 → settings.models.default → 根配置 → 宿主默认。
+ * 返回 source 是为了让控制台说清「现在生效的是哪一层」。
+ */
+function resolveModelSelection(agentModel) {
+    return chooseModel({ agentModel, settings: loadSettings(), rootConfig: loadRootConfig()?.model });
+}
+
 function loadSettings() {
     const raw = readJson(settingsFile()) ?? {};
     const clock = raw.clock && typeof raw.clock === 'object' ? raw.clock : {};
@@ -1445,6 +1454,11 @@ function loadSettings() {
         // 压完还是同一个会话，跨天记忆应该交给检查点和日记，而不是让上下文无限长下去。
         // 显式写 "rotateSession": false 可以关掉（比如想让她跨天还记得原话）。
         rotateSession: raw.rotateSession !== false,
+        // T06：世界自己的模型口径。只影响**新建会话**——回合之间切模型会触发
+        // 目标压力检查与压缩（见 D-44），所以不做按回合切换。
+        models: {
+            default: pickModelSelection(raw.models?.default),
+        },
         lastClockDay: typeof raw.lastClockDay === 'string' ? raw.lastClockDay : undefined,
         budgetRemindedDay: typeof raw.budgetRemindedDay === 'string' ? raw.budgetRemindedDay : undefined,
     };
@@ -1523,25 +1537,38 @@ function readUsage() {
     const raw = readJson(usageFile()) ?? {};
     const day = localDay();
     if (raw.day !== day)
-        return { day, world: { input: 0, cacheRead: 0, cacheWrite: 0, output: 0, total: 0 }, residents: {} };
+        return { day, world: { input: 0, cacheRead: 0, cacheWrite: 0, output: 0, total: 0 }, residents: {}, kinds: {} };
     return {
         day,
         world: raw.world && typeof raw.world === 'object' ? raw.world : { total: 0 },
         residents: raw.residents && typeof raw.residents === 'object' ? raw.residents : {},
+        // T06：按回合类型分账（slot / summary / user / manual），用来证明「省钱」
+        kinds: raw.kinds && typeof raw.kinds === 'object' ? raw.kinds : {},
     };
 }
 
-/** 记一次用量。`agent` 给了就同时记到那个人头上。 */
-function addUsageUsage(usage, agent) {
+/** 记一次用量。`agent` 给了就同时记到那个人头上；`kind` 给了就按回合类型分账。 */
+function addUsageUsage(usage, agent, kind) {
     if (!baseRoot())
         return;
     const today = readUsage();
     const next = addUsage({ day: today.day, world: today.world, residents: today.residents }, usage, agent);
+    // T06：kinds 的增量用 world 的差值算，避免和 addUsage 的字段口径各写一份
+    const kinds = { ...(today.kinds ?? {}) };
+    if (kind) {
+        const prev = kinds[kind] ?? { input: 0, output: 0, total: 0 };
+        kinds[kind] = {
+            input: (prev.input ?? 0) + ((next.world.input ?? 0) - (today.world.input ?? 0)),
+            output: (prev.output ?? 0) + ((next.world.output ?? 0) - (today.world.output ?? 0)),
+            total: (prev.total ?? 0) + ((next.world.total ?? 0) - (today.world.total ?? 0)),
+        };
+    }
     mkdirSync(layoutDataDir(baseRoot()), { recursive: true });
     writeFileAtomic(usageFile(), JSON.stringify({
         day: today.day,
         world: next.world,
         residents: next.residents,
+        kinds,
     }, null, 2) + '\n');
 }
 
@@ -3551,7 +3578,16 @@ export function apply(ctx) {
                 addSpend(event.data.usage, source && source.model);
                 // T2.7：同时记 token 账。谁是这次用量的人——从会话 cwd 反推 homes/<id>
                 const home = worldHomeOfSession(session);
-                addUsageUsage(event.data.usage, home ? home.agent : undefined);
+                // T06：这一次用量属于哪种回合（slot / summary / user / manual），
+                // 从当前回合文件读——那里已经记着 kind，不用另造协议。
+                let kind;
+                if (home) {
+                    try {
+                        kind = readJsonSafe(layoutTurnFile(baseRoot(), home.world, home.agent))?.kind;
+                    }
+                    catch { /* 没有回合文件就按未分类记 */ }
+                }
+                addUsageUsage(event.data.usage, home ? home.agent : undefined, kind);
             }
             catch { /* 记不下就算了，别影响会话 */ }
             // T2.3 触发③：上下文超阈值时就地写一份检查点。
@@ -3861,6 +3897,13 @@ export function apply(ctx) {
                                 Object.entries(usage.residents ?? {}).map(([id, stat]) => [id, stat.total ?? 0]),
                             ),
                         },
+                        // T06：新会话会用的模型与它的来源（agent / settings / root-config / host-default），
+                        // 以及按回合类型分的 token 账——没有这两项，界面说的和跑的可能不是一回事。
+                        models: (() => {
+                            const resolved = resolveModelSelection(undefined);
+                            return { effective: resolved.selection ?? null, source: resolved.source };
+                        })(),
+                        kinds: usage.kinds ?? {},
                     });
                     return;
                 }
