@@ -44,7 +44,7 @@ const BEAT = args.has('--beat');
 const TESTS_ONLY = args.has('--tests-only');
 
 /** 推上去的源码目录（不含 data/、node_modules、.git）。 */
-const PUSH_PATHS = ['plugin', 'gateway', 'agent', 'tests', 'scripts', 'package.json'];
+const PUSH_PATHS = ['plugin', 'gateway', 'agent', 'server', 'tests', 'scripts', 'package.json'];
 
 const steps = [];
 let failed = 0;
