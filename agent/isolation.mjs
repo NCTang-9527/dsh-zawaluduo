@@ -68,3 +68,23 @@ export function isolateTools({ tools, scope } = {}) {
 
     return { mode: 'none', verified: false, leaked: inherited, inherited: inherited.length };
 }
+
+/**
+ * 按回合类型裁工具（T06 / D-44）。
+ *
+ * 日结那一轮只写日记，用不到 `world` / `town_*` / `moments`；用户回合里
+ * `world` 必然返回 `USER_TURN`，留着只是多发一份 schema。
+ * 其余回合（slot / manual）保持全量——她真正要过日子的是那三拍。
+ */
+export const TURN_PROFILES = Object.freeze({
+    summary: Object.freeze(['read_diary', 'write_file', 'list_files', 'read_file']),
+    user: Object.freeze(['whoami', 'promise', 'list_files', 'read_file', 'write_file', 'read_diary', 'list_posts', 'post', 'delete_post', 'town_list', 'town_read', 'town_message', 'moments']),
+});
+
+/** 这一回合该不该看见这个工具；不认识的回合一律放行（宁可多发，不可少发）。 */
+export function allowsInTurn(name, kind) {
+    const profile = kind ? TURN_PROFILES[kind] : undefined;
+    if (!profile)
+        return true;
+    return profile.includes(name);
+}

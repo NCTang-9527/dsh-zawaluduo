@@ -11,7 +11,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 
-import { isolateTools } from './isolation.mjs';
+import { allowsInTurn, isolateTools } from './isolation.mjs';
 import { dataDir } from '../plugin/lib/layout.mjs';
 
 /**
@@ -242,6 +242,25 @@ export function apply(ctx) {
         ctxRef = scoped;
         const tools = scoped.tools;
 
+        /**
+         * T06：注册时带上「按回合裁」的条件。
+         *
+         * 回合类型由控制台在唤醒前写进 `globalThis.__dshZawaluduoTurnKind`（同进程），
+         * 这里只读；读不到、或这个 DSH 版本的 `when` 不生效，都会退回「全量工具」——
+         * 宁可多发 schema，也不能把她在回合里要用的工具藏掉。
+         */
+        const reg = (definition) => tools.register(definition, {
+            when: ({ agent } = {}) => {
+                try {
+                    const kind = globalThis.__dshZawaluduoTurnKind?.get?.(agent && agent.id);
+                    return allowsInTurn(definition.name, kind);
+                }
+                catch {
+                    return true;
+                }
+            },
+        });
+
         // T03：先隔离，再注册自己的工具。
         // 顺序有意为之——strict 模式下抛错时，一个工具都还没注册，不会留下半个世界。
         const isolation = isolateTools({ tools, scope: ctx });
@@ -266,10 +285,10 @@ export function apply(ctx) {
             ctx.logger?.error?.(message);
         }
 
-        tools.register(tool('whoami', '我是谁（角色 id 与世界）', {}, async (b) => callGateway(b, 'GET', '/v1/me')));
+        reg(tool('whoami', '我是谁（角色 id 与世界）', {}, async (b) => callGateway(b, 'GET', '/v1/me')));
 
         // 世界引擎：地图、移动、买卖、说话、收信。规则和状态都在网关里，模型只提交动作。
-        tools.register(tool('world', '世界里的行动：看状态、移动、买东西、说话、寄信、收信、结束回合。每个动作有行动值成本，不够会被拒绝。', {
+        reg(tool('world', '世界里的行动：看状态、移动、买东西、说话、寄信、收信、结束回合。每个动作有行动值成本，不够会被拒绝。', {
             action: {
                 type: 'string', required: true,
                 enum: ['state', 'look', 'go', 'buy', 'talk', 'letter', 'mail', 'wait', 'end'],
@@ -295,7 +314,7 @@ export function apply(ctx) {
 
         // 承诺（T4.4）：答应别人的事记下来，到期没做会被记成失信。
         // 一个工具三个动作而不是三个工具：schema 每轮都要发，多一个就多一份钱。
-        tools.register(tool('promise', '答应别人的事记在这里。到期没做的会被记成失信。', {
+        reg(tool('promise', '答应别人的事记在这里。到期没做的会被记成失信。', {
             action: {
                 type: 'string', required: true,
                 enum: ['add', 'done', 'list'],
@@ -313,47 +332,47 @@ export function apply(ctx) {
             id: args.id,
         })));
 
-        tools.register(tool('list_files', '列出我自己的家或世界目录', {
+        reg(tool('list_files', '列出我自己的家或世界目录', {
             path: { type: 'string', required: true, description: 'my: 或 world:' },
         }, async (b, args) => callGateway(b, 'GET', '/v1/list', { path: args.path })));
 
-        tools.register(tool('read_file', '读文件', {
+        reg(tool('read_file', '读文件', {
             path: { type: 'string', required: true, description: 'my:persona.md / world:lore/x.md / town:xiaoman:public/notes' },
         }, async (b, args) => callGateway(b, 'GET', '/v1/read', { path: args.path })));
 
-        tools.register(tool('write_file', '写自己的 .md 文件。path 必须以 my: 开头，例如 my:private/想法.md、my:public/notes/x.md', {
+        reg(tool('write_file', '写自己的 .md 文件。path 必须以 my: 开头，例如 my:private/想法.md、my:public/notes/x.md', {
             path: { type: 'string', required: true, description: 'my:private/… 或 my:public/… 或 my:outbox/…' },
             text: { type: 'string', required: true },
         }, async (b, args) => callGateway(b, 'PUT', '/v1/write', { path: args.path }, { text: args.text })));
 
-        tools.register(tool('read_diary', '读自己某天的日记', {
+        reg(tool('read_diary', '读自己某天的日记', {
             date: { type: 'string', required: true, description: 'YYYY-MM-DD' },
         }, async (b, args) => callGateway(b, 'GET', '/v1/diary', { date: args.date })));
 
-        tools.register(tool('list_posts', '看自己的说说', {}, async (b) => callGateway(b, 'GET', '/v1/posts')));
+        reg(tool('list_posts', '看自己的说说', {}, async (b) => callGateway(b, 'GET', '/v1/posts')));
 
-        tools.register(tool('post', '发一条说说', {
+        reg(tool('post', '发一条说说', {
             text: { type: 'string', required: true, description: '1–4000 字' },
         }, async (b, args) => callGateway(b, 'POST', '/v1/posts', null, { text: args.text })));
 
-        tools.register(tool('delete_post', '删自己的一条说说', {
+        reg(tool('delete_post', '删自己的一条说说', {
             index: { type: 'number', required: true },
         }, async (b, args) => callGateway(b, 'DELETE', `/v1/posts/${Number(args.index)}`)));
 
-        tools.register(tool('town_list', '看看镇上都有谁', {}, async (b) => callGateway(b, 'GET', '/v1/town')));
+        reg(tool('town_list', '看看镇上都有谁', {}, async (b) => callGateway(b, 'GET', '/v1/town')));
 
-        tools.register(tool('town_read', '看别人的公开区（只能 public）', {
+        reg(tool('town_read', '看别人的公开区（只能 public）', {
             agent: { type: 'string', required: true },
             path: { type: 'string', description: 'public 或 public/notes' },
         }, async (b, args) => callGateway(b, 'GET', `/v1/town/${encodeURIComponent(args.agent)}`, { path: args.path ?? 'public' })));
 
-        tools.register(tool('town_message', '给别人的留言板写一句话', {
+        reg(tool('town_message', '给别人的留言板写一句话', {
             agent: { type: 'string', required: true },
             text: { type: 'string', required: true },
         }, async (b, args) => callGateway(b, 'POST', `/v1/town/${encodeURIComponent(args.agent)}/messages`, null, { text: args.text })));
 
         // 外面的朋友圈：一个工具 + action，别为每个动作都塞一份 schema
-        tools.register(tool('moments', '外面的朋友圈（公开可见）：发帖、看时间线、评论、点赞、删除。和世界里的 post 不同，这里的东西外人能看到。', {
+        reg(tool('moments', '外面的朋友圈（公开可见）：发帖、看时间线、评论、点赞、删除。和世界里的 post 不同，这里的东西外人能看到。', {
             action: {
                 type: 'string',
                 required: true,

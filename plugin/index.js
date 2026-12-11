@@ -102,7 +102,7 @@ import {
 } from './lib/layout.mjs';
 import { RELATION_WINDOW_DAYS, buildRelations, renderRelations } from './lib/relations.mjs';
 import { appendSay, readSays, renderSaysForDiary } from './lib/says.mjs';
-import { rotationDue, rotatedMeta, shouldQueueRotation, shouldRotateSession } from './lib/session-rotate.mjs';
+import { rotationDue, rotatedMeta, shouldCompactAfterSummary, shouldQueueRotation, shouldRotateSession } from './lib/session-rotate.mjs';
 import { archiveReportName, selectArchivable } from './lib/session-archive.mjs';
 import { chooseModel, pickModelSelection } from './lib/models.mjs';
 
@@ -1289,6 +1289,54 @@ function servePhoto(req, res, world, scope, agent, relPath) {
     res.end(data);
 }
 
+/**
+ * T09a：新会话套一个「只读」权限预设。
+ *
+ * 不做 UI 下拉：这个旋钮管的是**已被 tools.restrict 挡掉**的宿主工具，
+ * 拨到哪行为都一样；给个下拉只会暗示「这里能调安全性」，反而误导。
+ * 它的真实作用是在 T03 的 degraded 分支里当第二道闸。
+ *
+ * 预设表来自宿主的 permission-presets 配置，名字不一定是 read-only——
+ * 所以先找同名，再找 sandbox 是 read-only 的，都没有就只记一条日志。
+ */
+let permissionNotice = '';
+function applySessionPermission(ctx, session) {
+    try {
+        const presets = ctx.get('permissionPresets');
+        if (!presets || typeof presets.set !== 'function') {
+            permissionNotice = '没有 permissionPresets 服务';
+            return { applied: false, reason: permissionNotice };
+        }
+        const names = typeof presets.names === 'function' ? presets.names() : [];
+        let chosen;
+        for (const candidate of ['read-only', 'workspace-write']) {
+            if (names.includes(candidate)) {
+                chosen = candidate;
+                break;
+            }
+        }
+        if (!chosen && typeof presets.optionOf === 'function') {
+            for (const name of names) {
+                const option = presets.optionOf(name);
+                if (option && (option.sandbox === 'read-only' || option.sandboxMode === 'read-only')) {
+                    chosen = name;
+                    break;
+                }
+            }
+        }
+        if (!chosen) {
+            permissionNotice = `宿主没有只读类预设（有：${names.join(', ') || '无'}）`;
+            return { applied: false, reason: permissionNotice };
+        }
+        presets.set(session, chosen);
+        return { applied: true, preset: chosen };
+    }
+    catch (error) {
+        permissionNotice = String(error && error.message || error);
+        return { applied: false, reason: permissionNotice };
+    }
+}
+
 /** 建工作区 + 会话，并把会话挂进工作区；DSH 服务不在时返回空 */
 async function createAgentSession(ctx, home, name, presetId = 'zawaluduo', model, options = {}) {
     const workspacePath = layoutWorkspaceDir(baseRoot(), world, agent);
@@ -1322,6 +1370,12 @@ async function createAgentSession(ctx, home, name, presetId = 'zawaluduo', model
         agentPreset: presetId,
     });
     const sessionId = session?.sessionId;
+    // T09a：新会话套只读权限预设（拿不到就只记一条日志，不影响建会话）
+    if (session) {
+        const permission = applySessionPermission(ctx, session);
+        if (!permission.applied && permissionNotice)
+            ctx.logger?.info?.(`dsh-zawaluduo: 权限预设没套上（${permissionNotice}）`);
+    }
     // 模型：角色自己的 → settings.models.default → 根配置（T06）
     const { selection: wanted } = resolveModelSelection(model);
     if (sessionId && wanted && typeof sessions.selectModel === 'function') {
@@ -1462,6 +1516,9 @@ function loadSettings() {
         archiveSessions: raw.archiveSessions !== false,
         archiveKeepDays: Number.isFinite(raw.archiveKeepDays) && raw.archiveKeepDays > 0 ? Math.floor(raw.archiveKeepDays) : 30,
         archiveLimit: Number.isFinite(raw.archiveLimit) && raw.archiveLimit > 0 ? Math.floor(raw.archiveLimit) : 50,
+        // T09b：轮换关掉时，日结后按阈值主动压一次（把白天的压缩挪到谷时）
+        compactAfterSummary: raw.compactAfterSummary !== false,
+        compactAfterSummaryTokens: Number.isFinite(raw.compactAfterSummaryTokens) && raw.compactAfterSummaryTokens > 0 ? Math.floor(raw.compactAfterSummaryTokens) : 60000,
         // T06：世界自己的模型口径。只影响**新建会话**——回合之间切模型会触发
         // 目标压力检查与压缩（见 D-44），所以不做按回合切换。
         models: {
@@ -1985,7 +2042,7 @@ async function runClockLocked(ctx, options, settings, day) {
             const text = lines.join('\n\n');
             let lastError;
             try {
-                const wake = await wakeAgent(ctx, status.id, text, 0);
+                const wake = await wakeAgent(ctx, status.id, text, 0, 'summary');
                 lastError = wake && wake.ok ? undefined : ((wake && wake.error) ?? 'wake-failed');
                 const closed = await waitTurnClosed(world, item.id, TURN_TIMEOUT_MS);
                 recordEntry(baseRoot(), world, slotKey, item.id, lastError
@@ -2037,12 +2094,21 @@ async function runClockLocked(ctx, options, settings, day) {
                 }
                 catch { /* 没日志就算了 */ }
             }
+            // T09b：轮换关掉时，日结后按阈值压一次（轮换开着时这里是空转）
+            try {
+                await maybeCompactAfterSummary(ctx, world, results, settings);
+            }
+            catch (error) {
+                try {
+                    ctx.logger?.warn?.(`dsh-zawaluduo: 日结后压缩检查失败：${String(error && error.message || error)}`);
+                }
+                catch { /* 没日志就算了 */ }
+            }
         }
         catch (error) {
             try {
                 ctx.logger?.warn?.(`dsh-zawaluduo: 换会话失败：${String(error && error.message || error)}`);
-            }
-            catch { /* 没日志就算了 */ }
+            }            catch { /* 没日志就算了 */ }
         }
     }
     // 只写这两个字段。以前把整个 loadSettings() 展开进来，会把它算出来的
@@ -2297,6 +2363,50 @@ function armSessionHygiene(ctx) {
         });
     }
     catch { /* 没有 effect 就只靠手动 */ }
+}
+
+/**
+ * T09b：轮换关掉时，日结后按阈值主动压一次。
+ *
+ * 为什么不是「每晚都压」：轮换开着时每天都是新会话，压了纯属白花钱；
+ * 关掉轮换才需要治理长会话，而那时把压缩放在日结后（谷时、空闲）
+ * 比让它在白天撞阈值更便宜，也不卡主人的对话。
+ */
+async function maybeCompactAfterSummary(ctx, world, results, settings) {
+    const done = new Set((results ?? []).filter((item) => item && item.world === world && item.ok).map((item) => item.agent));
+    for (const item of listAgents(world)) {
+        if (!done.has(item.id))
+            continue;
+        const lastInput = lastInputByAgent.get(item.id) ?? 0;
+        const verdict = shouldCompactAfterSummary({
+            rotateSession: settings.rotateSession,
+            enabled: settings.compactAfterSummary,
+            lastInput,
+            threshold: settings.compactAfterSummaryTokens,
+        });
+        if (!verdict.compact)
+            continue;
+        try {
+            const meta = readJson(layoutHomeFile(baseRoot(), world, item.id, 'agent.json')) ?? {};
+            const status = await sessionStatus(ctx, agentDir(world, item.id), meta);
+            if (!status.valid || !status.id)
+                continue;
+            const sessions = ctx.get('sessionController');
+            const found = await sessions.resolveAgent(status.id);
+            const agent = found && !found.error ? found.agent : undefined;
+            const compaction = ctx.get('compaction');
+            if (!agent || typeof compaction?.compactNow !== 'function')
+                continue;
+            await compaction.compactNow(agent, AbortSignal.timeout(120_000));
+            ctx.logger?.info?.(`dsh-zawaluduo: ${item.id} 日结后压缩了一次（输入 ${lastInput} token）`);
+        }
+        catch (error) {
+            try {
+                ctx.logger?.warn?.(`dsh-zawaluduo: ${item.id} 日结后压缩失败：${String(error && error.message || error)}`);
+            }
+            catch { /* 没日志就算了 */ }
+        }
+    }
 }
 
 /** 每天到点跑一次；时间或开关改了，下一轮循环自动生效。 */
@@ -3428,6 +3538,9 @@ function faultEnabled(kind) {
 /** 网关地址：和 agent 包用同一个环境变量，别在两处各写一份。 */
 const GATEWAY_BASE = process.env.ZAWALUDUO_GATEWAY?.trim() || 'http://127.0.0.1:8787';
 
+/** 每个居民最近一步的输入 token 数（T09b 判阈值用）；进程内，重启清零。 */
+const lastInputByAgent = new Map();
+
 /**
  * 探一次网关（T13）。用 `/v1/me` 而不是健康检查：网关没有 `/health`，
  * 而 `/v1/me` 同时证明两件事——网关在，且这个 token 被认。
@@ -3467,7 +3580,7 @@ async function probeGateway(token, { timeoutMs = 1000, attempts = 2 } = {}) {
     return { ok: false, error: 'GATEWAY_DOWN' };
 }
 /** 唤醒一次：发消息并观察这个会话接下来 8 秒内的事件，把真相记下来 */
-async function wakeAgent(ctx, sessionId, text, waitMs = 8000) {
+async function wakeAgent(ctx, sessionId, text, waitMs = 8000, kind) {
     if (!sessionId)
         return { ok: false, error: 'no-session' };
     // 故障注入：测试死信链用（见 faultEnabled 的说明），默认永远不生效
@@ -3498,6 +3611,17 @@ async function wakeAgent(ctx, sessionId, text, waitMs = 8000) {
     try {
         const found = await sessions.resolveAgent(sessionId);
         const agent = found && !found.error ? found.agent : undefined;
+        // T06：把这一回合的类型交给 agent 包（同进程、只读）。`when` 读不到就退回全量工具。
+        if (kind) {
+            try {
+                const map = globalThis.__dshZawaluduoTurnKind ?? new Map();
+                globalThis.__dshZawaluduoTurnKind = map;
+                map.set(sessionId, kind);
+                if (agent && agent.id)
+                    map.set(agent.id, kind);
+            }
+            catch { /* 交不出去就按全量工具跑 */ }
+        }
         if (!agent || typeof agent.followup !== 'function') {
             error = 'agent-unavailable';
         }
@@ -3893,6 +4017,8 @@ export function apply(ctx) {
                     catch { /* 没有回合文件就按未分类记 */ }
                 }
                 addUsageUsage(event.data.usage, home ? home.agent : undefined, kind);
+                if (home)
+                    lastInputByAgent.set(home.agent, Number(event.data.usage.input ?? 0));
             }
             catch { /* 记不下就算了，别影响会话 */ }
             // T2.3 触发③：上下文超阈值时就地写一份检查点。
@@ -4678,7 +4804,7 @@ export function apply(ctx) {
                         sendJson(res, 409, { error: 'NO_SESSION', message: '没有可用的会话：' + (status.reason || 'missing') });
                         return;
                     }
-                    const wake = await wakeAgent(ctx, status.id, WAKE_TEXT);
+                    const wake = await wakeAgent(ctx, status.id, WAKE_TEXT, 8000, isManual ? 'manual' : 'slot');
                     // 请求本身是成功的：唤醒失败的原因放在 body 里，别让前端只剩 "HTTP 500"
                     sendJson(res, 200, { ok: wake.ok, sessionId: status.id, woke: wake.ok, error: wake.error });
                     return;

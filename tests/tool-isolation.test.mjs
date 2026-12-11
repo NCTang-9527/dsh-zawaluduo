@@ -7,7 +7,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { OWN_TOOLS, isolateTools } from '../agent/isolation.mjs';
+import { OWN_TOOLS, TURN_PROFILES, allowsInTurn, isolateTools } from '../agent/isolation.mjs';
 
 /** 造一个假 tools 服务：definitions 返回给定工具，restrict/get 的行为可注入。 */
 function fakeTools({ visible, restrictWorks = true, withRestrict = true, withGuard = true }) {
@@ -87,4 +87,31 @@ test('definitions 抛错时不炸，按「看不见继承工具」处理', () =>
     assert.equal(result.mode, 'restrict');
     assert.equal(result.inherited, 0);
     assert.equal(result.verified, true);
+});
+
+// ---------- T06：按回合裁工具 ----------
+
+test('allowsInTurn：日结只留日记相关，slot 全量', () => {
+    assert.equal(allowsInTurn('read_diary', 'summary'), true);
+    assert.equal(allowsInTurn('write_file', 'summary'), true);
+    assert.equal(allowsInTurn('world', 'summary'), false);
+    assert.equal(allowsInTurn('town_message', 'summary'), false);
+    assert.equal(allowsInTurn('moments', 'summary'), false);
+    // 不认识的回合 / 没回合信息 → 放行（宁可多发，不可少发）
+    assert.equal(allowsInTurn('world', 'slot'), true);
+    assert.equal(allowsInTurn('world', 'manual'), true);
+    assert.equal(allowsInTurn('world', undefined), true);
+});
+
+test('allowsInTurn：用户回合去掉 world（必然 USER_TURN）', () => {
+    assert.equal(allowsInTurn('world', 'user'), false);
+    assert.equal(allowsInTurn('read_file', 'user'), true);
+    assert.equal(allowsInTurn('post', 'user'), true);
+});
+
+test('TURN_PROFILES 里的工具都在 OWN_TOOLS 里（别写错名字）', () => {
+    for (const [kind, list] of Object.entries(TURN_PROFILES)) {
+        for (const name of list)
+            assert.ok(OWN_TOOLS.includes(name), `${kind} 里有不存在的工具：${name}`);
+    }
 });

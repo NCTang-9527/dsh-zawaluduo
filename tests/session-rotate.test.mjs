@@ -9,7 +9,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { ROTATION_IDLE_MS, rotationDue, rotatedMeta, shouldQueueRotation, shouldRotateSession } from '../plugin/lib/session-rotate.mjs';
+import { ROTATION_IDLE_MS, rotationDue, rotatedMeta, shouldCompactAfterSummary, shouldQueueRotation, shouldRotateSession } from '../plugin/lib/session-rotate.mjs';
 
 test('shouldRotateSession：日结跑成 + 已激活 + 开关开 → 换', () => {
     assert.equal(shouldRotateSession({ enabled: true, summaryOk: true, activated: true }), true);
@@ -106,4 +106,19 @@ test('rotationDue：日结后的兜底只兑现「之前某天」排的', () => 
     assert.equal(rotationDue({ pending: older, now, allowSameDay: false, today: '2026-12-12' }).due, true);
     // 唤醒路径（allowSameDay 默认 true）当天排的当天就能兑现
     assert.equal(rotationDue({ pending: sameDay, now, today: '2026-12-12' }).due, true);
+});
+// ---------- T09b：日结后压缩 ----------
+
+test('shouldCompactAfterSummary：轮换开着就永远不压', () => {
+    assert.deepEqual(shouldCompactAfterSummary({ rotateSession: true, lastInput: 999_999 }), { compact: false, reason: 'rotation-on' });
+});
+
+test('shouldCompactAfterSummary：轮换关掉才看阈值', () => {
+    assert.equal(shouldCompactAfterSummary({ rotateSession: false, lastInput: 10_000 }).compact, false);
+    assert.equal(shouldCompactAfterSummary({ rotateSession: false, lastInput: 60_000 }).compact, true);
+    assert.equal(shouldCompactAfterSummary({ rotateSession: false, lastInput: 60_001 }).compact, true);
+    assert.deepEqual(shouldCompactAfterSummary({ rotateSession: false, lastInput: 0 }), { compact: false, reason: 'no-usage' });
+    assert.deepEqual(shouldCompactAfterSummary({ rotateSession: false, lastInput: 100, enabled: false }), { compact: false, reason: 'disabled' });
+    // 阈值可配
+    assert.equal(shouldCompactAfterSummary({ rotateSession: false, lastInput: 5_000, threshold: 4_000 }).compact, true);
 });

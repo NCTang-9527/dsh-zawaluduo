@@ -106,3 +106,30 @@ export function rotatedMeta(meta, { sessionId, workspaceId, at, previousSessionI
     base.rotatedAt = at ?? new Date().toISOString();
     return base;
 }
+
+/**
+ * 日结后要不要主动压一次（T09b / D-47）。
+ *
+ * 轮换开着时**不压**：每天本来就是新会话，压了也是白压。
+ * 轮换关掉时才看压力：超过阈值就在日结后（谷时、空闲）压一次，
+ * 把本来会在白天撞阈值的那次压缩挪到夜里，总量不增。
+ *
+ * @param {object} input
+ * @param {boolean} [input.rotateSession] 轮换开关（默认开）
+ * @param {boolean} [input.enabled]       `compactAfterSummary`（默认开）
+ * @param {number} [input.lastInput]      最近一步的输入 token 数
+ * @param {number} [input.threshold]      触发阈值，默认 60000
+ * @returns {{compact: boolean, reason?: string}}
+ */
+export function shouldCompactAfterSummary({ rotateSession = true, enabled = true, lastInput = 0, threshold = 60_000 } = {}) {
+    if (!enabled)
+        return { compact: false, reason: 'disabled' };
+    if (rotateSession)
+        return { compact: false, reason: 'rotation-on' };
+    if (!Number.isFinite(lastInput) || lastInput <= 0)
+        return { compact: false, reason: 'no-usage' };
+    const limit = Number.isFinite(threshold) && threshold > 0 ? threshold : 60_000;
+    if (lastInput < limit)
+        return { compact: false, reason: 'below-threshold' };
+    return { compact: true };
+}
