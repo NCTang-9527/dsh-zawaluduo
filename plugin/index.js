@@ -149,13 +149,6 @@ function baseRoot() {
     return config ? config.root : undefined;
 }
 
-/** 目标是否在世界根目录（或用户显式允许的根）之内 */
-function isAllowedPath(target) {
-    const config = loadRootConfig();
-    const roots = [config?.root, ...(config?.allowedRoots ?? [])].filter(Boolean);
-    return roots.some((root) => target === root || target.startsWith(root + sep));
-}
-
 function worldsRoot() {
     const root = baseRoot();
     return root ? layoutWorldsDir(root) : undefined;
@@ -3799,7 +3792,9 @@ export function apply(ctx) {
                     const model = wanted && typeof wanted.provider === 'string' && typeof wanted.model === 'string'
                         ? { provider: wanted.provider, model: wanted.model, ...(typeof wanted.reasoningEffort === 'string' ? { reasoningEffort: wanted.reasoningEffort } : {}) }
                         : previous?.model;
-                    saveRootConfig({ root, allowedRoots: [], model });
+                    // T01（D-39）：allowedRoots 已不是安全面，但用户手写过的值不主动清掉——
+                    // 换根只改 root/model，其余原样保留。
+                    saveRootConfig({ root, allowedRoots: previous?.allowedRoots ?? [], model });
                     sendJson(res, 200, { ok: true, root, model });
                     return;
                 }
@@ -3825,31 +3820,6 @@ export function apply(ctx) {
                     }
                     saveRootConfig({ ...config, model: { provider, model, ...(body.reasoningEffort ? { reasoningEffort: String(body.reasoningEffort) } : {}) } });
                     sendJson(res, 200, { ok: true, model: { provider, model } });
-                    return;
-                }
-                if (path === '/config/allow' && method === 'POST') {
-                    const config = loadRootConfig();
-                    if (!config) {
-                        sendJson(res, 409, { error: 'CONFIG_REQUIRED' });
-                        return;
-                    }
-                    let body;
-                    try {
-                        body = await readBody(req);
-                    }
-                    catch {
-                        sendJson(res, 400, { error: 'BAD_JSON' });
-                        return;
-                    }
-                    const raw = String(body.path ?? '').trim();
-                    if (!raw || !(raw.startsWith('/') || /^[A-Za-z]:[\\/]/.test(raw))) {
-                        sendJson(res, 400, { error: 'BAD_PATH', message: '需要绝对路径' });
-                        return;
-                    }
-                    const extra = resolve(raw);
-                    config.allowedRoots = [...new Set([...config.allowedRoots, extra])];
-                    saveRootConfig(config);
-                    sendJson(res, 200, { ok: true, allowedRoots: config.allowedRoots });
                     return;
                 }
                 if (path === '/clock' && method === 'GET') {

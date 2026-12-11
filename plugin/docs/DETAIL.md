@@ -74,7 +74,7 @@ connection 鉴权：浏览器带 DSH 自己的会话 cookie，脚本先 `/connec
 ```text
 GET    /health
 GET    /config              POST /config            POST /config/model
-POST   /config/allow        GET  /models            GET  /browse
+GET    /models              GET  /browse
 POST   /browse/mkdir        GET  /clock             POST /clock
 POST   /clock/run
 GET    /worlds              POST /worlds            GET  /world?world=

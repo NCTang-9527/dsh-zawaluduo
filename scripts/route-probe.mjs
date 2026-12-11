@@ -91,7 +91,7 @@ const NEVER_PROBE = [
     '/agent-create · /agent-delete · /agent-model · /agent-session（改角色）',
     '/posts（发说说）· /save（写文件）· /chronicle（写编年史）',
     '/schedule · /clock · /settings（改配置）',
-    '/config · /config/model · /config/allow（改根目录与默认模型）',
+    '/config · /config/model（改根目录与默认模型）',
     '/map · /economy（POST 那一半写地图与价目；GET 已进只读探针）',
     '/browse/mkdir（建目录）',
     '/connect（换 cookie）',
