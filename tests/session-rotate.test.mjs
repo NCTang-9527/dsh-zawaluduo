@@ -9,7 +9,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { rotatedMeta, shouldRotateSession } from '../plugin/lib/session-rotate.mjs';
+import { ROTATION_IDLE_MS, rotationDue, rotatedMeta, shouldQueueRotation, shouldRotateSession } from '../plugin/lib/session-rotate.mjs';
 
 test('shouldRotateSession：日结跑成 + 已激活 + 开关开 → 换', () => {
     assert.equal(shouldRotateSession({ enabled: true, summaryOk: true, activated: true }), true);
@@ -63,4 +63,47 @@ test('rotatedMeta：空 meta 也能用', () => {
     assert.equal(next.sessionId, 'new-s');
     assert.equal(next.woke, false);
     assert.equal('previousSessionId' in next, false, '本来就没有旧会话，不该写个空的进去');
+});
+
+// ---------- T07：排队与兑现 ----------
+
+test('shouldQueueRotation：三个硬条件缺一不排', () => {
+    const now = Date.parse('2026-12-12T00:10:00Z');
+    assert.equal(shouldQueueRotation({ summaryOk: true, now }), true);
+    assert.equal(shouldQueueRotation({ summaryOk: false, now }), false, '日结没跑成不排');
+    assert.equal(shouldQueueRotation({ summaryOk: true, enabled: false, now }), false, '关了轮换不排');
+    assert.equal(shouldQueueRotation({ summaryOk: true, activated: false, now }), false, '没住进来不排');
+});
+
+test('shouldQueueRotation：rotateEveryDays 没到就不排', () => {
+    const now = Date.parse('2026-12-12T00:10:00Z');
+    // 距上次 40 小时：按 1 天算到了，按 2 天算没到
+    const rotatedAt = '2026-12-10T08:00:00.000Z';
+    assert.equal(shouldQueueRotation({ summaryOk: true, rotatedAt, rotateEveryDays: 1, now }), true);
+    assert.equal(shouldQueueRotation({ summaryOk: true, rotatedAt, rotateEveryDays: 2, now }), false);
+    // 从没轮换过（没有 rotatedAt）→ 立刻可以排
+    assert.equal(shouldQueueRotation({ summaryOk: true, rotatedAt: undefined, rotateEveryDays: 7, now }), true);
+});
+
+test('rotationDue：没有 pending 不兑现', () => {
+    assert.deepEqual(rotationDue({}), { due: false, reason: 'no-pending' });
+});
+
+test('rotationDue：活动守卫——刚说过话就不换', () => {
+    const now = Date.parse('2026-12-12T08:00:00Z');
+    const pending = { since: '2026-12-12T00:10:00.000Z', day: '2026-12-12' };
+    assert.equal(rotationDue({ pending, lastActivityAt: now - 60_000, now }).due, false);
+    assert.equal(rotationDue({ pending, lastActivityAt: now - ROTATION_IDLE_MS - 1, now }).due, true);
+    // 不知道最后活动（0）时放行：宁可换，也不要永远排着
+    assert.equal(rotationDue({ pending, lastActivityAt: 0, now }).due, true);
+});
+
+test('rotationDue：日结后的兜底只兑现「之前某天」排的', () => {
+    const now = Date.parse('2026-12-12T23:59:00Z');
+    const sameDay = { since: '2026-12-12T00:10:00.000Z', day: '2026-12-12' };
+    const older = { since: '2026-12-11T00:10:00.000Z', day: '2026-12-11' };
+    assert.deepEqual(rotationDue({ pending: sameDay, now, allowSameDay: false, today: '2026-12-12' }), { due: false, reason: 'queued-today' });
+    assert.equal(rotationDue({ pending: older, now, allowSameDay: false, today: '2026-12-12' }).due, true);
+    // 唤醒路径（allowSameDay 默认 true）当天排的当天就能兑现
+    assert.equal(rotationDue({ pending: sameDay, now, today: '2026-12-12' }).due, true);
 });

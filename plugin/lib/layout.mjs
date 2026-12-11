@@ -109,6 +109,11 @@ export function dataDir(root) {
     return join(assertRoot(root), 'data');
 }
 
+/** 会话归档报告目录：<root>/data/session-archive/（T08 / D-46）。 */
+export function sessionArchiveDir(root) {
+    return join(dataDir(root), 'session-archive');
+}
+
 /**
  * `data/` 下**单文件**的那几个（名册/死信是按世界分目录，见下）。
  *
@@ -495,7 +500,7 @@ export function isHomePath(root, cwd) {
 
 /** 全部导出给 `lint-layout` 用的白名单：这些函数名代表「合法取路径方式」。 */
 export const LAYOUT_EXPORTS = Object.freeze([
-    'rootSettingsFile', 'dataDir', 'dataFile', 'usageFile', 'spendFile', 'legacySlotsFile',
+    'rootSettingsFile', 'dataDir', 'dataFile', 'usageFile', 'spendFile', 'legacySlotsFile', 'sessionArchiveDir',
     'auditDir', 'auditFile', 'runDir', 'runFile', 'logDir', 'serviceLogFile',
     'trashDir', 'trashEntry', 'backupDir', 'rootConfigFile',
     'worldsDir', 'worldDir', 'worldMetaFile', 'homesDirOf', 'homeDir', 'homeFile',

@@ -30,6 +30,56 @@ export function shouldRotateSession({ enabled = true, summaryOk, activated = tru
 }
 
 /**
+ * 该不该把「换会话」排进队列（T07 / D-45）。
+ *
+ * 与 `shouldRotateSession` 的区别：这里不建会话，只决定**要不要排队**。
+ * 真正建会话推迟到下一次自动唤醒前——日结刚跑完就换，会把主人正在聊的会话架空。
+ *
+ * @param {object} input
+ * @param {boolean} [input.enabled]       世界设置 `rotateSession`（默认开）
+ * @param {boolean} input.summaryOk       这次日结那一轮跑成了吗
+ * @param {boolean} [input.activated]     她住进来了吗
+ * @param {string}  [input.rotatedAt]     上一次真正轮换的时间
+ * @param {number}  [input.rotateEveryDays] 每几天换一次（默认 1）
+ * @param {number}  [input.now]
+ * @returns {boolean}
+ */
+export function shouldQueueRotation({ enabled = true, summaryOk, activated = true, rotatedAt, rotateEveryDays = 1, now = Date.now() } = {}) {
+    if (!enabled || !summaryOk || !activated)
+        return false;
+    const days = Number.isFinite(rotateEveryDays) && rotateEveryDays > 0 ? rotateEveryDays : 1;
+    const last = Date.parse(rotatedAt ?? '');
+    if (!Number.isFinite(last))
+        return true;
+    return now - last >= days * 86_400_000;
+}
+
+/** 会话安静多久才算「没人在聊」。 */
+export const ROTATION_IDLE_MS = 30 * 60_000;
+
+/**
+ * 排着的轮换现在该不该执行（T07）。
+ *
+ * @param {object} input
+ * @param {object} [input.pending]        `agent.json.pendingRotation`
+ * @param {number} [input.lastActivityAt] 该居民最近一次活动（毫秒时间戳，0 = 不知道）
+ * @param {number} [input.now]
+ * @param {number} [input.idleMs]         活动守卫阈值，默认 30 分钟
+ * @param {boolean} [input.allowSameDay]  false = 当天排的今天不执行（日结后的兜底路径用）
+ * @param {string} [input.today]          世界本地日
+ * @returns {{due: boolean, reason?: string}}
+ */
+export function rotationDue({ pending, lastActivityAt = 0, now = Date.now(), idleMs = ROTATION_IDLE_MS, allowSameDay = true, today } = {}) {
+    if (!pending)
+        return { due: false, reason: 'no-pending' };
+    if (!allowSameDay && today && pending.day === today)
+        return { due: false, reason: 'queued-today' };
+    if (lastActivityAt && now - lastActivityAt < idleMs)
+        return { due: false, reason: 'recent-activity' };
+    return { due: true };
+}
+
+/**
  * 换会话之后 agent.json 应该长什么样。
  *
  * 几个刻意的处理：

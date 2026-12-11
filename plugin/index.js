@@ -67,6 +67,7 @@ import {
     chronicleFile as layoutChronicleFile,
     chronicleStateFile as layoutChronicleStateFile,
     dataDir as layoutDataDir,
+    sessionArchiveDir as layoutSessionArchiveDir,
     deadLetterFile as layoutDeadLetterFile,
     diaryFile as layoutDiaryFile,
     fogMarkerFile as layoutFogMarkerFile,
@@ -101,7 +102,8 @@ import {
 } from './lib/layout.mjs';
 import { RELATION_WINDOW_DAYS, buildRelations, renderRelations } from './lib/relations.mjs';
 import { appendSay, readSays, renderSaysForDiary } from './lib/says.mjs';
-import { rotatedMeta, shouldRotateSession } from './lib/session-rotate.mjs';
+import { rotationDue, rotatedMeta, shouldQueueRotation, shouldRotateSession } from './lib/session-rotate.mjs';
+import { archiveReportName, selectArchivable } from './lib/session-archive.mjs';
 import { chooseModel, pickModelSelection } from './lib/models.mjs';
 
 const PREFIX = '/dsh-zawaluduo';
@@ -1454,6 +1456,12 @@ function loadSettings() {
         // 压完还是同一个会话，跨天记忆应该交给检查点和日记，而不是让上下文无限长下去。
         // 显式写 "rotateSession": false 可以关掉（比如想让她跨天还记得原话）。
         rotateSession: raw.rotateSession !== false,
+        // T07：每几天换一次（默认 1 = 每天）。排队时才判断，兑现时机见 applyPendingRotations。
+        rotateEveryDays: Number.isFinite(raw.rotateEveryDays) && raw.rotateEveryDays > 0 ? Math.floor(raw.rotateEveryDays) : 1,
+        // T08：会话卫生（每日 00:20 + 启动各一次）
+        archiveSessions: raw.archiveSessions !== false,
+        archiveKeepDays: Number.isFinite(raw.archiveKeepDays) && raw.archiveKeepDays > 0 ? Math.floor(raw.archiveKeepDays) : 30,
+        archiveLimit: Number.isFinite(raw.archiveLimit) && raw.archiveLimit > 0 ? Math.floor(raw.archiveLimit) : 50,
         // T06：世界自己的模型口径。只影响**新建会话**——回合之间切模型会触发
         // 目标压力检查与压缩（见 D-44），所以不做按回合切换。
         models: {
@@ -2016,6 +2024,19 @@ async function runClockLocked(ctx, options, settings, day) {
         // T3.6：日结跑成之后换新会话。放在检查点**之后**——先把她今天的记忆落盘，再换人。
         try {
             rotations.push(...await rotateSessionsForWorld(ctx, world, day, results, settings));
+            // T07 兜底：如果这一天没有任何自动唤醒，排着的轮换就在日结之后兑现——
+            // 但只兑现**之前某天**排下的（allowSameDay:false），否则等于又变回「日结当场换」。
+            try {
+                const applied = await applyPendingRotations(ctx, world, { allowSameDay: false, day });
+                for (const item of applied)
+                    rotations.push({ world, ...item });
+            }
+            catch (error) {
+                try {
+                    ctx.logger?.warn?.(`dsh-zawaluduo: 兑现排着的轮换失败：${String(error && error.message || error)}`);
+                }
+                catch { /* 没日志就算了 */ }
+            }
         }
         catch (error) {
             try {
@@ -2034,13 +2055,14 @@ async function runClockLocked(ctx, options, settings, day) {
 }
 
 /**
- * T3.6：给这一天跑成日结的居民换一个新会话。
+ * T3.6 / T07：日结跑成之后**只排队**，不当场换会话。
  *
- * 只换**日结那一轮真跑成了**的人（`shouldRotateSession` 的硬条件）：
- * 日结失败就意味着日记没写，这时候换会话等于把她这一天最后的机会也抹掉。
+ * 为什么改：日结在 23:59，主人很可能正开着会话聊天；当场把 `agent.json.sessionId`
+ * 指向新会话，主人那边还在旧会话里说话，而她（调度）已经不在那儿了。
+ * 现在只写 `pendingRotation`，由**下一次自动唤醒前**兑现（见 `applyPendingRotations`）。
  *
- * 新会话建好之后**不叫醒**——下一次行动钟自然会带着回合提示词叫它。
- * 这里叫醒一次只会多花一分钱，还让当天多出一个没有回合的空转。
+ * 只给**日结那一轮真跑成了**的人排队：日结失败意味着日记没写，
+ * 换会话等于把她这一天最后的机会也抹掉。
  */
 async function rotateSessionsForWorld(ctx, world, day, results, settings) {
     const out = [];
@@ -2050,27 +2072,22 @@ async function rotateSessionsForWorld(ctx, world, day, results, settings) {
     for (const item of listAgents(world)) {
         if (!done.has(item.id))
             continue;
-        const home = agentDir(world, item.id);
         const meta = readJson(layoutHomeFile(baseRoot(), world, item.id, 'agent.json')) ?? {};
-        if (!shouldRotateSession({ enabled: true, summaryOk: true, activated: isActivated(meta) }))
+        if (!shouldQueueRotation({
+            enabled: true,
+            summaryOk: true,
+            activated: isActivated(meta),
+            rotatedAt: meta.rotatedAt,
+            rotateEveryDays: settings.rotateEveryDays,
+        }))
             continue;
         try {
-            const fresh = await createAgentSession(ctx, home, item.name, meta.presetId, meta.model, { reuseWorkspace: true });
-            if (!fresh || !fresh.sessionId) {
-                out.push({ world, agent: item.id, ok: false, error: 'no-new-session' });
-                continue;
-            }
-            const next = rotatedMeta(meta, {
-                sessionId: fresh.sessionId,
-                workspaceId: fresh.workspaceId,
-                at: new Date().toISOString(),
-            });
+            const next = {
+                ...meta,
+                pendingRotation: { since: new Date().toISOString(), day, reason: 'summary-ok' },
+            };
             writeFileAtomic(layoutHomeFile(baseRoot(), world, item.id, 'agent.json'), JSON.stringify(next, null, 2) + '\n');
-            out.push({ world, agent: item.id, ok: true, sessionId: fresh.sessionId, previous: meta.sessionId ?? null });
-            try {
-                ctx.logger?.info?.(`dsh-zawaluduo: ${item.id} 的会话已轮换（${String(meta.sessionId).slice(0, 18)}… → ${String(fresh.sessionId).slice(0, 18)}…）`);
-            }
-            catch { /* 没日志就算了 */ }
+            out.push({ world, agent: item.id, ok: true, queued: true });
         }
         catch (error) {
             out.push({ world, agent: item.id, ok: false, error: String(error && error.message || error) });
@@ -2079,9 +2096,211 @@ async function rotateSessionsForWorld(ctx, world, day, results, settings) {
     return out;
 }
 
-/** 每天到点跑一次；时间或开关改了，下一轮循环自动生效。 */
-function armClock(ctx) {
+/**
+ * 这个居民最近一次活动（T07 的活动守卫用）。
+ *
+ * 优先问会话列表（`sessionController.list()`，D-34 定的「最后活动用 list()」）；
+ * 拿不到就退回 `agent.json.wokeAt`——宁可少挡一次，也不要把「正在聊天」误判成「安静」。
+ */
+async function lastActivityAt(ctx, agentId, meta) {
     try {
+        const sessions = ctx.get('sessionController');
+        const list = typeof sessions?.list === 'function' ? sessions.list() : [];
+        let best = 0;
+        for (const session of list) {
+            const cwd = session && session.header && session.header.cwd;
+            const parsed = cwd ? parseHomePath(baseRoot(), cwd) : undefined;
+            if (!parsed || parsed.agent !== agentId)
+                continue;
+            const at = Date.parse(session.updatedAt ?? session.header?.updatedAt ?? '');
+            if (Number.isFinite(at) && at > best)
+                best = at;
+        }
+        if (best)
+            return best;
+    }
+    catch { /* 没有 list 就退回 agent.json */ }
+    const at = Date.parse(meta?.wokeAt ?? '');
+    return Number.isFinite(at) ? at : 0;
+}
+
+/**
+ * 兑现排着的轮换（T07 / D-45）。
+ *
+ * 调用点只有两个：下一次自动唤醒前（`runSlotLocked`），以及日结之后的兜底
+ * （`allowSameDay: false`，只兑现**之前某天**排下的——否则等于又变回「日结当场换」）。
+ *
+ * @param {object} ctx
+ * @param {string} world
+ * @param {{allowSameDay?: boolean, day?: string}} [options]
+ */
+async function applyPendingRotations(ctx, world, options = {}) {
+    const out = [];
+    const day = options.day ?? localDay();
+    for (const item of listAgents(world)) {
+        const meta = readJson(layoutHomeFile(baseRoot(), world, item.id, 'agent.json')) ?? {};
+        const pending = meta.pendingRotation;
+        if (!pending)
+            continue;
+        if (!isActivated(meta)) {
+            // 没住进来的人没有会话要换，直接清掉，别让它永远挂着
+            const cleared = { ...meta };
+            delete cleared.pendingRotation;
+            writeFileAtomic(layoutHomeFile(baseRoot(), world, item.id, 'agent.json'), JSON.stringify(cleared, null, 2) + '\n');
+            out.push({ agent: item.id, skipped: 'not-activated' });
+            continue;
+        }
+        const last = await lastActivityAt(ctx, item.id, meta);
+        const verdict = rotationDue({
+            pending,
+            lastActivityAt: last,
+            allowSameDay: options.allowSameDay !== false,
+            today: day,
+        });
+        if (!verdict.due) {
+            out.push({ agent: item.id, skipped: verdict.reason });
+            continue;
+        }
+        try {
+            const fresh = await createAgentSession(ctx, agentDir(world, item.id), item.name, meta.presetId, meta.model, { reuseWorkspace: true });
+            if (!fresh || !fresh.sessionId) {
+                out.push({ agent: item.id, ok: false, error: 'no-new-session' });
+                continue;
+            }
+            const next = rotatedMeta(meta, {
+                sessionId: fresh.sessionId,
+                workspaceId: fresh.workspaceId,
+                at: new Date().toISOString(),
+            });
+            delete next.pendingRotation;
+            writeFileAtomic(layoutHomeFile(baseRoot(), world, item.id, 'agent.json'), JSON.stringify(next, null, 2) + '\n');
+            out.push({ agent: item.id, ok: true, sessionId: fresh.sessionId, previous: meta.sessionId ?? null });
+            try {
+                ctx.logger?.info?.(`dsh-zawaluduo: ${item.id} 的会话已轮换（${String(meta.sessionId).slice(0, 18)}… → ${String(fresh.sessionId).slice(0, 18)}…）`);
+            }
+            catch { /* 没日志就算了 */ }
+        }
+        catch (error) {
+            out.push({ agent: item.id, ok: false, error: String(error && error.message || error) });
+        }
+    }
+    return out;
+}
+
+/**
+ * 会话卫生（T08 / D-46）：把 30 天没动静的居民会话**归档**（移出列表、可恢复、不删）。
+ *
+ * 只碰 `homes/<id>/workspace` 下的会话；当前会话与 `previousSessionId` 永远跳过；
+ * 每次最多 50 条，最老的先走——存量几百条时分几天清完，不阻塞启动。
+ * 归档不带 `stopActivity`：遇到还在跑的会话就跳过，强停会把回合日志撕成两半。
+ */
+async function archiveOldSessions(ctx) {
+    const settings = loadSettings();
+    if (!settings.archiveSessions)
+        return { skipped: 'disabled' };
+    if (!baseRoot())
+        return { skipped: 'no-root' };
+    const sessions = ctx.get('sessionController');
+    const workspaces = ctx.get('workspaces');
+    if (typeof sessions?.list !== 'function' || typeof workspaces?.archiveSession !== 'function')
+        return { skipped: 'no-service' };
+
+    const exclude = new Set();
+    for (const world of listWorlds()) {
+        for (const item of listAgents(world)) {
+            const meta = readJson(layoutHomeFile(baseRoot(), world, item.id, 'agent.json')) ?? {};
+            if (meta.sessionId)
+                exclude.add(meta.sessionId);
+            if (meta.previousSessionId)
+                exclude.add(meta.previousSessionId);
+        }
+    }
+
+    let candidates = [];
+    try {
+        candidates = selectArchivable({
+            sessions: sessions.list(),
+            homeOf: (cwd) => parseHomePath(baseRoot(), cwd),
+            keepDays: settings.archiveKeepDays,
+            limit: settings.archiveLimit,
+            exclude,
+        });
+    }
+    catch (error) {
+        return { skipped: 'list-failed', error: String(error && error.message || error) };
+    }
+
+    const results = [];
+    for (const candidate of candidates) {
+        try {
+            await workspaces.archiveSession(candidate.id);
+            results.push({ ...candidate, ok: true });
+        }
+        catch (error) {
+            const message = String(error && error.message || error);
+            const active = /active/i.test(message) || /session-active/i.test(String(error?.code ?? ''));
+            results.push({ ...candidate, ok: false, skipped: active ? 'active' : 'error', error: message });
+        }
+    }
+
+    const report = {
+        at: new Date().toISOString(),
+        keepDays: settings.archiveKeepDays,
+        candidates: candidates.length,
+        archived: results.filter((item) => item.ok).length,
+        results,
+    };
+    try {
+        mkdirSync(layoutSessionArchiveDir(baseRoot()), { recursive: true });
+        writeFileAtomic(join(layoutSessionArchiveDir(baseRoot()), archiveReportName()), JSON.stringify(report, null, 2) + '\n');
+    }
+    catch { /* 报告写不了不影响归档本身 */ }
+    try {
+        ctx.logger?.info?.(`dsh-zawaluduo: 会话归档 ${report.archived}/${report.candidates}（保留 ${settings.archiveKeepDays} 天）`);
+    }
+    catch { /* 没日志就算了 */ }
+    return report;
+}
+
+/** 每日 00:20 归档一次；启动 2 分钟后先跑一次（错开启动高峰）。 */
+function armSessionHygiene(ctx) {
+    try {
+        ctx.effect(() => {
+            let timer;
+            let startup;
+            let stopped = false;
+            const schedule = () => {
+                if (stopped)
+                    return;
+                const now = new Date();
+                const next = new Date(now);
+                next.setHours(0, 20, 0, 0);
+                if (next <= now)
+                    next.setDate(next.getDate() + 1);
+                timer = setTimeout(async () => {
+                    try {
+                        await archiveOldSessions(ctx);
+                    }
+                    catch { /* 归档失败不该影响世界 */ }
+                    schedule();
+                }, Math.max(1000, next.getTime() - now.getTime()));
+            };
+            startup = setTimeout(() => {
+                archiveOldSessions(ctx).catch(() => {});
+            }, 120_000);
+            schedule();
+            return () => {
+                stopped = true;
+                clearTimeout(timer);
+                clearTimeout(startup);
+            };
+        });
+    }
+    catch { /* 没有 effect 就只靠手动 */ }
+}
+
+/** 每天到点跑一次；时间或开关改了，下一轮循环自动生效。 */
+function armClock(ctx) {    try {
         ctx.effect(() => {
             let timer = null;
             let stopped = false;
@@ -2796,6 +3015,27 @@ async function runSlotLocked(ctx, slot, options = {}) {
     const results = [];
     for (const world of listWorlds()) {
         let agents = listAgents(world).slice().sort((a, b) => (a.id < b.id ? -1 : 1));
+        // T07：日结后排下的轮换在这里兑现——**下一次自动唤醒前**。
+        // 手动小钟是主人发起的，不兑现（正聊着的时候切会话是 bug）。
+        if (!isManual) {
+            try {
+                const rotated = await applyPendingRotations(ctx, world, { day });
+                for (const item of rotated) {
+                    if (item.skipped)
+                        continue;
+                    try {
+                        ctx.logger?.info?.(`dsh-zawaluduo: ${item.agent} 的轮换已兑现（${item.ok ? 'ok' : item.error}）`);
+                    }
+                    catch { /* 没日志就算了 */ }
+                }
+            }
+            catch (error) {
+                try {
+                    ctx.logger?.warn?.(`dsh-zawaluduo: 兑现轮换失败：${String(error && error.message || error)}`);
+                }
+                catch { /* 没日志就算了 */ }
+            }
+        }
         let slotKey = `${day}@${slot}`;
         const roster = loadRoster(baseRoot(), world, day);
         if (isManual) {
@@ -3600,6 +3840,8 @@ export function apply(ctx) {
     armSchedule(ctx);
     // 钟：每天到点让每个角色记一笔日记（和上面的回合节奏是两件事，别混）
     armClock(ctx);
+    // T08：会话卫生——每日 00:20 归档 30 天前的居民会话（可恢复、不删）
+    armSessionHygiene(ctx);
     // T2.3 触发②：重启补写。开机时把「有活动但没写检查点」的日子补上。
     // 不阻塞启动：它只读盘、写盘，最多几百毫秒，出错也只记日志。
     try {
