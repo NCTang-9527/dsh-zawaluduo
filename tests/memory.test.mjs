@@ -124,7 +124,10 @@ test('T31：同一个 key 只留最新一条，新的排前面', () => {
 test('T31：/health 的形状——有故障就不 ok，修好后清掉', () => {
     const root = mkdtempSync(join(tmpdir(), 'zawaluduo-faults2-'));
     try {
-        assert.deepEqual(healthFaults(root), { ok: true, checkedAt: healthFaults(root).checkedAt, faults: [] });
+        const clean = healthFaults(root);
+        assert.equal(clean.ok, true);
+        assert.deepEqual(clean.faults, []);
+        assert.ok(clean.checkedAt, '带检查时刻');
 
         recordFault(root, { key: 'city:reconcile', text: '差 1 元' });
         const bad = healthFaults(root);
