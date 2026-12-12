@@ -81,6 +81,11 @@ import {
     appendTranscript, groupTurns, makeRecord, renderTurn, textOfContent,
 } from './lib/transcript.mjs';
 import { economyPreview, hungerLine } from './lib/economy.mjs';
+import {
+    alreadyPromoted, appendEntry, buildInput, countEntries, daysInWindow, extractEntry,
+    isValidTopic, lorePath, nextWindow, parseEntries, promotionBlock, readState, validateEntries,
+} from './lib/chronicle.mjs';
+import { chatIdOf, makeRef, readByRef } from './lib/memory-search.mjs';
 import { renderUnreadLines } from './lib/unread.mjs';
 import {
     backupDir as layoutBackupDir,
@@ -1029,26 +1034,223 @@ function readChronicle(world, day) {
 /**
  * 追加一条。格式固定成「时间段 · 参与者 + 起因/经过/结果/证据」，
  * 证据是 memory ref（m1.…），方便点回原文。
+ *
+ * T33：实现搬到 `lib/chronicle.mjs` 的 `appendEntry`——**观察者（agent/watch.js）
+ * 也要用同一个写入口**，而它拿不到这个文件的闭包。锚点也由那边生成。
  */
 function appendChronicle(world, entry) {
-    const dir = chronicleDir(world);
-    mkdirSync(dir, { recursive: true });
-    const file = chronicleFile(world, entry.day);
-    const head = existsSync(file) ? readFileSync(file, 'utf8') : `# ${entry.day}\n`;
-    const lines = [`\n## ${entry.period ? entry.period + ' · ' : ''}${entry.who}`];
-    for (const [label, value] of [['起因', entry.cause], ['经过', entry.middle], ['结果', entry.result]]) {
-        if (value)
-            lines.push(`- ${label}：${value}`);
-    }
-    if (entry.refs)
-        lines.push(`- 证据：${entry.refs}`);
-    writeFileSync(file, head + lines.join('\n') + '\n', 'utf8');
-    writeFileSync(layoutChronicleStateFile(baseRoot(), world), JSON.stringify({ lastDay: entry.day, updatedAt: new Date().toISOString() }, null, 2) + '\n', 'utf8');
-    return file;
+    return appendEntry({ root: baseRoot(), world, entry }).file;
 }
 
-/** 允许控制台新建的设定文件：lore/ 下的一级 .md */function isNewLorePath(relPath) {
-    if (typeof relPath !== 'string' || !relPath.startsWith('lore/') || !relPath.endsWith('.md'))
+// ---------- T33：编年史自动写（D-63） ----------
+
+/** 观察者写完一条要多久：它没有回合协议，只能给一个固定窗口等它落盘。 */
+const CHRONICLE_SETTLE_MS = 45_000;
+
+/** 最近这些天里，世界里哪些天有动静（有事件）。 */
+function activityDaysOf(world, keep = 14) {
+    const seen = new Set();
+    for (const event of readJsonLines(worldPath(world, 'events.jsonl'))) {
+        const day = String(event?.at ?? '').slice(0, 10);
+        if (CHRONICLE_DAY.test(day))
+            seen.add(day);
+    }
+    return [...seen].sort().slice(-keep);
+}
+
+/**
+ * 某天的对话，**带 ref**。
+ *
+ * ref 由代码算好贴进输入：观察者不走网关（D-14），它没有 `memory_find`；
+ * 而「没有证据的条目不许进编年史」只有在 ref 可信时才立得住。
+ * 模型只负责挑，不负责造。
+ */
+function chronicleTurnsOf(world, day) {
+    const root = baseRoot();
+    const turns = [];
+    for (const person of listAgents(world)) {
+        for (const record of readJsonLines(layoutTranscriptFile(root, world, person.id, day))) {
+            const text = String(record?.text ?? '');
+            if (!text)
+                continue;
+            turns.push({
+                who: record.role === 'user' ? '城主' : person.name,
+                text,
+                ref: makeRef({ kind: 'chat', id: chatIdOf(record), text }),
+                at: record.at,
+            });
+        }
+    }
+    return turns.sort((a, b) => String(a.at).localeCompare(String(b.at)));
+}
+
+/** 观察者会话：有就复用，没有就建一次（D-18：失败就记 fault 并跳过当天）。 */
+async function ensureWatchSession(ctx) {
+    const root = baseRoot();
+    const home = layoutWatchDir(root);
+    const metaFile = join(home, 'agent.json');
+    const meta = readJsonSafe(metaFile) ?? {};
+    if (meta.sessionId)
+        return { ok: true, sessionId: meta.sessionId, created: false };
+    mkdirSync(home, { recursive: true });
+    const created = await createAgentSession(ctx, home, '观察者', 'watch');
+    writeFileAtomic(metaFile, JSON.stringify({
+        ...meta,
+        name: '观察者',
+        presetId: 'watch',
+        workspaceId: created.workspaceId,
+        sessionId: created.sessionId,
+        createdAt: new Date().toISOString(),
+    }, null, 2) + '\n');
+    return { ok: true, sessionId: created.sessionId, created: true };
+}
+
+/** 游标推进（那天没活动 / 已经写过）。 */
+function advanceChronicleCursor(world, day) {
+    writeFileAtomic(layoutChronicleStateFile(baseRoot(), world), JSON.stringify({
+        lastDay: day,
+        updatedAt: new Date().toISOString(),
+    }, null, 2) + '\n');
+}
+
+/**
+ * 给观察者的那一段话。
+ *
+ * 三个「不要」都是踩过的坑的预防：不要编 ref、不要写动机、不要为了凑数写。
+ */
+function chroniclePrompt(day, input) {
+    return [
+        `你是这个世界的观察者。下面是 ${day} 这一天的事实摘要。`,
+        '',
+        '请把它写成编年史。规则（违反任何一条，这一条就会被丢掉）：',
+        '1. 每一条用 `chronicle_append` 工具写一次，参数：day、period（如 19:40–20:10）、who（如「鲸鲸 ↔ probeagent」）、cause / middle / result（起因 / 经过 / 结果，各一句）、refs。',
+        '2. `refs` 只能从下面摘要里方括号中的 `m1.…` 里挑，**至少一条**。不要自己造 ref——造出来的会被校验拦掉，整条作废。',
+        '3. 只写发生过什么。不揣测动机、不评价、不加戏、不写「她心里想」。',
+        '4. 如果这一天没有任何值得记的事，就**什么都不要写**，只回一句「无」。',
+        '',
+        '事实摘要：',
+        input,
+    ].join('\n');
+}
+
+/**
+ * 跑一次编年史（T33）。
+ *
+ * 增量、可重试、只写有证据的条目：
+ *   - 窗口来自 `nextWindow`（写昨天及以前，不重写历史）；
+ *   - 没有活动就只推进游标，**不生成空文件**；
+ *   - 模型写完抽全部新条目的 ref 回读，读不回来的**整条删掉**并记 `chronicle:write`；
+ *   - 失败重试一次，仍失败记 fault、当天不写（次日窗口自然补上）。
+ */
+async function runChronicle(ctx, world, { day, force = false } = {}) {
+    const root = baseRoot();
+    if (!root)
+        return { ok: false, error: 'CONFIG_REQUIRED' };
+    if (day && !CHRONICLE_DAY.test(String(day)))
+        return { ok: false, error: 'BAD_DAY' };
+    const state = readState(root, world);
+    const window = day
+        ? { from: day, to: day }
+        : nextWindow({ lastDay: state.lastDay, today: localDay(), activityDays: activityDaysOf(world) });
+    if (!window)
+        return { ok: true, skipped: 'NO_WINDOW', lastDay: state.lastDay ?? null };
+
+    const watch = await ensureWatchSession(ctx);
+    if (!watch.sessionId) {
+        recordFault(root, { key: 'chronicle:write', text: `${world}: 观察者会话建不起来` });
+        return { ok: false, error: 'NO_WATCH_SESSION' };
+    }
+
+    const results = [];
+    for (const target of daysInWindow(window)) {
+        const events = readJsonLines(worldPath(world, 'events.jsonl'))
+            .filter((event) => String(event?.at ?? '').slice(0, 10) === target);
+        const turns = chronicleTurnsOf(world, target);
+        const existing = parseEntries(readChronicle(world, target) ?? '');
+        const before = existing.length;
+        if (!events.length && !turns.length) {
+            results.push({ day: target, skipped: 'NO_ACTIVITY' });
+            advanceChronicleCursor(world, target);
+            continue;
+        }
+        if (!force && before > 0) {
+            results.push({ day: target, skipped: 'ALREADY', entries: before });
+            advanceChronicleCursor(world, target);
+            continue;
+        }
+
+        const input = buildInput({ day: target, people: listAgents(world), events, turns });
+        const prompt = chroniclePrompt(target, input);
+        let wake = await wakeAgent(ctx, watch.sessionId, prompt, 0);
+        if (!wake?.ok) {
+            // 失败重试一次（D-63）。观察者可能刚好在忙上一件事。
+            await new Promise((done) => setTimeout(done, 3000));
+            wake = await wakeAgent(ctx, watch.sessionId, prompt, 0);
+        }
+        if (!wake?.ok) {
+            recordFault(root, { key: 'chronicle:write', text: `${world}/${target}: 叫不醒观察者（${wake?.error ?? 'wake-failed'}）` });
+            results.push({ day: target, error: 'WAKE_FAILED' });
+            continue;
+        }
+        // 等它写完：没有回合协议，只能给固定窗口
+        await new Promise((done) => setTimeout(done, CHRONICLE_SETTLE_MS));
+
+        const after = readChronicle(world, target) ?? '';
+        const all = parseEntries(after).filter((entry) => entry.anchor);
+        const fresh = all.slice(before);
+        const verdict = validateEntries(fresh, (ref) => readByRef({ root, world, ref }).ok);
+        if (!verdict.ok) {
+            // 证据对不上就**整条丢弃**：宁可少一段，也不要一段「听起来很像」的编造。
+            const badAnchors = new Set(verdict.bad.map((item) => item.anchor).filter(Boolean));
+            const keep = all.filter((entry) => !badAnchors.has(entry.anchor));
+            const head = `# ${target}\n`;
+            writeFileAtomic(chronicleFile(world, target), `${head}${keep.map((entry) => `\n${entry.text}\n`).join('')}`);
+            recordFault(root, {
+                key: 'chronicle:write',
+                text: `${world}/${target}: ${verdict.bad.length} 条证据对不上，已丢弃（${verdict.bad.map((item) => item.reason).join(',')}）`,
+            });
+            results.push({ day: target, discarded: verdict.bad.length, entries: keep.length });
+            if (!keep.length)
+                continue;
+        }
+        const written = parseEntries(readChronicle(world, target) ?? '').filter((entry) => entry.anchor).length;
+        if (written > before) {
+            advanceChronicleCursor(world, target);
+            results.push({ day: target, entries: written - before });
+        }
+        else {
+            // 模型什么都没写（比如它判断这天不值得记）——推进游标，别每天重试
+            advanceChronicleCursor(world, target);
+            results.push({ day: target, entries: 0, note: '模型没有写条目' });
+        }
+    }
+    const bad = results.filter((item) => item.error || item.discarded);
+    return { ok: bad.length === 0, window, results, sessionId: watch.sessionId };
+}
+
+/**
+ * T33：给每个世界跑一次编年史（00:10 定时器与手动触发共用）。
+ *
+ * 一个世界失败不影响别的世界：编年史是「可补」的，今天的窗口明天会自然重叠。
+ */
+async function runChronicleAllWorlds(ctx) {
+    const root = baseRoot();
+    if (!root)
+        return { ok: false, error: 'CONFIG_REQUIRED' };
+    const results = [];
+    for (const world of listWorlds()) {
+        try {
+            results.push({ world, ...(await runChronicle(ctx, world)) });
+        }
+        catch (error) {
+            recordFault(root, { key: 'chronicle:write', text: `${world}: ${String(error?.message ?? error)}` });
+            results.push({ world, ok: false, error: String(error?.message ?? error) });
+        }
+    }
+    return { ok: true, results };
+}
+
+/** 允许控制台新建的设定文件：lore/ 下的一级 .md */function isNewLorePath(relPath) {    if (typeof relPath !== 'string' || !relPath.startsWith('lore/') || !relPath.endsWith('.md'))
         return false;
     const name = relPath.slice('lore/'.length);
     return name.length > 3 && !name.includes('/') && !/[\\:*?"<>|]/.test(name);
@@ -4422,6 +4624,8 @@ export function apply(ctx) {
     armSessionHygiene(ctx);
     // T16：每日 00:05 补货。**错开 00:20 的会话卫生**，免得两个维护任务同时扫盘。
     armDailyTask(ctx, { hour: 0, minute: 5, label: 'restock', task: () => restockAllWorlds() });
+    // T33：每日 00:10 编年史（读昨天增量，无新增不写）。三件事各占一个整点，不挤在一起。
+    armDailyTask(ctx, { hour: 0, minute: 10, label: 'chronicle', task: () => runChronicleAllWorlds(ctx) });
     // T17：启动时先对一次城主钱包的账（只报不修），之后每次日结后再对。
     try {
         ctx.effect(() => {
@@ -6024,12 +6228,102 @@ export function apply(ctx) {
                     const days = chronicleDays(world);
                     const wanted = url.searchParams.get('day');
                     const day = wanted && CHRONICLE_DAY.test(wanted) ? wanted : (days[0] ?? null);
-                    sendJson(res, 200, { days, day, text: day ? (readChronicle(world, day) ?? '') : '' });
+                    const text = day ? (readChronicle(world, day) ?? '') : '';
+                    // T34：把条目也返回，列表页要按条列、升格要按锚点定位。
+                    // `text` 保留：老控制台读的是它。
+                    sendJson(res, 200, {
+                        days,
+                        day,
+                        text,
+                        entries: day ? parseEntries(text).map((entry) => ({
+                            anchor: entry.anchor, summary: entry.summary,
+                        })) : [],
+                        lastDay: readState(baseRoot(), world).lastDay ?? null,
+                    });
                     return;
                 }
                 if (path === '/chronicle' && method === 'POST') {
-                    // 编年史只读：控制台不提供写入。观察者会话接上后由插件内部 appendChronicle 写。
+                    // 编年史只读：控制台不提供写入。观察者通过 `chronicle_append` 写（T33）。
                     sendJson(res, 403, { error: 'READ_ONLY', message: '编年史只能读；写入由观察者负责' });
+                    return;
+                }
+                // ---------- T33 / T34：编年史的写、跳转、升格 ----------
+                if (path === '/chronicle/run' && method === 'POST') {
+                    // 手动触发一次（也用于验收：定时器只在 00:10 跑，等不起）。
+                    let body = {};
+                    try {
+                        body = await readBody(req);
+                    }
+                    catch { /* 空 body = 按游标自动算窗口 */ }
+                    const targetWorld = String(body.world ?? world ?? '').trim();
+                    if (!validId(targetWorld)) {
+                        sendJson(res, 400, { error: 'BAD_WORLD' });
+                        return;
+                    }
+                    try {
+                        const result = await runChronicle(ctx, targetWorld, {
+                            day: body.day ? String(body.day) : undefined,
+                            force: body.force === true,
+                        });
+                        sendJson(res, 200, result);
+                    }
+                    catch (error) {
+                        recordFault(baseRoot(), { key: 'chronicle:write', text: String(error?.message ?? error) });
+                        sendJson(res, 500, { error: 'CHRONICLE_FAILED', message: String(error?.message ?? error) });
+                    }
+                    return;
+                }
+                if (path === '/chronicle/ref' && method === 'GET') {
+                    // T34：点「证据」跳到原文。改过的正文返回 sourceChanged（T30 的同一套口径）。
+                    const ref = url.searchParams.get('ref') ?? '';
+                    const result = readByRef({ root: baseRoot(), world, ref });
+                    if (!result.ok) {
+                        sendJson(res, result.error === 'BAD_REF' ? 400 : 409, result);
+                        return;
+                    }
+                    sendJson(res, 200, result);
+                    return;
+                }
+                if (path === '/chronicle/promote' && method === 'POST') {
+                    // T34：把一条编年史升格进 `shared/lore/<topic>.md`。
+                    // 不自动升格（叙事污染，D-15），只在主人点的时候做。
+                    let body;
+                    try {
+                        body = await readBody(req);
+                    }
+                    catch {
+                        sendJson(res, 400, { error: 'BAD_JSON' });
+                        return;
+                    }
+                    const day = String(body.day ?? '').trim();
+                    const anchor = String(body.anchor ?? '').trim();
+                    const topic = String(body.topic ?? '').trim();
+                    if (!CHRONICLE_DAY.test(day)) {
+                        sendJson(res, 400, { error: 'BAD_DAY' });
+                        return;
+                    }
+                    if (!isValidTopic(topic)) {
+                        sendJson(res, 400, { error: 'BAD_TOPIC', message: 'topic 只能用小写字母、数字、连字符，1–32 位' });
+                        return;
+                    }
+                    const markdown = readChronicle(world, day) ?? '';
+                    const entry = extractEntry(markdown, anchor);
+                    if (!entry) {
+                        sendJson(res, 404, { error: 'NO_SUCH_ANCHOR', message: '这一天里没有这个锚点' });
+                        return;
+                    }
+                    const rel = lorePath(topic);
+                    const block = promotionBlock({ day, anchor, topic, entry });
+                    const loreFile = layoutSharedFile(baseRoot(), world, rel);
+                    const existing = readTextSafe(loreFile) ?? '';
+                    if (alreadyPromoted(existing, block.marker)) {
+                        sendJson(res, 200, { ok: true, already: true, path: rel });
+                        return;
+                    }
+                    mkdirSync(dirname(loreFile), { recursive: true });
+                    writeFileAtomic(loreFile, `${existing}${block.text}`);
+                    auditGenesis(ctx, { action: 'chronicle.promote', world, day, anchor, topic });
+                    sendJson(res, 201, { ok: true, path: rel, topic });
                     return;
                 }
                 if (path === '/agent' && method === 'GET') {

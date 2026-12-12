@@ -13,9 +13,9 @@
  * 这里只放纯函数（除了几个小的读盘助手），单测直接调。
  */
 import { createHash } from 'node:crypto';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
 
-import { diaryFile, postsFile, transcriptFile } from './layout.mjs';
+import { diaryFile, homesDirOf, postsFile, transcriptFile } from './layout.mjs';
 
 /** `ref` 前缀：以后换算法就换版本号，老 ref 自然失效（好过悄悄读错）。 */
 export const REF_PREFIX = 'm1.';
@@ -163,6 +163,21 @@ export function snippet(text, query, size = SNIPPET_CHARS) {
 }
 
 /**
+ * 一条抄本记录的稳定 id（ref 的一半）。
+ *
+ * **必须是唯一实现**：`searchTranscript`、`readByRef`、编年史取 ref 三处都要用它，
+ * 三处各写一遍必然有一处对不上（对不上的表现是「ref 读不回来」，而那时候
+ * 编年史整条会被丢弃——看起来像模型编的，其实是代码不一致）。
+ */
+export function chatIdOf(record) {
+    const text = String(record?.text ?? '');
+    const session = String(record?.session ?? '');
+    return record?.seq !== undefined && record?.seq !== null
+        ? `${session}:${record.seq}`
+        : `${session}:${hash12(text).slice(0, 8)}`;
+}
+
+/**
  * 在抄本里找（`kind: 'chat'`）。
  *
  * 每条记录一条命中：`id` 用 `session:seq`（和 T28 的去重键同一套），
@@ -176,11 +191,8 @@ export function searchTranscript({ root, world, agent, from, to, query, limit = 
             const text = String(record?.text ?? '');
             if (!text || !matches(text, query))
                 continue;
-            const id = record.seq !== undefined && record.seq !== null
-                ? `${record.session}:${record.seq}`
-                : `${record.session}:${hash12(text).slice(0, 8)}`;
             hits.push({
-                ref: makeRef({ kind: 'chat', id, text }),
+                ref: makeRef({ kind: 'chat', id: chatIdOf(record), text }),
                 kind: 'chat',
                 at: record.at,
                 day,
@@ -257,39 +269,63 @@ export function readByRef({ root, world, agent, ref }) {
     if (!parsed)
         return { ok: false, error: 'BAD_REF' };
     if (parsed.kind === 'diary') {
-        const text = readTextSafe(diaryFile(root, world, agent, parsed.id));
-        if (text === undefined)
-            return { ok: false, error: 'NOT_FOUND' };
-        if (!verifyText(ref, text))
-            return { ok: false, error: 'sourceChanged' };
-        return { ok: true, kind: 'diary', id: parsed.id, text, at: `${parsed.id}T23:59:00.000Z` };
-    }
-    if (parsed.kind === 'space') {
-        const post = readJsonlSafe(postsFile(root, world, agent))
-            .find((item) => String(item?.id ?? hash12(String(item?.text ?? '')).slice(0, 8)) === parsed.id);
-        if (!post)
-            return { ok: false, error: 'NOT_FOUND' };
-        const text = String(post.text ?? '');
-        if (!verifyText(ref, text))
-            return { ok: false, error: 'sourceChanged' };
-        return { ok: true, kind: 'space', id: parsed.id, text, at: post.createdAt ?? post.at };
-    }
-    // chat：`session:seq` 或 `session:hash8`，要按天扫
-    const day = parsed.id.slice(0, 0); // 占位，避免误用
-    void day;
-    for (let back = 0; back < 400; back += 1) {
-        const current = shiftDay(new Date().toISOString().slice(0, 10), -back);
-        for (const record of readJsonlSafe(transcriptFile(root, world, agent, current))) {
-            const text = String(record?.text ?? '');
-            const id = record.seq !== undefined && record.seq !== null
-                ? `${record.session}:${record.seq}`
-                : `${record.session}:${hash12(text).slice(0, 8)}`;
-            if (id !== parsed.id)
+        // 日记是「某个人的日记」：给了 agent 就只读那个人，没给就全世界找
+        for (const id of agent ? [agent] : listAgentsOf(root, world)) {
+            const text = readTextSafe(diaryFile(root, world, id, parsed.id));
+            if (text === undefined)
                 continue;
             if (!verifyText(ref, text))
                 return { ok: false, error: 'sourceChanged' };
-            return { ok: true, kind: 'chat', id, text, at: record.at };
+            return { ok: true, kind: 'diary', id: parsed.id, agent: id, text, at: `${parsed.id}T23:59:00.000Z` };
+        }
+        return { ok: false, error: 'NOT_FOUND' };
+    }
+    if (parsed.kind === 'space') {
+        for (const id of agent ? [agent] : listAgentsOf(root, world)) {
+            const post = readJsonlSafe(postsFile(root, world, id))
+                .find((item) => String(item?.id ?? hash12(String(item?.text ?? '')).slice(0, 8)) === parsed.id);
+            if (!post)
+                continue;
+            const text = String(post.text ?? '');
+            if (!verifyText(ref, text))
+                return { ok: false, error: 'sourceChanged' };
+            return { ok: true, kind: 'space', id: parsed.id, agent: id, text, at: post.createdAt ?? post.at };
+        }
+        return { ok: false, error: 'NOT_FOUND' };
+    }
+    /**
+     * chat：`session:seq` 或 `session:hash8`，按天扫。
+     *
+     * **没给 agent 就扫所有居民**：编年史的证据跨角色（一条「鲸鲸 ↔ probeagent」的
+     * 条目会同时引用两个人的话），而 ref 里只有 session 前缀、没有 agent。
+     * session 是唯一的，所以扫全部也不会串。
+     */
+    for (const id of agent ? [agent] : listAgentsOf(root, world)) {
+        for (let back = 0; back < 400; back += 1) {
+            const current = shiftDay(new Date().toISOString().slice(0, 10), -back);
+            for (const record of readJsonlSafe(transcriptFile(root, world, id, current))) {
+                if (chatIdOf(record) !== parsed.id)
+                    continue;
+                const text = String(record?.text ?? '');
+                if (!verifyText(ref, text))
+                    return { ok: false, error: 'sourceChanged' };
+                return { ok: true, kind: 'chat', id: parsed.id, agent: id, text, at: record.at };
+            }
         }
     }
     return { ok: false, error: 'NOT_FOUND' };
+}
+
+/** 这个世界里所有居民家目录名（给「全世界找」用）。 */
+function listAgentsOf(root, world) {
+    try {
+        return readdirSync(homesDirOf(root, world), { withFileTypes: true })
+            .filter((entry) => entry.isDirectory() || entry.isSymbolicLink())
+            .map((entry) => entry.name)
+            .filter((name) => /^[\w.-]+$/.test(name))
+            .sort();
+    }
+    catch {
+        return [];
+    }
 }

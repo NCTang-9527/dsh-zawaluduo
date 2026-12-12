@@ -24,6 +24,7 @@ import { basename, dirname, join, resolve } from 'node:path';
 import {
     dataFile, diaryFile, homeDir, homeFile, homesDirOf, postsFile, sharedFile, watchSpendFile, worldDir, worldsDir,
 } from '../plugin/lib/layout.mjs';
+import { appendEntry } from '../plugin/lib/chronicle.mjs';
 
 /** 观察者一次最多列几条事件。 */
 const EVENT_TAIL = 5;
@@ -262,6 +263,57 @@ export function apply(ctx) {
                 if (text === undefined)
                     throw new Error(`没有这个文件：${id}/${name}`);
                 return { id, file: name, bytes: Buffer.byteLength(text), text: text.slice(0, 8000) };
+            },
+        }));
+
+        /**
+         * T33：**唯一的写入口**。
+         *
+         * 观察者只能通过它写编年史——`POST /chronicle` 仍然是 403（主人也不能改原文，D-15）。
+         * 锚点由 `appendEntry` 生成，不由模型给：模型写锚点会漏、会重、会写错格式，
+         * 而升格与 ref 跳转全靠它定位。
+         *
+         * `refs` 里必须至少有一个 `m1.`：**没有证据的条目不许进编年史**。
+         * 这里先挡一道（给出明确的错误让模型改），插件在唤醒后还会再校验一次。
+         */
+        reg(defineTool({
+            name: 'chronicle_append',
+            description: '往这一天的编年史里写一条。refs 必须是事实摘要里给出的 m1.… 证据，至少一条。没有证据就不要写。',
+            parameters: {
+                day: { type: 'string', required: true, description: 'YYYY-MM-DD（就是摘要里那个日期）' },
+                period: { type: 'string', description: '时间段，如 19:40–20:10' },
+                who: { type: 'string', description: '参与者，如「鲸鲸 ↔ probeagent」或「鲸鲸」' },
+                cause: { type: 'string', description: '起因，一句话' },
+                middle: { type: 'string', description: '经过，一句话' },
+                result: { type: 'string', description: '结果，一句话' },
+                refs: { type: 'string', required: true, description: '证据，从摘要里抄 m1.… 出来，多条用逗号分隔' },
+            },
+            output: { schema: { type: 'object' }, render: (_args, value) => [{ type: 'text', text: JSON.stringify(value) }] },
+            async execute(args, exec) {
+                const bound = await resolveWatch(ctxRef, exec);
+                if (bound.error)
+                    throw new Error(bound.error);
+                const { root, world } = bound;
+                const day = String(args.day ?? '').trim();
+                if (!/^\d{4}-\d{2}-\d{2}$/.test(day))
+                    throw new Error(`day 必须是 YYYY-MM-DD，收到 ${day}`);
+                const refs = String(args.refs ?? '').trim();
+                if (!/m1\.[A-Za-z0-9_-]+/.test(refs))
+                    throw new Error('refs 里必须至少有一个 m1.… 证据；没有证据的条目不要写。');
+                const result = appendEntry({
+                    root,
+                    world,
+                    entry: {
+                        day,
+                        period: String(args.period ?? '').trim() || undefined,
+                        who: String(args.who ?? '').trim() || '这一天的世界',
+                        cause: args.cause,
+                        middle: args.middle,
+                        result: args.result,
+                        refs,
+                    },
+                });
+                return { ok: true, day, anchor: result.anchor, seq: result.seq, file: result.file };
             },
         }));
     });

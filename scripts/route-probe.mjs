@@ -80,6 +80,8 @@ const READ_ROUTES = [
     { path: '/album', params: 'world={WORLD}&scope=agent&agent={FIRST_ID}' },
     // 没写过的日记会是 404：只验「不崩」，状态码本身就允许 404
     { path: '/diary', params: 'world={WORLD}&agent={FIRST_ID}&date=2026-01-01' },
+    // T34：证据跳转。给一个坏 ref——验的是「按 BAD_REF 拒绝」，不是「能不能读到」。
+    { path: '/chronicle/ref', params: 'world={WORLD}&ref=__probe_bad_ref' },
 ];
 
 /** 千万别打（会真花钱 / 会改世界）：写在注释里，免得以后有人「顺手加一条」。 */
