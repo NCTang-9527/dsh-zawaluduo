@@ -17,6 +17,9 @@
 export const OWN_TOOLS = [
     'whoami', 'world', 'promise', 'list_files', 'read_file', 'write_file', 'read_diary',
     'list_posts', 'post', 'delete_post', 'town_list', 'town_read', 'town_message', 'moments',
+    // T30：记忆检索。加进这张表是**硬要求**——不在表里就会被 restrict 当成宿主工具藏掉，
+    // 而她调 `memory_find` 时会得到「这个世界里没有这个工具」（二阶 §7.1）。
+    'memory_find', 'memory_read',
 ];
 
 /**
@@ -77,8 +80,9 @@ export function isolateTools({ tools, scope } = {}) {
  * 其余回合（slot / manual）保持全量——她真正要过日子的是那三拍。
  */
 export const TURN_PROFILES = Object.freeze({
+    // 日结那一轮只写日记：检索用不上，留着只是多发两份 schema（T30 / D-60 明确 summary 不可见）
     summary: Object.freeze(['read_diary', 'write_file', 'list_files', 'read_file']),
-    user: Object.freeze(['whoami', 'promise', 'list_files', 'read_file', 'write_file', 'read_diary', 'list_posts', 'post', 'delete_post', 'town_list', 'town_read', 'town_message', 'moments']),
+    user: Object.freeze(['whoami', 'promise', 'list_files', 'read_file', 'write_file', 'read_diary', 'list_posts', 'post', 'delete_post', 'town_list', 'town_read', 'town_message', 'moments', 'memory_find', 'memory_read']),
 });
 
 /** 这一回合该不该看见这个工具；不认识的回合一律放行（宁可多发，不可少发）。 */

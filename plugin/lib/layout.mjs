@@ -137,6 +137,17 @@ export function spendFile(root) {
     return dataFile(root, 'spend');
 }
 
+/**
+ * 故障登记簿：`<root>/data/faults.json`（T31 / D-19）。
+ *
+ * 为什么要有：以前出问题只有 `console.error`，重启一次就没了，而「她那一拍到底
+ * 有没有结算」这种事只能靠翻日志猜。现在所有「不该发生但发生了」的事情都往这里记一条，
+ * `/health` 直接把列表吐出来，`doctor.mjs` 与它共用口径（不做两套）。
+ */
+export function faultsFile(root) {
+    return join(dataDir(root), 'faults.json');
+}
+
 /** 旧 slots 账：`<root>/data/slots.json`。 */
 export function legacySlotsFile(root) {
     return dataFile(root, 'slots');
@@ -181,6 +192,22 @@ export function trashEntry(root, world, agent, stamp) {
 /** 重置/迁移前的备份：`<root>/backup/<name>`。 */
 export function backupDir(root, name) {
     return join(assertRoot(root), 'backup', assertId(name, 'backup'));
+}
+
+/**
+ * 观察者的家（T32 / D-62）：`<root>/watch`。
+ *
+ * **故意和 `worlds/` 平级**：观察者不是居民，没有 `homes/<id>`、不进角色列表、
+ * 不被钟唤醒、不进抄本、不进网关。它只是「一个有 2–3 个只读工具的会话」，
+ * 工具组合即权限（0.2.2-rc.5 没有只读权限档，D-35）。
+ */
+export function watchDir(root) {
+    return join(assertRoot(root), 'watch');
+}
+
+export function watchFile(root, name) {
+    assertRelName(name, 'WATCH_FILE');
+    return join(watchDir(root), ...name.split('/'));
 }
 
 /** 根级配置文件（插件读、写它自己的那一份；守护进程面不动）。 */
@@ -273,6 +300,34 @@ export function turnSummaryFile(root, world, agent, name) {
     return homeFile(root, world, agent, `turns/${name}`);
 }
 
+/**
+ * 抄本（T28 / D-58）：`<home>/transcript/<day>.jsonl`。
+ *
+ * 记忆块、检索、编年史三样东西的**唯一原料**。按天一个文件，好清理、好回读、
+ * 坏一行不影响别的天。它**在居民家**，所以不进 `WORLD_FILE`。
+ */
+export function transcriptDir(root, world, agent) {
+    return homeFile(root, world, agent, 'transcript');
+}
+
+export function transcriptFile(root, world, agent, day) {
+    return homeFile(root, world, agent, `transcript/${assertDay(day)}.jsonl`);
+}
+
+/**
+ * 她递给城主的话（T20 / D-54）：`<home>/outbox/<day>.jsonl`。
+ *
+ * **只留家目录这一份**。`worlds/<w>/outbox/<agent>/` 那套不建：同一件事有两个家，
+ * 迟早对不上，而且要和 `says/`（城主来过）区分方向。
+ */
+export function outboxDir(root, world, agent) {
+    return homeFile(root, world, agent, 'outbox');
+}
+
+export function outboxFile(root, world, agent, day) {
+    return homeFile(root, world, agent, `outbox/${assertDay(day)}.jsonl`);
+}
+
 // ---------- 世界内（引擎与插件共用） ----------
 
 /** 世界级单文件（引擎读写的那些）。 */
@@ -291,6 +346,12 @@ export const WORLD_FILE = Object.freeze({
     fog: 'fog.json',
     /** 每个居民「上一次真的有过回合」的时刻（T3 · 三类间隔的判据）。 */
     seen: 'seen.json',
+    /**
+     * 城主钱包（T17 / D-51）。**只收不发**：房租、买米、邮资三条进账，
+     * `balance` 必须恒等于 `Σ ledger[to === 'city']`（G2 的判据）。
+     * 不加进这张表，`worldFile()` 会直接抛 `BAD_WORLD_FILE`。
+     */
+    city: 'city.json',
 });
 
 const WORLD_FILES = new Set(Object.values(WORLD_FILE));
@@ -500,17 +561,19 @@ export function isHomePath(root, cwd) {
 
 /** 全部导出给 `lint-layout` 用的白名单：这些函数名代表「合法取路径方式」。 */
 export const LAYOUT_EXPORTS = Object.freeze([
-    'rootSettingsFile', 'dataDir', 'dataFile', 'usageFile', 'spendFile', 'legacySlotsFile', 'sessionArchiveDir',
+    'rootSettingsFile', 'dataDir', 'dataFile', 'usageFile', 'spendFile', 'legacySlotsFile', 'sessionArchiveDir', 'faultsFile',
     'auditDir', 'auditFile', 'runDir', 'runFile', 'logDir', 'serviceLogFile',
     'trashDir', 'trashEntry', 'backupDir', 'rootConfigFile',
     'worldsDir', 'worldDir', 'worldMetaFile', 'homesDirOf', 'homeDir', 'homeFile',
     'workspaceDir', 'diaryFile', 'postsFile', 'speechFile', 'turnSummaryDir', 'turnSummaryFile',
+    'transcriptDir', 'transcriptFile', 'outboxDir', 'outboxFile',
     'worldFile', 'sharedDir', 'sharedFile', 'worldMdFile', 'chronicleDir', 'chronicleFile',
     'chronicleStateFile', 'checkpointsDir', 'checkpointFile', 'turnsDir', 'turnFile',
     'saysDir', 'saysDayDir', 'saysFile', 'fogMarkerFile', 'seenFile',
     'worldPathsFromDir',
     'rosterDir', 'rosterFile', 'rosterArchiveDir', 'rosterArchiveFile', 'deadLetterDir', 'deadLetterFile',
     'parseHomePath', 'isHomePath',
+    'watchDir', 'watchFile',
 ]);
 
 /**

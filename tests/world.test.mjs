@@ -53,7 +53,9 @@ test('ensure() 建出地图、粮店、位置和初始资源', () => {
 
         const status = JSON.parse(readFileSync(join(w.homeOf('a'), 'status.json'), 'utf8'));
         assert.equal(status.rice, 3);
-        assert.equal(status.money, 10);
+        // T16 / D-50：初始零花从 10 提到 50。10 元连一天三顿米（15 元）都不够，
+        // 那不是经济，是慢性破产——这是二阶唯一有意的破坏性变更（§7.2）。
+        assert.equal(status.money, 50);
         assert.equal(status.stamps, 1);
     }
     finally { w.cleanup(); }
@@ -123,14 +125,19 @@ test('buy 在家被拒；钱不够被拒；库存不够被拒', () => {
         assert.equal(w.engine.act('a', 'buy', { item: 'rice' }).error, 'NOT_HERE', '家里不是商店');
 
         w.engine.act('a', 'go', { place: 'rice-shop' });
-        // 把米价抬到买不起，验证 NO_MONEY
-        const shopsFile = join(w.worldDir, 'shops.json');
-        const shops = JSON.parse(readFileSync(shopsFile, 'utf8'));
-        shops['rice-shop'].items.rice.price = 9999;
-        writeFileSync(shopsFile, JSON.stringify(shops));
+        // T16 / D-50：**价格以 `settings.json` 的 `economy` 段为准**，
+        // `shops.json` 的 `price` 只是它的投影。所以「把米价抬到买不起」要改 economy。
+        const settingsFile = join(w.worldDir, 'settings.json');
+        const setEconomy = (patch) => {
+            const current = JSON.parse(readFileSync(settingsFile, 'utf8'));
+            writeFileSync(settingsFile, JSON.stringify({ ...current, economy: { ...(current.economy ?? {}), ...patch } }));
+        };
+        setEconomy({ ricePrice: 9999 });
         assert.equal(w.engine.act('a', 'buy', { item: 'rice' }).error, 'NO_MONEY');
 
-        shops['rice-shop'].items.rice.price = 5;
+        setEconomy({ ricePrice: 5 });
+        const shopsFile = join(w.worldDir, 'shops.json');
+        const shops = JSON.parse(readFileSync(shopsFile, 'utf8'));
         shops['rice-shop'].items.rice.stock = 1;
         writeFileSync(shopsFile, JSON.stringify(shops));
         assert.equal(w.engine.act('a', 'buy', { item: 'rice', qty: 3 }).error, 'NO_STOCK');

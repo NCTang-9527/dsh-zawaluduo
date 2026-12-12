@@ -26,10 +26,49 @@ import { addPromise, closePromise, openPromises, sweepPromises } from './promise
 const DEFAULT_AP = 10;
 const DEFAULT_RICE_PRICE = 5;
 const DEFAULT_STAMP_PRICE = 2;
-const DEFAULT_ALLOWANCE = 10;
+const DEFAULT_ALLOWANCE = 50;
 /** 房租（元/天，T2.4）。按「当日钟数 ÷ 计划钟数」折算后收。 */
 const DEFAULT_RENT_PER_DAY = 3;
 const MAX_QTY = 5;
+
+/**
+ * 经济参数的缺省值（T16 / D-50）。
+ *
+ * **唯一真相是 `<world>/settings.json` 的 `economy` 段**；`shops.json` 只留库存与商品目录，
+ * 它的 `price` 退化成 `economy` 的投影（见 `resolveEconomy`）。这里只是「什么都没配」时的兜底。
+ *
+ * `allowance` 从 10 提到 50 是二阶**唯一有意的破坏性变更**（二阶 §7.2）：
+ * 一天三拍吃 3 袋米要 15 元、房租 3 元，原来的 10 元零花连饭钱都不够，
+ * 每天净亏 8 元——那不是经济，是慢性破产。
+ */
+export const ECONOMY_DEFAULTS = Object.freeze({
+    allowance: DEFAULT_ALLOWANCE,
+    ricePrice: DEFAULT_RICE_PRICE,
+    stampPrice: DEFAULT_STAMP_PRICE,
+    rentPerDay: DEFAULT_RENT_PER_DAY,
+    mealsPerTurn: 1,
+    ap: DEFAULT_AP,
+    riceStock: 30,
+    stampStock: 50,
+});
+
+/** 每个经济字段的取值范围（`clampEconomy` 用；超范围夹住，不报错——配置错误不该让世界停摆）。 */
+export const ECONOMY_RANGES = Object.freeze({
+    allowance: [0, 10000],
+    ricePrice: [1, 100],
+    stampPrice: [1, 100],
+    rentPerDay: [0, 100],
+    mealsPerTurn: [0, 5],
+    ap: [1, 50],
+    riceStock: [1, 999],
+    stampStock: [1, 999],
+});
+
+/** 城主钱包的初始形状（T17 / D-51）。 */
+const CITY_SEED = Object.freeze({ schemaVersion: 1, balance: 0 });
+
+/** 对账容差：小于一分钱当相等（房租折算会出小数）。 */
+const CITY_EPSILON = 0.01;
 /**
  * 回合类型。
  *   slot     节奏表给的（行动）回合：满 AP，能改世界
@@ -47,14 +86,14 @@ const MAX_QTY = 5;
  */
 const TURN_KINDS = new Set(['slot', 'user', 'summary', 'manual']);
 /** 只有 slot 能做的动作（wait 只烧行动值、不动世界，所以不拦）。 */
-const WRITE_ACTIONS = new Set(['go', 'buy', 'talk', 'letter']);
+const WRITE_ACTIONS = new Set(['go', 'buy', 'talk', 'letter', 'give', 'to-lord']);
 /** summary 回合额外也不许做的：这些不是「改世界」，但同样不属于「今天总结一下」。 */
-const SUMMARY_ACTIONS = new Set(['go', 'buy', 'talk', 'letter', 'wait']);
+const SUMMARY_ACTIONS = new Set(['go', 'buy', 'talk', 'letter', 'give', 'to-lord', 'wait']);
 /**
  * 会改世界、因而需要幂等保护的动作。只读动作（state / look / map / mail）不记，
  * 它们重放一次没有副作用，记了反而会用旧快照盖掉当下的真实状态。
  */
-const TRACKED_ACTIONS = new Set(['go', 'buy', 'talk', 'letter', 'wait', 'end', 'end_turn']);
+const TRACKED_ACTIONS = new Set(['go', 'buy', 'talk', 'letter', 'give', 'to-lord', 'wait', 'end', 'end_turn']);
 const HOUSE_ROOM = '我们家';
 const SHOP_ROOM = '食堂';
 
@@ -68,6 +107,461 @@ const COMPACT_INTERVAL_MS = 60 * 60 * 1000;
 const ACTION_TTL_MS = 24 * 60 * 60 * 1000;
 
 const today = (now = new Date()) => new Intl.DateTimeFormat('sv-SE').format(now);
+
+// ═══════════════════════════════════════════════════════════════════════════
+// 模块级：经济参数、城主钱包、吃米与日结（T15–T18）
+//
+// 这一段**故意不挂在引擎实例上**。原因只有一个：结算有两个写入方——
+// 网关里的引擎（模型自己 end/wait）和插件里的超时收尾（`waitTurnClosed`）。
+// 两边是两个进程，谁都不能调对方的内存；以前插件直接写 `closedAt` 绕过引擎，
+// 于是「她超时的那一拍，米不扣、租不收」，一天三拍漏一拍账就少一笔，
+// 而 G2 只比 city 与 ledger，看不出这个洞（二阶 §0-3）。
+//
+// 所以结算逻辑落成一组**只认 worldDir + homeOf 的纯文件函数**，引擎与插件都调它，
+// 只有一份实现。`lint-layout` 仍然通过（路径都来自 `worldPathsFromDir` / `join(worldDir, …)`）。
+// ═══════════════════════════════════════════════════════════════════════════
+
+/** 世界级文件路径；`worldDir` 不是 `<root>/worlds/<w>` 形状时退回按目录拼（单测直接给临时目录）。 */
+function worldFileOf(worldDir, name) {
+    const paths = worldPathsFromDir(worldDir);
+    return paths ? paths.file(name) : join(worldDir, name);
+}
+
+function homeFileOf(worldDir, homeOf, id, name) {
+    const paths = worldPathsFromDir(worldDir);
+    if (paths)
+        return paths.homeFile(id, name);
+    return join(homeOf(id), ...name.split('/'));
+}
+
+/** `settings.json` 原样读（不补种、不写盘）。 */
+export function readWorldSettingsRaw(worldDir) {
+    return readJson(worldFileOf(worldDir, 'settings.json')) ?? {};
+}
+
+/** 取第一个能当数字用的值。`undefined` / `null` / 空串 / NaN 都跳过。 */
+function pickNumber(...values) {
+    for (const value of values) {
+        if (value === undefined || value === null || value === '')
+            continue;
+        const n = Number(value);
+        if (Number.isFinite(n))
+            return n;
+    }
+    return undefined;
+}
+
+/**
+ * 把任意一份经济补丁夹进合法范围。
+ *
+ * 只处理认识的键；不认识的键**原样丢弃**——经济参数是配置，不是自由格式，
+ * 留一个 `mealsPerDay` 在里面只会让下一个人以为它还有效。
+ */
+export function clampEconomy(patch = {}) {
+    const out = {};
+    for (const [key, range] of Object.entries(ECONOMY_RANGES)) {
+        const n = pickNumber(patch?.[key]);
+        if (n === undefined)
+            continue;
+        out[key] = Math.min(range[1], Math.max(range[0], n));
+    }
+    return out;
+}
+
+/**
+ * 生效中的经济参数（T16 / D-50）。
+ *
+ * 优先级：`settings.json` 的 `economy` 段 → 老的扁平键（`allowance` / `ap` / `rentPerDay` /
+ * `mealsPerDay`，兼容旧世界）→ `shops.json` 里现有的价格（价格没配过时以货架为准，
+ * 这样「改价目表」和「改经济参数」不会打架）→ `ECONOMY_DEFAULTS`。
+ *
+ * 库存上限**不**从货架当前库存推——那是「还剩多少」，不是「能补到多少」。
+ */
+export function resolveEconomy(worldDir) {
+    const raw = readWorldSettingsRaw(worldDir);
+    const econ = (raw && typeof raw.economy === 'object' && raw.economy) ? raw.economy : {};
+    const shops = readJson(worldFileOf(worldDir, 'shops.json')) ?? {};
+    const items = shops['rice-shop']?.items ?? {};
+    /**
+     * 老的扁平 `allowance` 只有**改过**才认。
+     *
+     * 一阶世界里 `allowance: 10` 是当年的缺省值，不是谁选的 10——一天三拍吃 3 袋米要 15 元，
+     * 10 元连饭钱都不够。所以「等于旧默认值」按没配处理，直接升到新的 50；
+     * 真改过的（0、7、20…）一律尊重，不覆盖。
+     */
+    const legacyAllowance = pickNumber(raw.allowance);
+    const allowance = pickNumber(
+        econ.allowance,
+        legacyAllowance === 10 ? undefined : legacyAllowance,
+        ECONOMY_DEFAULTS.allowance,
+    );
+    const merged = {
+        allowance,
+        ricePrice: pickNumber(econ.ricePrice, items.rice?.price, ECONOMY_DEFAULTS.ricePrice),
+        stampPrice: pickNumber(econ.stampPrice, items.stamp?.price, ECONOMY_DEFAULTS.stampPrice),
+        rentPerDay: pickNumber(econ.rentPerDay, raw.rentPerDay, ECONOMY_DEFAULTS.rentPerDay),
+        // 老的 `mealsPerDay` 只在没有新键时兜底读一次；写回只写 `mealsPerTurn`。
+        mealsPerTurn: pickNumber(econ.mealsPerTurn, raw.mealsPerTurn, raw.mealsPerDay, ECONOMY_DEFAULTS.mealsPerTurn),
+        ap: pickNumber(econ.ap, raw.ap, ECONOMY_DEFAULTS.ap),
+        riceStock: pickNumber(econ.riceStock, ECONOMY_DEFAULTS.riceStock),
+        stampStock: pickNumber(econ.stampStock, ECONOMY_DEFAULTS.stampStock),
+    };
+    return { ...merged, ...clampEconomy(merged) };
+}
+
+/** 经济参数里「已经从扁平键搬进 `economy` 段」的那几个旧名字。 */
+const LEGACY_ECONOMY_KEYS = Object.freeze([
+    'allowance', 'ap', 'rentPerDay', 'mealsPerDay', 'mealsPerTurn',
+    'ricePrice', 'stampPrice', 'riceStock', 'stampStock',
+]);
+
+/**
+ * 把老世界的扁平经济键**摊平一次**进 `economy` 段，然后删掉旧键。
+ *
+ * 幂等：已经有 `economy` 段就直接返回 false，不动盘。只做一次，之后 economy 是唯一真相
+ * （留着两套口径，下一个人永远不知道该信哪个）。
+ */
+export function migrateEconomyShape(worldDir) {
+    const raw = readWorldSettingsRaw(worldDir);
+    if (raw.economy && typeof raw.economy === 'object')
+        return false;
+    const next = { ...raw, economy: resolveEconomy(worldDir) };
+    for (const key of LEGACY_ECONOMY_KEYS)
+        delete next[key];
+    writeJson(worldFileOf(worldDir, 'settings.json'), next);
+    return true;
+}
+
+/**
+ * 引擎用的整份设置：`settings.json` 的扁平键 + 经济参数摊平。
+ *
+ * 摊平是**故意的**：`cfg.allowance` / `cfg.ap` / `cfg.rentPerDay` 这些读法在插件、
+ * 脚本和 422 个单测里到处都是，换成 `cfg.economy.allowance` 等于全仓库翻一遍，
+ * 而收益只是「看起来更整齐」。新代码请用 `resolveEconomy()`。
+ */
+export function resolveWorldSettings(worldDir) {
+    const raw = readWorldSettingsRaw(worldDir);
+    const economy = resolveEconomy(worldDir);
+    return {
+        ...raw,
+        ...economy,
+        // 老的死配置：只在没给新键时留着，免得老世界的脚本读不到
+        ...(raw.mealsPerDay !== undefined && raw.mealsPerTurn === undefined ? { mealsPerTurn: economy.mealsPerTurn } : {}),
+        beatTimes: Array.isArray(raw.beatTimes) ? raw.beatTimes : [],
+    };
+}
+
+/**
+ * 写经济参数：**只写 `economy` 段**，并把老的扁平键就地删掉。
+ *
+ * 删旧键不是洁癖：留着 `allowance: 10` 而 `economy.allowance` 是 50，下一个人读代码时
+ * 永远不知道该信哪个。写入口收口在这里（T16 的并发口径）。
+ */
+export function updateEconomy(worldDir, patch = {}) {
+    const raw = readWorldSettingsRaw(worldDir);
+    const clean = clampEconomy(patch);
+    const economy = { ...(raw.economy && typeof raw.economy === 'object' ? raw.economy : {}), ...clean };
+    const next = { ...raw, economy };
+    for (const key of ['allowance', 'ap', 'rentPerDay', 'mealsPerDay', 'mealsPerTurn', 'ricePrice', 'stampPrice', 'riceStock', 'stampStock'])
+        delete next[key];
+    writeJson(worldFileOf(worldDir, 'settings.json'), next);
+    return { ok: true, economy: resolveEconomy(worldDir), changed: clean };
+}
+
+/** 改货架：库存与商品目录（价格不在这里改，见 `updateEconomy`）。 */
+export function updateShops(worldDir, patch = {}) {
+    const file = worldFileOf(worldDir, 'shops.json');
+    const shops = readJson(file) ?? {};
+    for (const [item, change] of Object.entries(patch ?? {})) {
+        const entry = shops['rice-shop']?.items?.[item];
+        if (!entry || !change || typeof change !== 'object')
+            continue;
+        const stock = pickNumber(change.stock);
+        if (stock !== undefined)
+            entry.stock = Math.max(0, Math.min(999, Math.round(stock)));
+    }
+    writeJson(file, shops);
+    return { ok: true, shops };
+}
+
+// ---------- 城主钱包（T17 / D-51） ----------
+
+/** `<world>/city.json`。 */
+export function cityFile(worldDir) {
+    return worldFileOf(worldDir, 'city.json');
+}
+
+export function readCity(worldDir) {
+    const raw = readJson(cityFile(worldDir));
+    if (!raw || typeof raw !== 'object')
+        return { ...CITY_SEED, updatedAt: undefined };
+    return {
+        schemaVersion: Number.isFinite(raw.schemaVersion) ? raw.schemaVersion : 1,
+        balance: Number.isFinite(raw.balance) ? raw.balance : 0,
+        updatedAt: raw.updatedAt,
+    };
+}
+
+function saveCity(worldDir, city) {
+    writeJson(cityFile(worldDir), { ...city, schemaVersion: 1, updatedAt: new Date().toISOString() });
+}
+
+/**
+ * 城主进账：**先记 ledger，再改 balance**。
+ *
+ * 顺序不能倒：ledger 是唯一可复算的原始凭证，`balance` 是它的缓存。
+ * 中途崩掉时宁可「ledger 多一行、balance 少一笔」（对账能查出来、能补），
+ * 也不要「balance 多一笔、ledger 里查不到」（凭空多钱，永远对不上）。
+ *
+ * 城主**只收不发**（D-26 不变）：不开放发钱/救济/奖励，所以没有 debit。
+ */
+export function creditCity(worldDir, { agent, amount, kind, extra = {} } = {}) {
+    const value = Number(amount);
+    if (!Number.isFinite(value) || value <= 0)
+        return { ok: false, error: 'BAD_AMOUNT' };
+    const entry = { kind, agent, amount: value, to: 'city', ...extra };
+    appendLine(worldFileOf(worldDir, 'ledger.jsonl'), entry);
+    const city = addCityBalance(worldDir, value);
+    return { ok: true, balance: city.balance, entry };
+}
+
+/**
+ * 只改余额，不写账本。
+ *
+ * 给「账本那一行已经由调用方按自己的形状写好」的场合用（买米、房租）：
+ * 一次消费只该有一条 `to:'city'` 的账，写两条等于城主收了两遍钱。
+ */
+export function addCityBalance(worldDir, amount) {
+    const value = Number(amount);
+    const city = readCity(worldDir);
+    if (!Number.isFinite(value) || value === 0)
+        return city;
+    city.balance = Math.round((city.balance + value) * 100) / 100;
+    saveCity(worldDir, city);
+    return city;
+}
+
+/**
+ * 全量对账：`balance === Σ ledger[to === 'city']`（G2 的判据）。
+ *
+ * **只报不修。** 自动改会把「账错了」变成「账对」——那是把警报器拆掉，
+ * 不是把火灭了。偏差走 `/health` 的 faults 与控制台红字。
+ */
+export function reconcileCity(worldDir) {
+    const city = readCity(worldDir);
+    let sum = 0;
+    for (const record of readJsonl(worldFileOf(worldDir, 'ledger.jsonl'))) {
+        if (!record || record.to !== 'city')
+            continue;
+        const amount = Number(record.amount ?? record.cost ?? 0);
+        if (Number.isFinite(amount))
+            sum += amount;
+    }
+    sum = Math.round(sum * 100) / 100;
+    const drift = Math.round((city.balance - sum) * 100) / 100;
+    return {
+        ok: Math.abs(drift) <= CITY_EPSILON,
+        balance: city.balance,
+        ledgerSum: sum,
+        drift,
+    };
+}
+
+// ---------- 吃米 / 日结（T15 / D-49） ----------
+
+const statusFileOf = (worldDir, homeOf, id) => homeFileOf(worldDir, homeOf, id, 'status.json');
+
+export function readStatusOf(worldDir, homeOf, id) {
+    return readJson(statusFileOf(worldDir, homeOf, id)) ?? { rice: 0, money: 0, stamps: 0, lastSettle: today() };
+}
+
+export function saveStatusOf(worldDir, homeOf, id, value) {
+    writeJson(statusFileOf(worldDir, homeOf, id), value);
+}
+
+/** 这个回合吃不吃米：`slot` 与 `manual` 吃（`manual` 也是「过一轮日子」）。 */
+export const eatsMeal = (turn) => Boolean(turn) && (turn.kind === 'slot' || turn.kind === 'manual');
+
+/** 这个回合触不触发日结：`slot` 与 `summary`。`manual` 不触发（只跑小钟的那天不交租）。 */
+export const settlesDaily = (turn) => Boolean(turn) && (turn.kind === 'slot' || turn.kind === 'summary');
+
+/**
+ * 吃一顿：−`mealsPerTurn` 袋，**扣到 0 为止，不记负**。
+ *
+ * 幂等靠 `turn.meal` 标记：同一个回合关两次（模型 end 之后超时收尾又跑一遍）
+ * 不会吃两顿。`action_id` 那条幂等账是第二道兜底。
+ *
+ * 米 0 时**仍然可以行动**（06 §1 明确不做硬失败）：饿是状态，不是禁用。
+ * `hungry` 事件同一天只记一条——`status.hungryDay` 就是那个去重键，
+ * 它比每次去翻 events.jsonl 便宜，也不会因为日志压缩而丢。
+ */
+export function eatMeal({ worldDir, homeOf, agent, turn, economy }) {
+    if (!turn)
+        return { ok: false, error: 'NO_TURN' };
+    if (turn.meal)
+        return { ok: true, skipped: 'ALREADY_EATEN', meal: turn.meal };
+    const cfg = economy ?? resolveEconomy(worldDir);
+    const want = Math.max(0, Math.round(cfg.mealsPerTurn));
+    const s = readStatusOf(worldDir, homeOf, agent);
+    const eaten = Math.min(Math.max(0, Number(s.rice) || 0), want);
+    s.rice = Math.max(0, (Number(s.rice) || 0) - eaten);
+    const day = turn.day ?? today();
+    const hungry = want > eaten;
+    const meal = { at: new Date().toISOString(), want, eaten, rice: s.rice };
+    if (hungry) {
+        meal.hungry = true;
+        if (s.hungryDay !== day) {
+            s.hungryDay = day;
+            appendLine(worldFileOf(worldDir, 'events.jsonl'), { kind: 'hungry', agent, rice: s.rice, day });
+        }
+    }
+    saveStatusOf(worldDir, homeOf, agent, s);
+    turn.meal = meal;
+    return { ok: true, meal, rice: s.rice };
+}
+
+/** 这一天这个人真正跑过几拍（房租的分子）。读不到名册就退回 1：宁可少收，别按满额收。 */
+export function countRanBeats(worldDir, day, agent) {
+    const paths = worldPathsFromDir(worldDir);
+    const root = paths ? paths.root : dirname(dirname(worldDir));
+    const world = paths ? paths.world : basename(worldDir);
+    const roster = readJson(rosterFile(root, world, day));
+    if (!roster || !roster.beats || typeof roster.beats !== 'object')
+        return 1;
+    let ran = 0;
+    for (const beat of Object.values(roster.beats)) {
+        if (!beat || (beat.kind !== 'slot' && beat.kind !== 'manual'))
+            continue;
+        const entry = beat.entries ? beat.entries[agent] : undefined;
+        if (entry && entry.status === 'ran')
+            ran += 1;
+    }
+    return ran > 0 ? ran : 1;
+}
+
+/** 这一天的房租：满额按「跑过的拍 ÷ 计划拍」折。没配节奏表就不收（引擎不瞎收）。 */
+export function rentOfDay(worldDir, { day, agent, economy }) {
+    const cfg = economy ?? resolveEconomy(worldDir);
+    const perDay = Number(cfg.rentPerDay);
+    if (!Number.isFinite(perDay) || perDay <= 0)
+        return 0;
+    const settings = readWorldSettingsRaw(worldDir);
+    const planned = Array.isArray(settings.beatTimes) ? settings.beatTimes.length : 0;
+    if (planned <= 0)
+        return 0;
+    const ran = countRanBeats(worldDir, day, agent);
+    if (ran <= 0)
+        return 0;
+    const ratio = Math.min(1, ran / planned);
+    return Math.round(perDay * ratio * 100) / 100;
+}
+
+/**
+ * 日结：发零花、收房租、扫承诺到期。
+ *
+ * 幂等键是 `status.lastSettle`（天）：同一天关几个回合只结一次。
+ * **不再吃米**——米已经按回合在 `eatMeal` 里吃了（T15b），两边都吃等于一天吃两遍。
+ */
+export function settleDaily({ worldDir, homeOf, agent, day = today(), economy, city = true } = {}) {
+    const s = readStatusOf(worldDir, homeOf, agent);
+    if (s.lastSettle === day)
+        return { ok: true, skipped: 'ALREADY_SETTLED', status: s };
+    const cfg = economy ?? resolveEconomy(worldDir);
+    const allowance = Number(cfg.allowance);
+    if (Number.isFinite(allowance) && allowance > 0) {
+        s.money = Math.round((s.money + allowance) * 100) / 100;
+        appendLine(worldFileOf(worldDir, 'ledger.jsonl'), { kind: 'allowance', agent, amount: allowance, days: 1 });
+    }
+    const rent = rentOfDay(worldDir, { day, agent, economy: cfg });
+    if (rent > 0) {
+        // 钱不够就欠着——先记负数，别静默免掉（免掉等于房租不存在）
+        s.money = Math.round((s.money - rent) * 100) / 100;
+        appendLine(worldFileOf(worldDir, 'ledger.jsonl'), { kind: 'rent', agent, amount: rent, to: 'city', day });
+        // T17：房租进城。账本那一行上面已经写了（带 `to:'city'`），这里只动余额，
+        // 不然 city 会收两遍。
+        if (city)
+            addCityBalance(worldDir, rent);
+        appendLine(worldFileOf(worldDir, 'events.jsonl'), { kind: 'rent', agent, amount: rent });
+    }
+    s.lastSettle = day;
+    saveStatusOf(worldDir, homeOf, agent, s);
+    // T4.4：到期没做的承诺记一次失信。挂在日结上——它本来就是「跨天」的唯一时刻。
+    // T27：`to:'me'` 是她自己的便条，不是欠别人的债，扫描时跳过。
+    try {
+        for (const item of sweepPromises(homeOf(agent), { today: day })) {
+            if (item.to === 'me')
+                continue;
+            appendLine(worldFileOf(worldDir, 'events.jsonl'), { kind: 'broken-promise', agent, to: item.to, what: item.what, due: item.due });
+        }
+    }
+    catch { /* 承诺出问题不该挡住结算 */ }
+    return { ok: true, status: s, allowance, rent };
+}
+
+/**
+ * 关一个回合并结账（T15a）。
+ *
+ * 这是**唯一**的收尾实现：引擎的 `act('end')` 与插件的超时收尾都走这里。
+ * 以前插件自己写 `closedAt`，于是超时那一拍米不扣、租不收（二阶 §0-3）。
+ *
+ * @returns {{ok: boolean, closed: boolean, alreadyClosed?: boolean, meal?: object, settled?: object}}
+ */
+export function closeTurnOnDisk({ worldDir, homeOf, agent, reason = 'model' }) {
+    const paths = worldPathsFromDir(worldDir);
+    // lint-layout-ignore: 引擎与插件都可能被指向任意临时目录（单测直接给临时目录），推不出时按目录拼
+    const file = paths ? paths.turnFile(agent) : join(worldDir, 'turns', `${agent}.json`);
+    const turn = readJson(file);
+    if (!turn)
+        return { ok: false, error: 'NO_TURN', closed: false };
+    if (turn.closedAt)
+        return { ok: true, closed: false, alreadyClosed: true, closedAt: turn.closedAt, reason: turn.closeReason };
+    turn.closedAt = new Date().toISOString();
+    turn.closeReason = reason;
+    const economy = resolveEconomy(worldDir);
+    let meal;
+    if (eatsMeal(turn))
+        meal = eatMeal({ worldDir, homeOf, agent, turn, economy });
+    writeJson(file, turn);
+    appendLine(worldFileOf(worldDir, 'events.jsonl'), {
+        kind: 'turn/close', agent, reason, ap: turn.ap, slotKey: turn.slotKey,
+        ...(meal?.meal ? { meal: meal.meal.eaten } : {}),
+    });
+    let settled;
+    if (settlesDaily(turn))
+        settled = settleDaily({ worldDir, homeOf, agent, day: turn.day ?? today(), economy });
+    return { ok: true, closed: true, reason, meal: meal?.meal, settled };
+}
+
+/**
+ * 每日补货（T16）：把货架补到 `riceStock` / `stampStock`。
+ *
+ * 现状是**只减不补**，卖空即永久缺货——那不是经济，是耗材。
+ * `0` 表示不补货（夹取范围下界是 1，所以真要「不补」得把库存上限设成 1，
+ * 或者干脆把 `rentPerDay` 那一套关掉——这里不做额外开关，少一个口径少一个坑）。
+ */
+export function restockShops({ worldDir, economy } = {}) {
+    const cfg = economy ?? resolveEconomy(worldDir);
+    const file = worldFileOf(worldDir, 'shops.json');
+    const shops = readJson(file);
+    if (!shops || !shops['rice-shop']?.items)
+        return { ok: true, skipped: 'NO_SHOPS', restocked: [] };
+    const restocked = [];
+    for (const [item, capKey] of [['rice', 'riceStock'], ['stamp', 'stampStock']]) {
+        const entry = shops['rice-shop'].items[item];
+        if (!entry)
+            continue;
+        const cap = Math.max(0, Math.round(Number(cfg[capKey]) || 0));
+        const before = Number(entry.stock) || 0;
+        if (cap <= before)
+            continue;
+        entry.stock = cap;
+        restocked.push({ item, from: before, to: cap });
+        appendLine(worldFileOf(worldDir, 'events.jsonl'), { kind: 'restock', item, to: cap, from: before });
+    }
+    if (restocked.length)
+        writeJson(file, shops);
+    return { ok: true, restocked };
+}
 
 export function createWorldEngine({ worldDir, agents, homeOf }) {
     // 这个世界的路径一律从 layout 推导（worldDir 必须是 `<root>/worlds/<w>` 的形状，
@@ -134,10 +628,16 @@ export function createWorldEngine({ worldDir, agents, homeOf }) {
             });
         }
         if (!existsSync(settingsFile)) {
-            writeJson(settingsFile, { ap: DEFAULT_AP, allowance: DEFAULT_ALLOWANCE, mealsPerDay: 1 });
+            // T16：经济参数从这一版起收在 `economy` 段里（唯一真相）。
+            writeJson(settingsFile, { economy: { ...ECONOMY_DEFAULTS } });
+        }
+        else {
+            // 老世界：第一次见到时把扁平键摊平一次（幂等，之后不动盘）。
+            migrateEconomyShape(worldDir);
         }
         const presence = readJson(presenceFile) ?? {};
         const map = readJson(mapFile);
+        const seedMoney = resolveEconomy(worldDir).allowance;
         for (const id of agents()) {
             if (!presence[id]) {
                 const home = (map?.places ?? []).find((p) => p.kind === 'home' && p.agent === id);
@@ -148,7 +648,7 @@ export function createWorldEngine({ worldDir, agents, homeOf }) {
             }
             const statusFile = homePath(id, 'status.json');
             if (!existsSync(statusFile)) {
-                writeJson(statusFile, { rice: 3, money: DEFAULT_ALLOWANCE, stamps: 1, lastSettle: today() });
+                writeJson(statusFile, { rice: 3, money: seedMoney, stamps: 1, lastSettle: today() });
                 touched = true;
             }
         }
@@ -161,17 +661,12 @@ export function createWorldEngine({ worldDir, agents, homeOf }) {
     const map = () => readJson(mapFile);
     const presence = () => readJson(presenceFile) ?? {};
     const shops = () => readJson(shopsFile) ?? {};
-    const settings = () => ({
-        ap: DEFAULT_AP,
-        allowance: DEFAULT_ALLOWANCE,
-        mealsPerDay: 1,
-        // T2.4：房租（元/天）。默认 3；只在关回合结账时收，按当日钟数比例折。
-        rentPerDay: DEFAULT_RENT_PER_DAY,
-        // 计划钟数：决定房租的分母。引擎不认识插件的节奏表，
-        // 所以插件每次开拍前会把它写进 world settings（`writeBeatTimes`）。
-        beatTimes: [],
-        ...(readJson(settingsFile) ?? {}),
-    });
+    /**
+     * 生效中的设置：`settings.json` 的扁平键 + 摊平后的经济参数（见 `resolveWorldSettings`）。
+     *
+     * `beatTimes` 仍然由插件写（引擎不认识节奏表），其余经济键都走 `economy` 段。
+     */
+    const settings = () => resolveWorldSettings(worldDir);
     const place = (id) => (map()?.places ?? []).find((p) => p.id === id);
     const statusFile = (id) => homePath(id, 'status.json');
     const status = (id) => readJson(statusFile(id)) ?? { rice: 0, money: 0, stamps: 0, lastSettle: today() };
@@ -311,116 +806,37 @@ export function createWorldEngine({ worldDir, agents, homeOf }) {
      * `settle()` 自己按 `lastSettle` 去重，所以同一天关几次回合也只结一次。
      */
     function closeTurn(turn, reason) {
+        const economy = resolveEconomy(worldDir);
+        // T15b：**先吃这一顿，再按天日结**。两件事分开，是因为幂等键不同——
+        // 吃米按回合（`turn.meal`），日结按天（`status.lastSettle`）。
+        // 以前合成一个 `settle()`，于是米只能按天算：同一个钟点重试一次就被吞掉，
+        // 一天三拍里超时的那一拍米也不扣（二阶 §0-1、§0-3）。
+        const meal = eatsMeal(turn)
+            ? eatMeal({ worldDir, homeOf, agent: turn.id, turn, economy })
+            : undefined;
         turn.closedAt = new Date().toISOString();
         turn.closeReason = reason;
         saveTurn(turn);
-        logEvent({ kind: 'turn/close', agent: turn.id, reason, ap: turn.ap, slotKey: turn.slotKey });
-        // 关回合即结账。`user` 回合不算（半夜聊两句不该发钱），
-        // `manual` 也不算（城主小钟不是新的一天）——判断在 isLivingTurn 里。
-        if (isLivingTurn(turn))
-            settle(turn.id);
-        return { ok: true, turnEnd: true, reason, ap: turn.ap };
+        logEvent({
+            kind: 'turn/close', agent: turn.id, reason, ap: turn.ap, slotKey: turn.slotKey,
+            ...(meal?.meal ? { meal: meal.meal.eaten } : {}),
+        });
+        if (settlesDaily(turn))
+            settleDaily({ worldDir, homeOf, agent: turn.id, day: turn.day ?? today(), economy });
+        return { ok: true, turnEnd: true, reason, ap: turn.ap, ...(meal?.meal ? { meal: meal.meal } : {}) };
     }
 
-    // ---------- 每天结算 / 房租（T2.4） ----------
+    // ---------- 每天结算 / 房租（T2.4 → T15 拆分） ----------
 
     /**
-     * 结算：吃米、发零花、交房租。
+     * 日结的引擎入口（**兼容保留**）。
      *
-     * 三条口径（2026-12-06 定）：
-     *   - **米按天数**：跨了几天吃几袋，没有就饿着（记 `hungry`）；
-     *   - **零花当天首钟**：`allowance` 一天只发一次，靠 `lastSettle` 去重；
-     *   - **房租按「当日钟数 ÷ 计划钟数」折算**：没跑的那几拍不收钱。
-     *     「今天没开电脑」不该白交一天房租。
-     *
-     * 房租进 `<world>/settings.json` 的 `rentPerDay`（默认 3），
-     * 收款方是 `city`——T6.7 的城主钱包以后再接，现在只记账。
+     * T15b 之后「吃米」已经拆到 `eatMeal`（按回合），这里只剩「按天」那一半。
+     * 还留着这个名字，是因为 `engine.settle` 在脚本和单测里有调用点；
+     * 新代码请直接用模块级的 `settleDaily`。
      */
     function settle(id) {
-        const s = status(id);
-        const day = today();
-        if (s.lastSettle === day)
-            return s;
-        const last = Date.parse(`${s.lastSettle}T00:00:00`);
-        const nowMs = Date.parse(`${day}T00:00:00`);
-        const days = Number.isFinite(last) ? Math.max(0, Math.round((nowMs - last) / 86400000)) : 1;
-        const meals = Math.max(0, Math.min(days, 30));
-        const eaten = Math.min(s.rice, meals);
-        s.rice -= eaten;
-        const hungry = meals > eaten;
-        const cfg = settings();
-        const allowance = cfg.allowance;
-        if (allowance > 0) {
-            s.money += allowance;
-            appendLine(ledgerFile, { kind: 'allowance', agent: id, amount: allowance, days });
-        }
-        // 房租：按这一天真正跑过的拍数折。`settle` 只在关回合时调用，
-        // 所以「今天跑了几拍」直接数名册；名册还没写（老世界）就按满额收。
-        const rent = rentOf(cfg, id, day);
-        if (rent > 0) {
-            // 钱不够就欠着——先记负数，别静默免掉（免掉等于房租不存在）
-            s.money -= rent;
-            appendLine(ledgerFile, { kind: 'rent', agent: id, amount: rent, to: 'city', day });
-        }
-        s.lastSettle = day;
-        saveStatus(id, s);
-        if (hungry)
-            logEvent({ kind: 'hungry', agent: id, rice: s.rice });
-        if (rent > 0)
-            logEvent({ kind: 'rent', agent: id, amount: rent });
-        // T4.4：到期没做的承诺记一次失信。挂在 settle 上——它本来就是「跨天」的唯一时刻，
-        // 不新增定时器；`lastSettle` 保证一天只扫一次，所以不会每天重复记。
-        try {
-            for (const item of sweepPromises(homeOf(id), { today: day }))
-                logEvent({ kind: 'broken-promise', agent: id, to: item.to, what: item.what, due: item.due });
-        }
-        catch { /* 承诺出问题不该挡住结算 */ }
-        return s;
-    }
-
-    /** 这一天的房租金额：满额按「跑过的拍 ÷ 计划拍」折。 */    function rentOf(cfg, id, day) {
-        const perDay = Number(cfg.rentPerDay);
-        if (!Number.isFinite(perDay) || perDay <= 0)
-            return 0;
-        const planned = Array.isArray(cfg.beatTimes) ? cfg.beatTimes.length : 0;
-        if (planned <= 0)
-            return 0;
-        const ran = countRanBeatsOf(day, id);
-        if (ran <= 0)
-            return 0;
-        const ratio = Math.min(1, ran / planned);
-        return Math.round(perDay * ratio * 100) / 100;
-    }
-
-    /**
-     * 这一天这个人真正跑过几拍（房租的分子）。
-     *
-     * 名册在 `<root>/data/roster/<world>/<day>.json`——注意它**不在 worldDir 底下**，
-     * 而是和 `data/spend.json` 一样挂在世界根上（`plugin/lib/roster.mjs` 定的）。
-     * 所以这里从 worldDir 往上退两层：`<root>/worlds/<world>` → `<root>`。
-     *
-     * **只数行动钟（slot / manual）**：日结钟（summary）也进名册（T2.2 要求每钟都记），
-     * 但它不是「白天过日子」——房租买的是「今天在不在」，不该因为多写了一次日记就多收钱。
-     *
-     * 读不到就退回「1」——宁可少收，也别因为名册还没建就按满额收。
-     */
-    function countRanBeatsOf(day, id) {
-        const rootDir = dirname(dirname(worldDir));
-        const worldId = basename(worldDir);
-        const file = rosterFile(rootDir, worldId, day);
-        const roster = readJson(file);
-        if (!roster || !roster.beats || typeof roster.beats !== 'object')
-            return 1;
-        let ran = 0;
-        for (const beat of Object.values(roster.beats)) {
-            if (!beat || (beat.kind !== 'slot' && beat.kind !== 'manual'))
-                continue;
-            const entry = beat.entries ? beat.entries[id] : undefined;
-            if (entry && entry.status === 'ran')
-                ran += 1;
-        }
-        // 名册里没有这个人（老数据）→ 当 1 拍，别按 0 免租
-        return ran > 0 ? ran : 1;
+        return settleDaily({ worldDir, homeOf, agent: id, day: today() });
     }
 
     // ---------- 日志 ----------
@@ -560,14 +976,18 @@ export function createWorldEngine({ worldDir, agents, homeOf }) {
     const isWorldTurn = (turn) => turn.kind === 'slot' || turn.kind === 'manual';
 
     /**
-     * 这个回合算不算「过了一天」，要结算（吃米、发零花、交租）。
+     * 这个回合算不算「过了一天」，要日结（发零花、交租）。
      *
      * - `user` 不算：那只是跟主人说了句话，不该提前发钱。
      * - `summary` 算：日结总结本来就是一天的收尾，账就该在这里结。
      * - `manual` **不算**（T2.6）：城主小钟是手动多看一轮，不是又过了一天。
-     *   要是它结算，主人多点几次就能凭空变出米和零花——那比「多聊两句拿 AP」更糟。
+     *   要是它日结，主人多点几次就能凭空变出零花——那比「多聊两句拿 AP」更糟。
+     *
+     * **注意（T15 之后）**：`manual` 虽然不日结，但它**吃米**（`eatsMeal`）——
+     * 「过了一轮日子」就该吃饭，这是两个不同的判据，以前混成一个 `isLivingTurn`，
+     * 于是「summary 吃、manual 不吃」正好反了（二阶 §0-2）。
      */
-    const isLivingTurn = (turn) => turn.kind === 'slot' || turn.kind === 'summary';
+    const isLivingTurn = (turn) => settlesDaily(turn);
 
     /**
      * 看状态：**只读**，一个字节都不落盘。
@@ -675,6 +1095,8 @@ export function createWorldEngine({ worldDir, agents, homeOf }) {
             const here = turn.place;
             const s = status(id);
             const price = shops()['rice-shop']?.items ?? {};
+            // T16：价格与库存上限的唯一真相是 `economy`（`shops.json` 的 price 只是投影）
+            const economy = resolveEconomy(worldDir);
 
             // 主人说话的回合只能聊，不能动世界：不然「多聊两句」就是免费行动力。
             if (!isWorldTurn(turn) && WRITE_ACTIONS.has(action)) {
@@ -759,11 +1181,16 @@ export function createWorldEngine({ worldDir, agents, homeOf }) {
                         return poor;
                     if (entry.stock < qty)
                         return { error: 'NO_STOCK', item, stock: entry.stock };
-                    const cost = entry.price * qty;
+                    // T16：单价以 `economy` 为准。老世界没配过 `economy.ricePrice` 时，
+                    // `resolveEconomy` 会退到货架上那个价，所以「改价目表」照旧有效。
+                    const unit = item === 'rice'
+                        ? economy.ricePrice
+                        : item === 'stamp' ? economy.stampPrice : entry.price;
+                    const cost = Math.round(Number(unit) * qty * 100) / 100;
                     if (s.money < cost)
                         return { error: 'NO_MONEY', money: s.money, cost };
                     spend(1);
-                    s.money -= cost;
+                    s.money = Math.round((s.money - cost) * 100) / 100;
                     if (item === 'rice')
                         s.rice += qty;
                     if (item === 'stamp')
@@ -774,7 +1201,19 @@ export function createWorldEngine({ worldDir, agents, homeOf }) {
                     allShops['rice-shop'].items[item] = entry;
                     writeJson(shopsFile, allShops);
                     saveTurn(turn);
-                    appendLine(ledgerFile, { kind: 'buy', agent: id, item, qty, cost });
+                    // T17 / T18：钱进城，一次消费只留**一条** `to:'city'` 的账。
+                    //   - 米：直接记在 `buy` 行上（`to:'city'` + `amount`）；
+                    //   - 邮票：另记 `postage`，`buy` 行**不带** `to:'city'`——
+                    //     两条都带就是邮资进城两次，和「letter 补一条 logEvent」是同一类错误。
+                    if (item === 'stamp') {
+                        appendLine(ledgerFile, { kind: 'buy', agent: id, item, qty, cost });
+                        appendLine(ledgerFile, { kind: 'postage', agent: id, qty, amount: cost, to: 'city' });
+                        addCityBalance(worldDir, cost);
+                    }
+                    else {
+                        appendLine(ledgerFile, { kind: 'buy', agent: id, item, qty, cost, to: 'city', amount: cost });
+                        addCityBalance(worldDir, cost);
+                    }
                     return { ok: true, item, qty, cost, money: s.money, rice: s.rice, stamps: s.stamps, ap: turn.ap };
                 }
                 case 'talk': {
@@ -807,6 +1246,92 @@ export function createWorldEngine({ worldDir, agents, homeOf }) {
                     // 事件已经由 inboxOf 记过了（它统一给 talk/letter 落一条）。这里**不要**再补一条：
                     // 补了之后一封信在 events.jsonl 里出现两次，检查点的「寄信：N 封」就是两倍。
                     return { ok: true, delivered: true, stamps: s.stamps, ap: turn.ap };
+                }
+                /**
+                 * T19 / D-53：**只做转移，不做交易**。
+                 *
+                 * 定价、议价、赊账全不做（D-38 把交易整块后移到三阶 T47–T50）。
+                 * 这里只回答一个问题：「我手上这两袋米现在在他手上」——原子、可复算、可追溯。
+                 */
+                case 'give': {
+                    const to = String(args.to ?? '');
+                    if (!to || to === id)
+                        return { error: 'SELF_GIVE', to };
+                    if (!agents().includes(to))
+                        return { error: 'NO_SUCH_AGENT', to };
+                    if (!whoIsAt(here).includes(to))
+                        return { error: 'NOT_HERE', to, here };
+                    const item = String(args.item ?? 'rice');
+                    if (item !== 'rice' && item !== 'money')
+                        return { error: 'BAD_ITEM', item };
+                    const qty = Number(args.qty ?? 1);
+                    if (!Number.isInteger(qty) || qty <= 0)
+                        return { error: 'BAD_QTY', qty: args.qty };
+                    const cap = item === 'rice' ? 5 : 100;
+                    if (qty > cap)
+                        return { error: 'BAD_QTY', item, qty, max: cap };
+                    if (item === 'rice' && (Number(s.rice) || 0) < qty)
+                        return { error: 'NO_STOCK', item, have: s.rice };
+                    if (item === 'money' && (Number(s.money) || 0) < qty)
+                        return { error: 'NO_MONEY', money: s.money, cost: qty };
+                    const poor = need(1);
+                    if (poor)
+                        return poor;
+                    // 先扣自己、再写对方；第二步失败就把第一步写回。
+                    // 跨两个 home 的两步没有事务，所以「回滚 + 明确报错」比「假装成功」诚实：
+                    // 世界可能只改了一半，模型必须知道这一点才能决定要不要重试。
+                    const before = { rice: s.rice, money: s.money };
+                    if (item === 'rice')
+                        s.rice -= qty;
+                    else
+                        s.money = Math.round((s.money - qty) * 100) / 100;
+                    saveStatus(id, s);
+                    try {
+                        const other = status(to);
+                        if (item === 'rice')
+                            other.rice = (Number(other.rice) || 0) + qty;
+                        else
+                            other.money = Math.round(((Number(other.money) || 0) + qty) * 100) / 100;
+                        saveStatus(to, other);
+                    }
+                    catch (error) {
+                        s.rice = before.rice;
+                        s.money = before.money;
+                        saveStatus(id, s);
+                        logEvent({ kind: 'give/failed', agent: id, to, item, qty, error: String(error?.message ?? error) });
+                        return { error: 'GIVE_PARTIAL', to, item, qty };
+                    }
+                    spend(1);
+                    saveTurn(turn);
+                    appendLine(ledgerFile, {
+                        kind: 'give', agent: id, to, item, qty,
+                        ...(item === 'money' ? { amount: qty } : {}),
+                    });
+                    logEvent({ kind: 'give', agent: id, to, item, qty, place: here });
+                    return { ok: true, to, item, qty, money: s.money, rice: s.rice, ap: turn.ap };
+                }
+                /**
+                 * T20 / D-54：给城主递话。
+                 *
+                 * 落**家目录** `outbox/<day>.jsonl`，不建世界级 `outbox/`——
+                 * 35 §4 已经把 `outbox/` 登记在居民家，`my:outbox/…` 也早就在写入白名单里。
+                 * 再造一个世界级目录，等于「她递出去的」有两个家。
+                 *
+                 * **不花邮票**：邮票是居民之间的邮政成本；城主不在这个世界里，
+                 * 收她的邮资等于对影子收费。也**不进** `inbox` / `events` / 关系投影。
+                 */
+                case 'to-lord': {
+                    const text = String(args.text ?? '').trim().slice(0, 500);
+                    if (!text)
+                        return { error: 'NO_TEXT' };
+                    const poor = need(1);
+                    if (poor)
+                        return poor;
+                    spend(1);
+                    const day = turn.day ?? today();
+                    appendLine(homePath(id, `outbox/${day}.jsonl`), { text, read: false });
+                    saveTurn(turn);
+                    return { ok: true, delivered: true, day, ap: turn.ap };
                 }
                 case 'mail': {
                     const messages = readInbox(id);
@@ -918,6 +1443,26 @@ export function createWorldEngine({ worldDir, agents, homeOf }) {
     return {
         ensure, state, act, openTurn, readInbox, isWorldTurn,
         recover, compactLogs, appliedOf, settle, promise: promiseAction,
+        /**
+         * T15a：**统一收尾入口**。
+         *
+         * 插件侧的超时收尾（`waitTurnClosed` / `closeTurnFile`）必须走这条，
+         * 不许再自己写 `closedAt`——那会让「超时的那一拍」既不吃米也不交租。
+         * 两个进程不能共享实例，所以插件用的是同一个模块级函数 `closeTurnOnDisk`，
+         * 这里只是把它挂到引擎上，让调用方有个一致的名字。
+         */
+        closeTurn: (id, reason = 'engine') => closeTurnOnDisk({ worldDir, homeOf, agent: id, reason }),
+        // T16：经济参数与货架。控制台只调引擎，不自己写盘（否则会和回合里的 buy 互相盖掉）。
+        economy: () => resolveEconomy(worldDir),
+        updateEconomy: (patch) => updateEconomy(worldDir, patch),
+        updateShops: (patch) => updateShops(worldDir, patch),
+        restock: () => restockShops({ worldDir }),
+        // T17：城主钱包（只收不发；对账只报不修）
+        city: () => readCity(worldDir),
+        reconcileCity: () => reconcileCity(worldDir),
+        // T15b：拆开的两半，给插件与单测直接用
+        eatMeal: (id, turn) => eatMeal({ worldDir, homeOf, agent: id, turn }),
+        settleDaily: (id, day) => settleDaily({ worldDir, homeOf, agent: id, day: day ?? today() }),
     };
 }
 

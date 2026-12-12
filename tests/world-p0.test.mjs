@@ -449,7 +449,7 @@ test('manual 回合：发 AP、能改世界', () => {
     finally { w.cleanup(); }
 });
 
-test('manual 回合不结算：不像 slot 那样往前推一天', () => {
+test('manual 回合不日结，但**吃米**（T15b：过了一轮日子就要吃饭）', () => {
     const w = makeWorld();
     try {
         w.engine.ensure();
@@ -464,9 +464,11 @@ test('manual 回合不结算：不像 slot 那样往前推一天', () => {
         w.engine.act('a', 'end');
 
         const after = JSON.parse(readFileSync(statusFile, 'utf8'));
-        assert.equal(after.lastSettle, '2026-01-01', '小钟不是新的一天');
+        assert.equal(after.lastSettle, '2026-01-01', '小钟不是新的一天：不日结、不发零花');
         assert.equal(after.money, moneyBefore, '不发零花');
-        assert.equal(after.rice, riceBefore, '不扣米');
+        // D-49：`slot` 与 `manual` 吃，`summary` 与 `user` 不吃。
+        // 以前判据是 `isLivingTurn = slot|summary`，于是「summary 吃、manual 不吃」正好反了。
+        assert.equal(after.rice, riceBefore - 1, '小钟也是过一轮日子，吃 1 袋');
     }
     finally { w.cleanup(); }
 });
@@ -510,7 +512,7 @@ test('T2.4：结算统一在回合关闭时，开回合一个字节都不动账'
         w.engine.openTurn('a', { kind: 'slot', slotKey: `${localDay()}@08:00` });
         const opened = JSON.parse(readFileSync(statusFile, 'utf8'));
         assert.equal(opened.lastSettle, '2026-01-01', '开回合不结账');
-        assert.equal(opened.money, 10, '开回合不发零花');
+        assert.equal(opened.money, 50, '开回合不发零花（T16：初始零花 50）');
 
         // 回合没走完就放着：账一直不动
         w.engine.state('a');
@@ -536,10 +538,25 @@ test('manual 回合算世界回合（能让居民行动），但 summary 不算'
 // ---------- 房租（T2.4） ----------
 
 /** 写世界级 settings（引擎读 <world>/settings.json）。 */
+const ECONOMY_KEYS = ['allowance', 'ap', 'rentPerDay', 'mealsPerTurn', 'mealsPerDay', 'ricePrice', 'stampPrice', 'riceStock', 'stampStock'];
+
+/**
+ * 写设置。**经济参数要写进 `economy` 段**（T16 / D-50：它是唯一真相）；
+ * 其余（`beatTimes` 这类）还是扁平键。写错了不会报错，只会静默不生效——
+ * 所以这个助手替调用方分好类。
+ */
 function setWorldSettings(w, patch) {
     const file = join(w.worldDir, 'settings.json');
     const current = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : {};
-    writeFileSync(file, JSON.stringify({ ...current, ...patch }), 'utf8');
+    const { economy: currentEconomy, ...rest } = current;
+    const economy = { ...(currentEconomy ?? {}) };
+    for (const [key, value] of Object.entries(patch)) {
+        if (ECONOMY_KEYS.includes(key))
+            economy[key] = value;
+        else
+            rest[key] = value;
+    }
+    writeFileSync(file, JSON.stringify({ ...rest, economy }), 'utf8');
 }
 
 test('房租：默认 3 元/天，三个钟点跑满时关回合收 3 元', () => {

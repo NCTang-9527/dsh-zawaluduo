@@ -288,17 +288,17 @@ export function apply(ctx) {
         reg(tool('whoami', '我是谁（角色 id 与世界）', {}, async (b) => callGateway(b, 'GET', '/v1/me')));
 
         // 世界引擎：地图、移动、买卖、说话、收信。规则和状态都在网关里，模型只提交动作。
-        reg(tool('world', '世界里的行动：看状态、移动、买东西、说话、寄信、收信、结束回合。每个动作有行动值成本，不够会被拒绝。', {
+        reg(tool('world', '世界里的行动：看状态、移动、买东西、说话、寄信、收信、给东西、给城主递话、结束回合。每个动作有行动值成本，不够会被拒绝。', {
             action: {
                 type: 'string', required: true,
-                enum: ['state', 'look', 'go', 'buy', 'talk', 'letter', 'mail', 'wait', 'end'],
-                description: 'state 看位置和行动值 | look 看当前地点 | go 移动（place）| buy 买东西（item, qty）| talk 面对面说话（to, text）| letter 寄信（to, text，要邮票）| mail 收信 | wait 用掉剩余行动值 | end 结束回合',
+                enum: ['state', 'look', 'go', 'buy', 'talk', 'letter', 'give', 'to-lord', 'mail', 'wait', 'end'],
+                description: 'state 看位置和行动值 | look 看当前地点 | go 移动（place）| buy 买东西（item, qty）| talk 面对面说话（to, text）| letter 寄信（to, text，要邮票）| give 把米或钱给同地点的人（to, item, qty）| to-lord 给城主递一句话（text，不花邮票）| mail 收信 | wait 用掉剩余行动值 | end 结束回合',
             },
             place: { type: 'string', description: 'go 的目标地点 id（先 state 看相邻地点）' },
-            item: { type: 'string', description: 'buy 买什么：rice 米 / stamp 邮票' },
-            qty: { type: 'number', description: 'buy 数量，默认 1，最多 5' },
-            to: { type: 'string', description: 'talk / letter 的对象 agent id' },
-            text: { type: 'string', description: 'talk / letter 的内容' },
+            item: { type: 'string', description: 'buy 买什么：rice 米 / stamp 邮票；give 给什么：rice 米 / money 钱' },
+            qty: { type: 'number', description: 'buy 数量，默认 1，最多 5；give 米 1–5 袋、钱 1–100 元' },
+            to: { type: 'string', description: 'talk / letter / give 的对象 agent id（give 要求同地点）' },
+            text: { type: 'string', description: 'talk / letter / to-lord 的内容（to-lord 最多 500 字）' },
             // 幂等键：网络重试/超时重发时带上同一个 id，世界只会改一次。
             // 不填也能用（网关照常执行），只是这类重试不再被自动去重。
             action_id: { type: 'string', description: '可选。同一个逻辑动作重试时复用同一个 id（如 turn-20261205-0800-go-1），避免重复扣 AP/扣钱' },
@@ -370,6 +370,31 @@ export function apply(ctx) {
             agent: { type: 'string', required: true },
             text: { type: 'string', required: true },
         }, async (b, args) => callGateway(b, 'POST', `/v1/town/${encodeURIComponent(args.agent)}/messages`, null, { text: args.text })));
+
+        /**
+         * T30 / D-60：检索与回读。
+         *
+         * 两个工具而不是一个：`find` 回答「哪几条沾边」，`read` 回答「那条原文是什么」。
+         * 合成一个，模型一次就会拿到整篇日记——上下文就是这么被吃掉的。
+         * 返回的 `ref` 里绑着正文 hash，原文被改过会报 `sourceChanged`（绝不返回改过的正文）。
+         */
+        reg(tool('memory_find', '在自己的记忆里找：说过的话（chat）、日记（diary）、说说（space）。返回 ref，再用 memory_read 看原文。', {
+            query: { type: 'string', description: '要找的词；留空＝按时间列最近的几条' },
+            kind: { type: 'string', description: 'chat 说过的话（默认）/ diary 日记 / space 说说' },
+            from: { type: 'string', description: '起始日 YYYY-MM-DD，默认最近 90 天' },
+            to: { type: 'string', description: '结束日 YYYY-MM-DD，默认今天' },
+            limit: { type: 'number', description: '1–50，默认 10' },
+        }, async (b, args, exec) => callGateway(b, 'GET', '/v1/memory/find', {
+            query: args.query,
+            kind: args.kind,
+            from: args.from,
+            to: args.to,
+            limit: args.limit,
+        }, undefined, exec?.signal)));
+
+        reg(tool('memory_read', '按 memory_find 给的 ref 读回原文。原文改过会报 sourceChanged。', {
+            ref: { type: 'string', required: true, description: 'memory_find 返回的 ref（m1.…）' },
+        }, async (b, args, exec) => callGateway(b, 'GET', '/v1/memory/read', { ref: args.ref }, undefined, exec?.signal)));
 
         // 外面的朋友圈：一个工具 + action，别为每个动作都塞一份 schema
         reg(tool('moments', '外面的朋友圈（公开可见）：发帖、看时间线、评论、点赞、删除。和世界里的 post 不同，这里的东西外人能看到。', {

@@ -46,6 +46,8 @@ import {
     homeFile as layoutHomeFile, homesDirOf as layoutHomesDir, postsFile as layoutPostsFile,
     worldDir as layoutWorldDir,
 } from '../plugin/lib/layout.mjs';
+// T30：记忆检索的纯逻辑（ref 编解码 + 回读校验）在插件侧，网关只做鉴权与审计。
+import { normalizeRange, readByRef, search as memorySearch } from '../plugin/lib/memory-search.mjs';
 
 const IMAGE_EXT = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif']);
 const MAX_BODY = 256 * 1024;
@@ -369,10 +371,65 @@ function handle(principal, req, res, url) {
         });
     }
 
+    // ---------- 记忆检索（T30 / D-60）：只搜自己的，绝不返回改过的正文 ----------
+
+    if (path === '/v1/memory/find' && method === 'GET') {
+        if (principal.kind !== 'agent')
+            throw fail(403, 'ONLY_AGENT', 'agents only');
+        const kind = url.searchParams.get('kind') ?? 'chat';
+        const query = url.searchParams.get('query') ?? '';
+        const limitRaw = Number(url.searchParams.get('limit') ?? 10);
+        const limit = Math.max(1, Math.min(50, Number.isFinite(limitRaw) ? limitRaw : 10));
+        const range = normalizeRange({
+            from: url.searchParams.get('from') ?? undefined,
+            to: url.searchParams.get('to') ?? undefined,
+            today: new Date().toISOString().slice(0, 10),
+        });
+        if (!range.ok)
+            throw fail(400, range.error, 'from / to 不合法（YYYY-MM-DD，且 from ≤ to）');
+        const items = memorySearch({
+            kind,
+            root: config.root,
+            world: config.world,
+            agent: principal.id,
+            from: range.from,
+            to: range.to,
+            query,
+            limit,
+        });
+        audit({ agent: principal.id, action: 'memory:find', result: `${items.length} 条` });
+        // `next` 是游标：绑定最后一条的时间，翻页期间有新写入就作废（T30 口径）。
+        return {
+            status: 200,
+            body: {
+                ok: true,
+                kind,
+                from: range.from,
+                to: range.to,
+                items,
+                next: items.length >= limit ? (items[items.length - 1]?.at ?? null) : null,
+            },
+        };
+    }
+
+    if (path === '/v1/memory/read' && method === 'GET') {
+        if (principal.kind !== 'agent')
+            throw fail(403, 'ONLY_AGENT', 'agents only');
+        const ref = url.searchParams.get('ref') ?? '';
+        const result = readByRef({ root: config.root, world: config.world, agent: principal.id, ref });
+        audit({ agent: principal.id, action: 'memory:read', result: result.ok ? 'ok' : result.error });
+        if (!result.ok) {
+            // `sourceChanged` 用 409 而不是 200：它不是「读到了」，是「读到的不再可信」。
+            throw fail(result.error === 'BAD_REF' ? 400 : 409, result.error, result.error === 'sourceChanged'
+                ? '这条内容后来被改过，不能当成当时的原话'
+                : '找不到这条内容');
+        }
+        return { status: 200, body: result };
+    }
+
     // ---------- 承诺（T4.4）：她答应的、她做完的 ----------
 
-    if (path === '/v1/promise' && method === 'POST') {
-        if (principal.kind !== 'agent')
+    if (path === '/v1/promise' && method === 'POST') {        if (principal.kind !== 'agent')
             throw fail(403, 'ONLY_AGENT', 'agents only');
         return readBody(req).then((body) => {
             const result = worldEngine.promise(principal.id, body);

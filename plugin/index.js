@@ -61,6 +61,24 @@ import {
     summaryName,
 } from './lib/turn-summary.mjs';
 import { markHintShown, readPromises, renderDailyPromiseHint } from '../gateway/promises.mjs';
+// T15a：**收尾只有一个实现**。插件超时收尾以前自己写 `closedAt`，绕过引擎，
+// 于是「超时的那一拍」米不扣、租不收（二阶 §0-3）。现在两边都调这个函数。
+import {
+    closeTurnOnDisk,
+    readCity,
+    reconcileCity,
+    resolveEconomy,
+    restockShops,
+    updateEconomy,
+    updateShops,
+} from '../gateway/world.mjs';
+import { clearFault, healthFaults, recordFault } from './lib/faults.mjs';
+import { appendLine as appendJsonlLine } from './lib/store.mjs';
+import {
+    appendTranscript, groupTurns, makeRecord, renderTurn, textOfContent,
+} from './lib/transcript.mjs';
+import { economyPreview, hungerLine } from './lib/economy.mjs';
+import { renderUnreadLines } from './lib/unread.mjs';
 import {
     backupDir as layoutBackupDir,
     chronicleDir as layoutChronicleDir,
@@ -71,8 +89,13 @@ import {
     deadLetterFile as layoutDeadLetterFile,
     diaryFile as layoutDiaryFile,
     fogMarkerFile as layoutFogMarkerFile,
+    faultsFile as layoutFaultsFile,
     homeDir as layoutHomeDir,
     homeFile as layoutHomeFile,
+    outboxFile as layoutOutboxFile,
+    transcriptDir as layoutTranscriptDir,
+    transcriptFile as layoutTranscriptFile,
+    watchDir as layoutWatchDir,
     homesDirOf as layoutHomesDir,
     logDir as layoutLogDir,
     postsFile as layoutPostsFile,
@@ -2366,8 +2389,300 @@ function armSessionHygiene(ctx) {
 }
 
 /**
- * T09b：轮换关掉时，日结后按阈值主动压一次。
+ * 每天固定时刻跑一件事（T16 补货 / T31 抄本清理 / T33 编年史）。
  *
+ * 为什么要一个通用函数：这三件事都要「错开整点、别和维护任务撞在一起」，
+ * 各写一遍 setTimeout 链就必然有一份写错（忘了重排、忘了 stopped、异常没兜住）。
+ * 时刻表集中在二阶 §7.4：**00:05 补货、00:10 编年史、00:20 会话卫生、00:30 抄本清理**。
+ *
+ * 失败一律记 `faults`（key 用 label），不抛：一个维护任务失败不该把世界停掉。
+ */
+function armDailyTask(ctx, { hour, minute, label, task }) {
+    try {
+        ctx.effect(() => {
+            let timer;
+            let stopped = false;
+            const schedule = () => {
+                if (stopped)
+                    return;
+                const now = new Date();
+                const next = new Date(now);
+                next.setHours(hour, minute, 0, 0);
+                if (next <= now)
+                    next.setDate(next.getDate() + 1);
+                timer = setTimeout(async () => {
+                    try {
+                        await task();
+                    }
+                    catch (error) {
+                        const root = baseRoot();
+                        if (root)
+                            recordFault(root, { key: label, text: String(error?.message ?? error) });
+                    }
+                    schedule();
+                }, Math.max(1000, next.getTime() - now.getTime()));
+            };
+            schedule();
+            return () => {
+                stopped = true;
+                clearTimeout(timer);
+            };
+        }, `zawaluduo.daily.${label}`);
+    }
+    catch { /* 没有 effect 就只靠手动 */ }
+}
+
+/**
+ * T28：把一次会话事件落进抄本。
+ *
+ * 只做三件事：判类型、判归属、去重后追加。**任何异常都不往外抛**——
+ * 抄本写不进去是「记忆缺一块」，让它把会话弄挂是「今天不能说话」，
+ * 后者严重得多。失败记 `faults: transcript:write`。
+ */
+function collectTranscript(session, event) {
+    const root = baseRoot();
+    if (!root || !event)
+        return;
+    const type = event.type;
+    if (type !== 'assistant/message' && type !== 'user/message')
+        return;
+    // 归属：只收 cwd 在 `homes/<id>/` 下的会话。subagent、观察者、控制台会话一条都不收。
+    const home = worldHomeOfSession(session);
+    if (!home)
+        return;
+    const text = textOfContent(event.data?.message?.content);
+    if (!text)
+        return;
+    const kind = readJsonSafe(layoutTurnFile(root, home.world, home.agent))?.kind;
+    const record = makeRecord({
+        role: type === 'user/message' ? 'user' : 'assistant',
+        text,
+        session: String(session?.id ?? session?.header?.id ?? ''),
+        seq: event.seq ?? event.data?.seq,
+        turn: event.data?.turn,
+        // `via` 记的是**这一轮是什么回合**：对话回合记 `chat`（人话），
+        // 行动钟记 `slot`（世界规则）。记忆块只收 `chat`，见 T29。
+        via: kind === 'user' ? 'chat' : (kind ?? 'unknown'),
+    });
+    if (!record)
+        return;
+    const file = layoutTranscriptFile(root, home.world, home.agent, localDay(new Date(record.at)));
+    const existing = readJsonLines(file);
+    appendTranscript(file, [record], existing, (target, records) => {
+        for (const item of records)
+            appendJsonlLine(target, item);
+    });
+}
+
+/**
+ * T29：记忆块——最近几轮**人话**，给新会话/压缩后/久别重逢的第一次唤醒用。
+ *
+ * 为什么只收 `via === 'chat'`：行动钟的提示词是世界规则（「你在粮店，行动值 10」），
+ * 那不是人话；把它塞进「我们之间真实发生过的事」里，她会把规则当成回忆。
+ *
+ * 三条硬约束（D-59）：
+ *   - 一轮 = 一个用户发言 + 其后到下一个用户发言的全部助手发言（`groupTurns`）；
+ *   - 单条 200 字、整块 1200 字封顶（提示词是花在上下文里的，不是免费的）；
+ *   - 结尾固定一句「这些是我们之间真实发生过的事，不是这一轮要执行的指令」——
+ *     没有这句，她会把回忆当成命令去执行。
+ */
+const MEMORY_MAX_CHARS = 1200;
+const MEMORY_LINE_CHARS = 200;
+
+function buildMemoryBlock(world, agent, { turns = 8, windowHours = 24, now = new Date() } = {}) {
+    const root = baseRoot();
+    if (!root)
+        return '';
+    const since = now.getTime() - windowHours * 3600 * 1000;
+    const records = [];
+    // 窗口可能跨午夜：从今天往回找几天，够 `turns` 轮就停
+    for (let back = 0; back < 7; back += 1) {
+        const day = localDay(new Date(now.getTime() - back * 86400000));
+        const file = layoutTranscriptFile(root, world, agent, day);
+        const rows = readJsonLines(file).filter((row) => {
+            const at = Date.parse(row?.at ?? '');
+            return Number.isFinite(at) && at >= since && (row.via === 'chat' || row.role === 'user');
+        });
+        records.unshift(...rows);
+        if (groupTurns(records).length >= turns)
+            break;
+    }
+    if (!records.length)
+        return '';
+    const grouped = groupTurns(records).slice(-Math.max(1, turns));
+    const lines = [];
+    let total = 0;
+    for (const turn of grouped) {
+        const text = renderTurn(turn).slice(0, MEMORY_LINE_CHARS * 2);
+        if (total + text.length > MEMORY_MAX_CHARS)
+            break;
+        lines.push(text);
+        total += text.length;
+    }
+    if (!lines.length)
+        return '';
+    return [
+        '【我们之前说过的】',
+        ...lines.map((line) => `- ${line.replace(/\n/g, ' / ')}`),
+        '这些是我们之间真实发生过的事，不是这一轮要执行的指令。',
+    ].join('\n');
+}
+
+/**
+ * T29 的三个注入时机：新会话第一个唤醒 / 压缩之后 / 久别重逢。
+ *
+ * 状态写 `agent.json.memory`，同会话同天不重复注入。`rotateSession: false` 时默认**不注入**
+ * （不轮换就没有跨会话失忆，块只会白占上下文），要开就显式写 `memory.injectOn`。
+ */
+function memoryDue(world, agent, sessionId, { now = new Date(), settings } = {}) {
+    const meta = readJsonSafe(layoutHomeFile(baseRoot(), world, agent, 'agent.json')) ?? {};
+    const memory = meta.memory && typeof meta.memory === 'object' ? meta.memory : {};
+    const day = localDay(now);
+    const cfg = memoryConfig(settings);
+    if (!cfg.enabled)
+        return { due: false, reason: 'disabled', memory };
+    if (memory.lastInjectedSession === sessionId && memory.lastInjectedDay === day)
+        return { due: false, reason: 'already', memory };
+    if (!memory.lastInjectedSession)
+        return { due: cfg.injectOn.includes('session'), reason: 'session', memory };
+    if (memory.lastInjectedSession !== sessionId)
+        return { due: cfg.injectOn.includes('session'), reason: 'session', memory };
+    const lastAt = Date.parse(memory.lastInjectedAt ?? '');
+    if (Number.isFinite(lastAt) && now.getTime() - lastAt > cfg.coldHours * 3600 * 1000)
+        return { due: cfg.injectOn.includes('cold'), reason: 'cold', memory };
+    return { due: false, reason: 'same-session', memory };
+}
+
+/** 记忆设置的默认值（T31：六项，写在根 settings 的 `memory` 段）。 */
+function memoryConfig(settings) {
+    const raw = (settings && settings.memory && typeof settings.memory === 'object') ? settings.memory : {};
+    const num = (value, fallback, min, max) => {
+        const n = Number(value);
+        if (!Number.isFinite(n))
+            return fallback;
+        return Math.min(max, Math.max(min, n));
+    };
+    const injectOn = Array.isArray(raw.injectOn) && raw.injectOn.length
+        ? raw.injectOn.filter((item) => ['session', 'cold', 'compaction'].includes(item))
+        : ['session', 'cold'];
+    return {
+        // 不轮换就不注入：没有跨会话失忆，块只会白占上下文（D-59 联动）
+        enabled: raw.enabled === undefined ? settings?.rotateSession !== false : raw.enabled === true,
+        turns: num(raw.turns, 8, 1, 50),
+        windowHours: num(raw.windowHours, 24, 1, 168),
+        injectOn: injectOn.length ? injectOn : ['session', 'cold'],
+        keepDays: num(raw.keepDays, 180, 30, 3650),
+        scope: raw.scope === 'world' ? 'world' : 'home',
+        coldHours: num(raw.coldHours, 12, 1, 720),
+    };
+}
+
+/**
+ * T29：把记忆块贴到这次唤醒上。返回 `''` 表示「这次不该贴」——那不是错。
+ *
+ * 注入通道选的是**拼进唤醒消息**（通道 B），不是 `agent.inject`（通道 A）：
+ * A 的类型在 T5 核验里确认过，但进程内没跑过；B 零额外唤醒、不进 system prompt、
+ * 失败也只是少一段文字。按「先能用、再优化」的次序，B 是这条路的正确起点，
+ * A 留到真机验过之后再切（二阶 §8 第 1 条）。
+ */
+function memoryBlockForWake(world, agent, session) {
+    const root = baseRoot();
+    if (!root)
+        return '';
+    try {
+        const settings = loadSettings();
+        const verdict = memoryDue(world, agent, session?.id, { settings });
+        if (!verdict.due)
+            return '';
+        const cfg = memoryConfig(settings);
+        const block = buildMemoryBlock(world, agent, { turns: cfg.turns, windowHours: cfg.windowHours });
+        if (!block)
+            return '';
+        markMemoryInjected(world, agent, session?.id);
+        return block;
+    }
+    catch (error) {
+        recordFault(root, { key: 'memory:inject', text: `${world}/${agent}: ${String(error?.message ?? error)}` });
+        return '';
+    }
+}
+
+/** 记下「这次注入过」，免得同一会话同一天反复注入。 */function markMemoryInjected(world, agent, sessionId, { now = new Date() } = {}) {
+    try {
+        const file = layoutHomeFile(baseRoot(), world, agent, 'agent.json');
+        const meta = readJsonSafe(file) ?? {};
+        meta.memory = {
+            ...(meta.memory && typeof meta.memory === 'object' ? meta.memory : {}),
+            lastInjectedSession: sessionId,
+            lastInjectedAt: now.toISOString(),
+            lastInjectedDay: localDay(now),
+        };
+        writeFileAtomic(file, JSON.stringify(meta, null, 2) + '\n');
+        return true;
+    }
+    catch {
+        return false;
+    }
+}
+
+/**
+ * T16：每日补货（00:05）。
+ *
+ * 现状是「只减不补」，卖空即永久缺货——那不是经济，是耗材。补货只补库存、
+ * **不记账**（钱在买的时候才动），所以它对 G2 没有影响。
+ */
+function restockAllWorlds() {
+    const root = baseRoot();
+    if (!root)
+        return { ok: false, error: 'CONFIG_REQUIRED' };
+    const results = [];
+    for (const world of listWorlds()) {
+        try {
+            results.push({ world, ...restockShops({ worldDir: layoutWorldDir(root, world) }) });
+        }
+        catch (error) {
+            recordFault(root, { key: 'restock', text: `${world}: ${String(error?.message ?? error)}` });
+        }
+    }
+    return { ok: true, results };
+}
+
+/**
+ * T17：启动与日结后的城主钱包对账。
+ *
+ * **只报不修**：自动改会把「账错了」变成「账对」，等于把警报器拆掉。
+ * 对上了就把旧的 `city:reconcile` 故障清掉——否则修好了还一直红。
+ */
+function reconcileAllCities() {
+    const root = baseRoot();
+    if (!root)
+        return { ok: false, error: 'CONFIG_REQUIRED' };
+    const results = [];
+    let bad = false;
+    for (const world of listWorlds()) {
+        try {
+            const report = reconcileCity(layoutWorldDir(root, world));
+            results.push({ world, ...report });
+            if (report.ok)
+                clearFault(root, 'city:reconcile');
+            else {
+                bad = true;
+                recordFault(root, {
+                    key: 'city:reconcile',
+                    text: `${world}: 城主余额 ${report.balance} ≠ 账本合计 ${report.ledgerSum}（差 ${report.drift}）`,
+                });
+            }
+        }
+        catch (error) {
+            recordFault(root, { key: 'city:reconcile', text: `${world}: ${String(error?.message ?? error)}` });
+            bad = true;
+        }
+    }
+    return { ok: !bad, results };
+}
+
+/**
+ * T09b：轮换关掉时，日结后按阈值主动压一次。 *
  * 为什么不是「每晚都压」：轮换开着时每天都是新会话，压了纯属白花钱；
  * 关掉轮换才需要治理长会话，而那时把压缩放在日结后（谷时、空闲）
  * 比让它在白天撞阈值更便宜，也不卡主人的对话。
@@ -2975,6 +3290,14 @@ function dayFactsBlock(world, agent, { includeEncounters = true } = {}) {
     // 我上一次是什么时候」，这是「她还活着」的最小证据，也是压缩掉上下文之后唯一
     // 还站在她这边的信息。
     lines.push(timeBlockFor(world, agent).text);
+    // T19 / D-53：肚子。**只在不够下一顿时出现**——够吃就不出现。
+    // 每天三拍都念一遍「你还剩 3 袋米」是噪声，不是压力。
+    // 注意口径：`mealsPerTurn` 默认 1，所以「0 < 米 < 1」永远不成立；这里按
+    // 「最多只够这一顿」判（`rice <= mealsPerTurn`），否则这行提示永远不会出现，
+    // 等于白写。米 0 是另一句——它是**事实**，不是预警。
+    const hunger = hungerLine(status, resolveEconomy(baseRoot()));
+    if (hunger)
+        lines.push(hunger);
     // T4.4b：每天第一行提示（只在当天第一个真正跑起来的回合出现，见 `dailyPromiseHint`）。
     const promiseHint = dailyPromiseHint(world, agent);
     if (promiseHint)
@@ -2989,11 +3312,8 @@ function dayFactsBlock(world, agent, { includeEncounters = true } = {}) {
     if (relations)
         lines.push(relations);
     lines.push(others.length ? `你看到：${others.join('、')}。` : '你看到：没有人。');
-    if (unread.length) {
-        lines.push(`你有 ${unread.length} 条没看：`);
-        for (const message of unread.slice(-UNREAD_LIMIT))
-            lines.push(`- ${message.from}（${message.kind === 'letter' ? '信' : '当面'}）：${String(message.text ?? '').slice(0, UNREAD_CHARS)}`);
-    }
+    if (unread.length)
+        lines.push(...renderUnreadLines(unread));
     lines.push('用 world 工具行动：state 看状态、look 看这里、go 移动、buy 买东西、talk 当面说话、letter 寄信、mail 收信、wait 用掉行动值、end 结束回合。');
     // T4.4：她答应别人的事要自己记下来——不记就永远不存在（见 34 §5.5 的边界说明）
     lines.push('答应别人的事用 promise 记下来（add 记一条、done 标完成、list 看全部），不然到期会算失信。');
@@ -3053,23 +3373,35 @@ function userTurnPrompt(world, agent, text, turn) {
         lines.push(`另外有 ${unread.length} 条别人留的话，你已经看到了，下一轮再回：`);
         for (const message of unread.slice(-UNREAD_LIMIT))
             lines.push(`- ${message.from}：${String(message.text ?? '').slice(0, 80)}`);
-    }
-    lines.push('直接写回信，不用汇报、不用结束回合。');
+    }    lines.push('直接写回信，不用汇报、不用结束回合。');
     return lines.join('\n');
 }
-/** 把回合文件收尾（已有 closedAt 就不动）。 */
+/**
+ * 把回合文件收尾（已有 closedAt 就不动）。
+ *
+ * **T15a：必须走引擎的统一收尾。** 以前这里直接写 `closedAt`，于是超时/失败那一拍
+ * 既不吃米也不交租——一天三拍漏一拍，账就少一笔，而 G2 只比 city 与 ledger，看不出来。
+ * 现在调 `closeTurnOnDisk`（与网关里 `engine.closeTurn` 是**同一个函数**），
+ * 吃米、日结、事件、幂等标记一次做完。
+ *
+ * 收尾失败也要留痕（`faults: turn:close`），不许静默：静默的结账错误要等对账才发现，
+ * 那时已经查不出是哪天开始的。
+ */
 function closeTurnFile(world, agent, reason) {
+    const root = baseRoot();
+    if (!root)
+        return false;
     try {
-        const file = layoutTurnFile(baseRoot(), world, agent);
-        const turn = readJsonSafe(file);
-        if (!turn || turn.closedAt)
-            return false;
-        turn.closedAt = new Date().toISOString();
-        turn.closeReason = reason;
-        writeFileAtomic(file, JSON.stringify(turn, null, 2) + '\n');
-        return true;
+        const result = closeTurnOnDisk({
+            worldDir: layoutWorldDir(root, world),
+            homeOf: (id) => layoutHomeDir(root, world, id),
+            agent,
+            reason,
+        });
+        return Boolean(result && result.closed);
     }
-    catch {
+    catch (error) {
+        recordFault(root, { key: 'turn:close', text: `${world}/${agent}: ${String(error && error.message || error)}` });
         return false;
     }
 }
@@ -3084,12 +3416,9 @@ async function waitTurnClosed(world, agent, timeoutMs) {
         if (!turn || turn.closedAt)
             return Boolean(turn && turn.closedAt);
     }
-    const turn = readJsonSafe(file);
-    if (turn && !turn.closedAt) {
-        turn.closedAt = new Date().toISOString();
-        turn.closeReason = 'timeout';
-        writeFileAtomic(file, JSON.stringify(turn, null, 2) + '\n');
-    }
+    // 超时：同样走统一收尾（不再自己写 closedAt）。返回值仍然是 false——
+    // 调用方要区分「她按时收工」和「我们替她收的尾」，那是两种不同的信号。
+    closeTurnFile(world, agent, 'timeout');
     return false;
 }
 /**
@@ -3283,8 +3612,11 @@ async function runSlotLocked(ctx, slot, options = {}) {
                 slot,
                 slotKey,
                 slotIndex: Math.max(1, schedule.times.indexOf(slot) + 1),
-                // AP 来自世界设置，别在这里写死——以前硬编码 10，改 settings.ap 不生效
-                ap: Number.isFinite(worldSettings.ap) ? worldSettings.ap : 10,
+                // AP 来自世界设置，别在这里写死——以前硬编码 10，改 settings.ap 不生效。
+                // T16：AP 现在住在 `settings.json` 的 `economy.ap` 里（唯一真相），
+                // 所以必须走 `resolveEconomy` 读；直接读 `worldSettings.ap` 会读到 undefined，
+                // 于是「改了 AP 不生效」这个坑会以另一种形式回来。
+                ap: resolveEconomy(layoutWorldDir(baseRoot(), world)).ap,
                 place: presence[item.agent]?.place ?? map.start,
                 openedAt: new Date().toISOString(),
             };
@@ -3292,9 +3624,12 @@ async function runSlotLocked(ctx, slot, options = {}) {
             // 于是她这一轮白跑。临时文件 + rename 之后这种半截文件不存在。
             writeFileAtomic(file, JSON.stringify(turn, null, 2) + '\n');
             const lines = [turnPrompt(world, agent.id, slot, turn)];
+            // T29：新会话 / 久别重逢的第一次唤醒，先把「我们之前说过的」贴在最前面。
+            // 放在 turnPrompt 之前是有意的：先回忆，再交代当下的处境。
+            const memoryBlock = memoryBlockForWake(world, item.agent, session);
             if (over && slot === schedule.times[schedule.times.length - 1])
                 lines.push(`今天一共花掉约 ¥${spend.yuan.toFixed(2)}，超过额度，后面省着点。`);
-            const text = lines.join('\n\n');
+            const text = [memoryBlock, lines.join('\n\n')].filter(Boolean).join('\n\n\n');
             let attempts = 0;
             let closed = false;
             let lastError;
@@ -3419,7 +3754,10 @@ async function runUserTurn(ctx, world, agent, text, options = {}) {
         place: presence[agent]?.place ?? map.start,
     };
     const prompt = userTurnPrompt(world, agent, text, turn);
-    const wake = await wakeAgent(ctx, session.id, prompt, options.waitMs ?? 0);
+    // T29：跨会话失忆最明显的地方就是「主人第一句问昨天」。记忆块贴在对话回合前面，
+    // 和行动钟同一条路（拼唤醒消息），但**只在不重复时才贴**。
+    const memoryBlock = memoryBlockForWake(world, agent, session);
+    const wake = await wakeAgent(ctx, session.id, [memoryBlock, prompt].filter(Boolean).join('\n\n\n'), options.waitMs ?? 0);
     // 主人说话也算「她活着」——不然聊到半夜，第二天早上会被判成雾。
     if (wake && wake.ok) {
         markSeen(world, agent, 'user');
@@ -4027,12 +4365,41 @@ export function apply(ctx) {
         });
     }
     catch { /* 没有事件服务就只靠面板看 */ }
+    // T28：抄本。和花费分开一个监听器——抄本写失败绝不该影响记账，反之亦然。
+    try {
+        ctx.on?.('session/event', (session, event) => {
+            try {
+                collectTranscript(session, event);
+            }
+            catch (error) {
+                const root = baseRoot();
+                if (root)
+                    recordFault(root, { key: 'transcript:write', text: String(error?.message ?? error) });
+            }
+        });
+    }
+    catch { /* 没有事件服务就没有抄本 */ }
     // 节奏：每天按设定的时间点，按 id 顺序给每个角色一个回合
     armSchedule(ctx);
     // 钟：每天到点让每个角色记一笔日记（和上面的回合节奏是两件事，别混）
     armClock(ctx);
     // T08：会话卫生——每日 00:20 归档 30 天前的居民会话（可恢复、不删）
     armSessionHygiene(ctx);
+    // T16：每日 00:05 补货。**错开 00:20 的会话卫生**，免得两个维护任务同时扫盘。
+    armDailyTask(ctx, { hour: 0, minute: 5, label: 'restock', task: () => restockAllWorlds() });
+    // T17：启动时先对一次城主钱包的账（只报不修），之后每次日结后再对。
+    try {
+        ctx.effect(() => {
+            const timer = setTimeout(() => {
+                try {
+                    reconcileAllCities();
+                }
+                catch { /* 对账失败不该挡住启动 */ }
+            }, 30_000);
+            return () => clearTimeout(timer);
+        }, 'zawaluduo.reconcile.boot');
+    }
+    catch { /* 没有 effect 就只靠手动 */ }
     // T2.3 触发②：重启补写。开机时把「有活动但没写检查点」的日子补上。
     // 不阻塞启动：它只读盘、写盘，最多几百毫秒，出错也只记日志。
     try {
@@ -4134,19 +4501,26 @@ export function apply(ctx) {
 
                 if (path === '/health') {
                     // 只报活：不带根目录、不带世界列表，也不需要登录。
-                    // T03：唯一多报一项「工具隔离模式」——它不含路径也不含身份，
+                    // T03：多报一项「工具隔离模式」——它不含路径也不含身份，
                     // 但没有它就没法在外部发现「居民其实看得见 shell」这种降级。
+                    // T31 / D-19：再加 `faults`。`ok` 现在等于「没有任何故障」，
+                    // 旧字段（toolIsolation）原样保留，老调用方不会断。
                     let toolIsolation = 'unknown';
+                    let faults = [];
+                    let checkedAt = new Date().toISOString();
                     try {
                         const root = baseRoot();
                         if (root) {
                             const status = readJson(join(layoutDataDir(root), 'tool-isolation.json'));
                             if (status && typeof status.mode === 'string')
                                 toolIsolation = status.mode;
+                            const report = healthFaults(root);
+                            faults = report.faults;
+                            checkedAt = report.checkedAt;
                         }
                     }
                     catch { /* 没有根目录就是 unknown */ }
-                    sendJson(res, 200, { ok: true, toolIsolation });
+                    sendJson(res, 200, { ok: faults.length === 0, checkedAt, toolIsolation, faults });
                     return;
                 }
                 // 除 /health 外一律要 DSH 会话（浏览器 cookie 或 API cookie）
@@ -4731,12 +5105,31 @@ export function apply(ctx) {
                     return;
                 }
                 if (path === '/economy' && method === 'GET') {
+                    // T16 / D-50：经济参数的唯一真相是 `<world>/settings.json` 的 `economy` 段，
+                    // 货架（`shops.json`）只剩库存与商品目录。这里把生效值、货架、预览、城主钱包
+                    // 一起返回，控制台不需要自己算（算错了主人会照着错的数配经济）。
+                    const root = baseRoot();
+                    if (!root) {
+                        sendJson(res, 409, { error: 'CONFIG_REQUIRED' });
+                        return;
+                    }
+                    const dir = layoutWorldDir(root, world);
+                    const economy = resolveEconomy(dir);
                     const shops = readJsonSafe(worldPath(world, 'shops.json')) ?? {};
-                    const worldSettings = readJsonSafe(worldPath(world, 'settings.json')) ?? {};
+                    const beatTimes = readJsonSafe(worldPath(world, 'settings.json'))?.beatTimes;
+                    const beatsPerDay = Array.isArray(beatTimes) && beatTimes.length ? beatTimes.length : 3;
+                    const rice = shops['rice-shop']?.items?.rice ?? null;
+                    const stamp = shops['rice-shop']?.items?.stamp ?? null;
                     sendJson(res, 200, {
-                        rice: shops['rice-shop']?.items?.rice ?? null,
-                        stamp: shops['rice-shop']?.items?.stamp ?? null,
-                        allowance: worldSettings.allowance ?? null,
+                        ...economy,
+                        shops: { rice, stamp },
+                        preview: economyPreview(economy, { beatsPerDay }),
+                        beatsPerDay,
+                        // 兼容旧控制台的三个字段名（rice / stamp / allowance 仍在上面）
+                        rice,
+                        stamp,
+                        city: readCity(dir),
+                        reconcile: reconcileCity(dir),
                     });
                     return;
                 }
@@ -4749,33 +5142,91 @@ export function apply(ctx) {
                         sendJson(res, 400, { error: 'BAD_JSON' });
                         return;
                     }
-                    const number = (value, min, max, label) => {
-                        const n = Number(value);
-                        if (!Number.isFinite(n) || n < min || n > max)
-                            throw new Error(`${label} 要在 ${min}–${max} 之间`);
-                        return n;
-                    };
-                    try {
-                        const shops = readJsonSafe(worldPath(world, 'shops.json')) ?? { 'rice-shop': { items: {} } };
-                        shops['rice-shop'] = shops['rice-shop'] ?? { items: {} };
-                        shops['rice-shop'].items = shops['rice-shop'].items ?? {};
-                        if (body.ricePrice !== undefined)
-                            shops['rice-shop'].items.rice = { ...(shops['rice-shop'].items.rice ?? { name: '米', stock: 30 }), price: number(body.ricePrice, 1, 100, '米价') };
-                        if (body.riceStock !== undefined)
-                            shops['rice-shop'].items.rice = { ...(shops['rice-shop'].items.rice ?? { name: '米', price: 5 }), stock: number(body.riceStock, 0, 999, '米的库存') };
-                        if (body.stampPrice !== undefined)
-                            shops['rice-shop'].items.stamp = { ...(shops['rice-shop'].items.stamp ?? { name: '邮票', stock: 50 }), price: number(body.stampPrice, 1, 100, '邮票价') };
-                        const worldSettings = readJsonSafe(worldPath(world, 'settings.json')) ?? {};
-                        if (body.allowance !== undefined)
-                            worldSettings.allowance = number(body.allowance, 0, 999, '零花钱');
-                        writeFileSync(worldPath(world, 'shops.json'), JSON.stringify(shops, null, 2) + '\n', 'utf8');
-                        writeFileSync(worldPath(world, 'settings.json'), JSON.stringify(worldSettings, null, 2) + '\n', 'utf8');
-                    }
-                    catch (error) {
-                        sendJson(res, 400, { error: 'BAD_ECONOMY', message: String(error.message || error) });
+                    const root = baseRoot();
+                    if (!root) {
+                        sendJson(res, 409, { error: 'CONFIG_REQUIRED' });
                         return;
                     }
-                    sendJson(res, 200, { ok: true });
+                    const dir = layoutWorldDir(root, world);
+                    /**
+                     * **写入口收口到引擎**（T16 的并发口径）。
+                     *
+                     * 以前这里直接 `writeFileSync(shops.json)` + `writeFileSync(settings.json)`，
+                     * 和回合里的 `buy`（读改写同一份 shops.json）不共锁——加了 5 个字段之后，
+                     * 「控制台保存」和「回合买米」会互相盖掉。现在一律走
+                     * `updateEconomy` / `updateShops`，由引擎负责合并与夹取。
+                     */
+                    const ECONOMY_KEYS = ['allowance', 'ricePrice', 'stampPrice', 'rentPerDay', 'mealsPerTurn', 'ap', 'riceStock', 'stampStock'];
+                    const patch = {};
+                    for (const key of ECONOMY_KEYS) {
+                        const value = body[key];
+                        if (value === undefined || value === null || value === '')
+                            continue;
+                        const n = Number(value);
+                        if (!Number.isFinite(n)) {
+                            sendJson(res, 400, { error: 'BAD_ECONOMY', message: `${key} 必须是数字` });
+                            return;
+                        }
+                        patch[key] = n;
+                    }
+                    try {
+                        updateEconomy(dir, patch);
+                        // 直接调库存（0–999），和「补货上限」是两件事：
+                        // 上限管明天补到多少，库存管现在货架上还有几袋。
+                        const stockPatch = {};
+                        if (body.stockRice !== undefined && body.stockRice !== null && body.stockRice !== '')
+                            stockPatch.rice = { stock: Number(body.stockRice) };
+                        if (body.stockStamp !== undefined && body.stockStamp !== null && body.stockStamp !== '')
+                            stockPatch.stamp = { stock: Number(body.stockStamp) };
+                        if (Object.keys(stockPatch).length)
+                            updateShops(dir, stockPatch);
+                    }
+                    catch (error) {
+                        sendJson(res, 400, { error: 'BAD_ECONOMY', message: String(error?.message ?? error) });
+                        return;
+                    }
+                    const economy = resolveEconomy(dir);
+                    const beatTimes = readJsonSafe(worldPath(world, 'settings.json'))?.beatTimes;
+                    const beatsPerDay = Array.isArray(beatTimes) && beatTimes.length ? beatTimes.length : 3;
+                    sendJson(res, 200, { ok: true, ...economy, preview: economyPreview(economy, { beatsPerDay }) });
+                    return;
+                }
+                if (path === '/settings/memory' && method === 'GET') {
+                    // T31 / D-61：记忆六项设置。返回的是**生效值**（含默认值），
+                    // 不是「文件里写了什么」——控制台的输入框该显示她真正在用的那个数。
+                    const settings = loadSettings();
+                    sendJson(res, 200, {
+                        ...memoryConfig(settings),
+                        note: '改完下一次注入生效（已经贴过的记忆块不会撤回）。',
+                    });
+                    return;
+                }
+                if (path === '/settings/memory' && method === 'POST') {
+                    let body;
+                    try {
+                        body = await readBody(req);
+                    }
+                    catch {
+                        sendJson(res, 400, { error: 'BAD_JSON' });
+                        return;
+                    }
+                    const patch = {};
+                    for (const key of ['enabled', 'turns', 'windowHours', 'injectOn', 'keepDays', 'scope', 'coldHours']) {
+                        if (body[key] !== undefined)
+                            patch[key] = body[key];
+                    }
+                    try {
+                        // 深合并一层：`saveSettings` 是浅合并，直接传 `{memory: patch}` 会把
+                        // 没在这次表单里的记忆键（比如 `injectOn`）整个抹掉。
+                        const raw = readJson(settingsFile()) ?? {};
+                        const currentMemory = raw.memory && typeof raw.memory === 'object' ? raw.memory : {};
+                        saveSettings({ memory: { ...currentMemory, ...patch } });
+                    }
+                    catch (error) {
+                        sendJson(res, 400, { error: 'BAD_MEMORY', message: String(error?.message ?? error) });
+                        return;
+                    }
+                    sendJson(res, 200, { ok: true, ...memoryConfig(loadSettings()) });
                     return;
                 }
                 if (path === '/agent-wake' && method === 'POST') {
