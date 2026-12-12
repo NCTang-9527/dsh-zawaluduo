@@ -1,0 +1,158 @@
+#!/usr/bin/env bash
+# 二阶验收（T15–T22 / T28–T31）：经济水龙头、通道、记忆地基、故障登记。
+#
+# 为什么单独一个脚本：`check.sh` 是**一阶**的验收清单（41 项），它保证「没退化」，
+# 但不认识二阶新加的东西。二阶每加一条规则，就必须有一条断言能在 VM 上跑出来，
+# 否则「本地单测绿 + VM 全过」只说明没弄坏旧的，不说明新的能用。
+#
+# 全部只读或可回滚：不真起拍、不花钱、不改世界内容。
+set -uo pipefail
+cd "$(dirname "$0")"
+# shellcheck source=./lib.sh
+. ./lib.sh
+
+echo '== 登录'
+login || exit 1
+echo
+
+echo '== 1. 经济参数（T16）：economy 段是唯一真相'
+ECON="$(api "$VM_BASE/dsh-zawaluduo/economy?world=$WORLD")"
+assert_eq '8 个经济字段齐了' \
+    "$(printf '%s' "$ECON" | jget 'len([k for k in ("allowance","ricePrice","stampPrice","rentPerDay","mealsPerTurn","ap","riceStock","stampStock") if k in d])')" '8'
+assert_has '带结余预览' "$ECON" '按当前设置'
+assert_has '预览含「一天 3 拍」' "$ECON" '一天 3 拍'
+assert_eq '零花是 50（一阶是 10，10 元不够吃饭）' \
+    "$(printf '%s' "$ECON" | jget 'd["allowance"]')" '50'
+assert_has '带城主钱包' "$ECON" '"city"'
+assert_has '带对账结果' "$ECON" '"reconcile"'
+
+echo
+echo '== 2. 老世界迁移：扁平键摊平成 economy，且不留两套口径'
+SETTINGS="$ROOT/worlds/$WORLD/settings.json"
+assert_file 'settings.json 存在' "$SETTINGS"
+assert_eq '有 economy 段' \
+    "$(jget '"yes" if isinstance(d.get("economy"), dict) else "no"' <"$SETTINGS")" 'yes'
+assert_eq '没有遗留的扁平 allowance' \
+    "$(jget '"flat" if "allowance" in d else "clean"' <"$SETTINGS")" 'clean'
+assert_eq 'mealsPerTurn 已接管（老的 mealsPerDay 不在了）' \
+    "$(jget '"old" if "mealsPerDay" in d else "new"' <"$SETTINGS")" 'new'
+assert_eq 'beatTimes 这类非经济键原样保留' \
+    "$(jget '"kept" if isinstance(d.get("beatTimes"), list) else "lost"' <"$SETTINGS")" 'kept'
+
+echo
+echo '== 3. 城主钱包（T17）：只收不发，balance 恒等于账本合计'
+CITY="$ROOT/worlds/$WORLD/city.json"
+if [ -e "$CITY" ]; then
+    ok 'city.json 已建'
+    assert_eq '对账通过（balance === Σ ledger[to=city]）' \
+        "$(printf '%s' "$ECON" | jget '"ok" if d["reconcile"]["ok"] else "drift %s" % d["reconcile"]["drift"]')" 'ok'
+else
+    bad 'city.json 还没建' 'GET /economy 应该顺手建出来（T17 迁移）'
+fi
+
+echo
+echo '== 4. /health 扩成 faults 列表（T31）'
+HEALTH="$(api "$VM_BASE/dsh-zawaluduo/health")"
+assert_has '有 faults 数组' "$HEALTH" '"faults"'
+assert_has '有 ok 字段' "$HEALTH" '"ok"'
+assert_has '旧字段 toolIsolation 保留（老调用方不会断）' "$HEALTH" '"toolIsolation"'
+assert_eq '故障数可解析' \
+    "$(printf '%s' "$HEALTH" | jget 'len(d["faults"]) >= 0 and "yes" or "no"')" 'yes'
+FAULTS="$(printf '%s' "$HEALTH" | jget 'len(d["faults"])')"
+if [ "$FAULTS" = "0" ]; then
+    ok '当前没有故障'
+else
+    bad '当前有故障' "$(printf '%s' "$HEALTH" | jget '", ".join(f["key"] for f in d["faults"])')"
+fi
+
+echo
+echo '== 5. 记忆设置（T31）：六项都在'
+MEM="$(api "$VM_BASE/dsh-zawaluduo/settings/memory")"
+for key in enabled turns windowHours injectOn keepDays scope; do
+    assert_has "有 $key" "$MEM" "\"$key\""
+done
+assert_has '带「改完下一次注入生效」说明' "$MEM" '下一次注入生效'
+
+echo
+echo '== 6. 记忆检索（T30）：网关两条读路由可用，坏 ref 不崩'
+FIND="$(curl -s -H "Authorization: Bearer $(agent_token jingjing)" "$GATEWAY/v1/memory/find?kind=chat&query=&limit=5")"
+assert_has 'find 返回 ok' "$FIND" '"ok":true'
+assert_has 'find 带 items' "$FIND" '"items"'
+assert_has 'find 带区间' "$FIND" '"from"'
+BAD_REF_CODE="$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $(agent_token jingjing)" "$GATEWAY/v1/memory/read?ref=__probe_bad_ref")"
+assert_eq '坏 ref 按 400 拒绝（不是 500）' "$BAD_REF_CODE" '400'
+NO_AUTH_CODE="$(curl -s -o /dev/null -w '%{http_code}' "$GATEWAY/v1/memory/find?kind=chat")"
+assert_eq '没 token 的 find 被拒（401）' "$NO_AUTH_CODE" '401'
+
+echo
+echo '== 7. 抄本（T28）：目录约定正确，且不误收非居民会话'
+HOMES="$ROOT/worlds/$WORLD/homes"
+if [ -d "$HOMES/jingjing/transcript" ]; then
+    ok 'jingjing 有 transcript/ 目录'
+    LINES="$(cat "$HOMES/jingjing/transcript"/*.jsonl 2>/dev/null | wc -l)"
+    ok "抄本累计 $LINES 行"
+    assert_eq '每条都有 role 与 via' \
+        "$(cat "$HOMES/jingjing/transcript"/*.jsonl 2>/dev/null | python3 -c "
+import json,sys
+bad=0
+for line in sys.stdin:
+    line=line.strip()
+    if not line: continue
+    try: d=json.loads(line)
+    except Exception: bad+=1; continue
+    if not d.get('role') or not d.get('via'): bad+=1
+print('clean' if bad==0 else '%d bad' % bad)
+")" 'clean'
+else
+    ok '还没有抄本（今天还没醒过；起一拍之后才会有）'
+fi
+
+echo
+echo '== 8. 通道（T20 / T22）：家目录 outbox 存在约定位置，世界级 outbox 不该被建出来'
+if [ -d "$HOMES/jingjing/outbox" ]; then
+    ok 'homes/jingjing/outbox/ 存在'
+else
+    ok '还没给城主递过话（outbox/ 还没建，符合预期）'
+fi
+if [ -e "$ROOT/worlds/$WORLD/outbox" ]; then
+    bad '不该有世界级 outbox/' 'D-54 定的是只留家目录那一份'
+else
+    ok '没有世界级 outbox/（D-54）'
+fi
+
+echo
+echo '== 9. 账本与进账来源（T17 / T18）'
+LEDGER="$ROOT/worlds/$WORLD/ledger.jsonl"
+if [ -e "$LEDGER" ]; then
+    assert_eq '账本里出现的 to:city 种类合法（rent/buy/postage）' \
+        "$(python3 - "$LEDGER" <<'PY'
+import json,sys
+kinds=set()
+for line in open(sys.argv[1], encoding='utf-8'):
+    line=line.strip()
+    if not line: continue
+    try: d=json.loads(line)
+    except Exception: continue
+    if d.get('to')=='city': kinds.add(d.get('kind'))
+allowed={'rent','buy','postage'}
+print('clean' if kinds <= allowed else 'bad:%s' % ','.join(sorted(kinds-allowed)))
+PY
+)" 'clean'
+    assert_eq '每条 to:city 的账都带 amount' \
+        "$(python3 - "$LEDGER" <<'PY'
+import json,sys
+bad=0
+for line in open(sys.argv[1], encoding='utf-8'):
+    line=line.strip()
+    if not line: continue
+    try: d=json.loads(line)
+    except Exception: continue
+    if d.get('to')=='city' and not isinstance(d.get('amount'), (int,float)): bad+=1
+print('clean' if bad==0 else '%d bad' % bad)
+PY
+)" 'clean'
+else
+    ok '还没有账本（新世界）'
+fi
+
+summary

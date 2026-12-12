@@ -302,6 +302,35 @@ export function readCity(worldDir) {
     };
 }
 
+/** 账本里所有进城收入之和（G2 的右半边）。 */
+export function cityLedgerSum(worldDir) {
+    let sum = 0;
+    for (const record of readJsonl(worldFileOf(worldDir, 'ledger.jsonl'))) {
+        if (!record || record.to !== 'city')
+            continue;
+        const amount = Number(record.amount ?? record.cost ?? 0);
+        if (Number.isFinite(amount))
+            sum += amount;
+    }
+    return Math.round(sum * 100) / 100;
+}
+
+/**
+ * 第一次见到这个世界时把 `city.json` 建出来，**余额直接取账本合计**。
+ *
+ * 为什么不是从 0 开始：一阶的房租早就在写 `to:'city'` 了（`world.mjs` 的 `settle`），
+ * 只是当年没有钱包文件。从 0 起步等于把历史收入全丢掉，于是**每个老世界一上线就报
+ * `city:reconcile` 偏差**——而且永远修不好（D-51 说对账只报不修）。
+ * 账本是唯一原始凭证，`balance` 是它的缓存：第一次建缓存，就从凭证抄一遍。
+ */
+export function ensureCity(worldDir) {
+    if (existsSync(cityFile(worldDir)))
+        return readCity(worldDir);
+    const city = { schemaVersion: 1, balance: cityLedgerSum(worldDir), updatedAt: new Date().toISOString() };
+    writeJson(cityFile(worldDir), city);
+    return city;
+}
+
 function saveCity(worldDir, city) {
     writeJson(cityFile(worldDir), { ...city, schemaVersion: 1, updatedAt: new Date().toISOString() });
 }
@@ -333,6 +362,10 @@ export function creditCity(worldDir, { agent, amount, kind, extra = {} } = {}) {
  */
 export function addCityBalance(worldDir, amount) {
     const value = Number(amount);
+    // 注意：这里**不**调 `ensureCity`。`ensureCity` 在文件缺失时会从账本抄余额，
+    // 而调用方（买米 / 房租 / 邮资）都是**先写账本那一行再改余额**——
+    // 在这里补建就会把刚写的那一行算两遍（test 里当场翻倍成 23）。
+    // 建文件的责任在 `ensure()`：世界第一次被碰就把钱包建出来，早于任何一笔收入。
     const city = readCity(worldDir);
     if (!Number.isFinite(value) || value === 0)
         return city;
@@ -348,16 +381,8 @@ export function addCityBalance(worldDir, amount) {
  * 不是把火灭了。偏差走 `/health` 的 faults 与控制台红字。
  */
 export function reconcileCity(worldDir) {
-    const city = readCity(worldDir);
-    let sum = 0;
-    for (const record of readJsonl(worldFileOf(worldDir, 'ledger.jsonl'))) {
-        if (!record || record.to !== 'city')
-            continue;
-        const amount = Number(record.amount ?? record.cost ?? 0);
-        if (Number.isFinite(amount))
-            sum += amount;
-    }
-    sum = Math.round(sum * 100) / 100;
+    const city = ensureCity(worldDir);
+    const sum = cityLedgerSum(worldDir);
     const drift = Math.round((city.balance - sum) * 100) / 100;
     return {
         ok: Math.abs(drift) <= CITY_EPSILON,
@@ -654,6 +679,12 @@ export function createWorldEngine({ worldDir, agents, homeOf }) {
         }
         if (touched)
             writeJson(presenceFile, presence);
+        // T17：钱包文件在这里建，**早于任何一笔收入**。
+        // 放到 `addCityBalance` 里建会双计（账本那一行已经先写了），见那里的注释。
+        try {
+            ensureCity(worldDir);
+        }
+        catch { /* 建不出来就让对账报出来，别在这里炸 */ }
     }
 
     // ---------- 读 ----------
@@ -1458,7 +1489,7 @@ export function createWorldEngine({ worldDir, agents, homeOf }) {
         updateShops: (patch) => updateShops(worldDir, patch),
         restock: () => restockShops({ worldDir }),
         // T17：城主钱包（只收不发；对账只报不修）
-        city: () => readCity(worldDir),
+        city: () => ensureCity(worldDir),
         reconcileCity: () => reconcileCity(worldDir),
         // T15b：拆开的两半，给插件与单测直接用
         eatMeal: (id, turn) => eatMeal({ worldDir, homeOf, agent: id, turn }),

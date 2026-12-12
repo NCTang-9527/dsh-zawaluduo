@@ -65,6 +65,8 @@ import { markHintShown, readPromises, renderDailyPromiseHint } from '../gateway/
 // 于是「超时的那一拍」米不扣、租不收（二阶 §0-3）。现在两边都调这个函数。
 import {
     closeTurnOnDisk,
+    ensureCity,
+    migrateEconomyShape,
     readCity,
     reconcileCity,
     resolveEconomy,
@@ -5114,6 +5116,13 @@ export function apply(ctx) {
                         return;
                     }
                     const dir = layoutWorldDir(root, world);
+                    // T16：老世界的扁平经济键在这里**第一次被摊平**。
+                    // 放在读路由里是因为它是控制台的入口：主人一打开「商店与经济」，
+                    // 看到的就是新口径，而不是「页面上是 50、文件里还是 10」。
+                    try {
+                        migrateEconomyShape(dir);
+                    }
+                    catch { /* 迁移失败不该让页面打不开 */ }
                     const economy = resolveEconomy(dir);
                     const shops = readJsonSafe(worldPath(world, 'shops.json')) ?? {};
                     const beatTimes = readJsonSafe(worldPath(world, 'settings.json'))?.beatTimes;
@@ -5128,7 +5137,7 @@ export function apply(ctx) {
                         // 兼容旧控制台的三个字段名（rice / stamp / allowance 仍在上面）
                         rice,
                         stamp,
-                        city: readCity(dir),
+                        city: ensureCity(dir),
                         reconcile: reconcileCity(dir),
                     });
                     return;
@@ -5148,6 +5157,12 @@ export function apply(ctx) {
                         return;
                     }
                     const dir = layoutWorldDir(root, world);
+                    // 先摊平老口径，再写补丁：否则「只改房租」会把没写进 economy 的
+                    // allowance / ricePrice 一起落回默认值（旧键被删、新键又没写）。
+                    try {
+                        migrateEconomyShape(dir);
+                    }
+                    catch { /* 迁移失败就在后面按默认值写，至少不会崩 */ }
                     /**
                      * **写入口收口到引擎**（T16 的并发口径）。
                      *

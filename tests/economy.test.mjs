@@ -225,8 +225,31 @@ test('T17：一天三拍 + 买 3 袋米 → 城主余额 18（米 15 + 房租 3�
     finally { w.cleanup(); }
 });
 
-test('T17：对账偏差只报不修', () => {
+test('T17：老世界第一次见到 city.json 时，余额从账本历史抄一遍（否则永远对不上）', () => {
     const w = makeWorld();
+    try {
+        w.engine.ensure();
+        // 造一个「一阶世界」：账本里已经有房租进城，但没有 city.json
+        // （`ensure()` 现在会顺手建钱包，所以这里把它删掉来模拟部署前的老世界）
+        rmSync(join(w.worldDir, 'city.json'), { force: true });
+        const ledgerFile = join(w.worldDir, 'ledger.jsonl');
+        writeFileSync(ledgerFile, [
+            JSON.stringify({ at: '2026-12-06T06:25:19.612Z', kind: 'rent', agent: 'a', amount: 1, to: 'city', day: '2026-12-06' }),
+            JSON.stringify({ at: '2026-12-07T06:25:19.612Z', kind: 'rent', agent: 'b', amount: 2, to: 'city', day: '2026-12-07' }),
+            JSON.stringify({ at: '2026-12-07T06:25:19.612Z', kind: 'buy', agent: 'a', item: 'rice', qty: 1, cost: 5 }),
+        ].join('\n') + '\n', 'utf8');
+        assert.equal(existsSync(join(w.worldDir, 'city.json')), false, '先确认没有 city.json');
+
+        const report = reconcileCity(w.worldDir);
+        assert.equal(report.ledgerSum, 3, '只算 to:city 的两条');
+        assert.equal(report.balance, 3, '余额从账本抄');
+        assert.equal(report.ok, true, '一建出来就是平的');
+        assert.equal(existsSync(join(w.worldDir, 'city.json')), true, '顺手把文件建出来');
+    }
+    finally { w.cleanup(); }
+});
+
+test('T17：对账偏差只报不修', () => {    const w = makeWorld();
     try {
         w.engine.ensure();
         w.writeStatus('a', { rice: 3, money: 100, lastSettle: localDay() });
