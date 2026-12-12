@@ -154,6 +154,11 @@ test('T34：升格块带幂等标记，重复升格不再追加', () => {
         entry: { heading: '19:40–20:10 · 鲸鲸 ↔ probeagent', text: '## 19:40–20:10 · 鲸鲸 ↔ probeagent\n- 起因：在粮店碰上' },
     });
     assert.ok(block.marker.includes('promoted:2026-12-11'));
+    // 锚点必须洗干净再进标记：原始锚点是 `<!-- c:… -->`，直接拼会嵌套注释，
+    // 在第一个 `-->` 就断了，标记再也匹配不上（VM 上见过这种畸形标记）。
+    assert.equal(block.marker.includes('<!--', 4), false, '标记里不许再出现 <!--');
+    assert.equal((block.marker.match(/-->/g) ?? []).length, 1, '只能有一个 --> 收尾');
+    assert.match(block.marker, /promoted:2026-12-11-c:2026-12-11-1-rice-shop/);
     assert.match(block.text, /## 2026-12-11 · 19:40–20:10/);
     assert.doesNotMatch(block.text, /^## 19:40/m, '原标题不重复保留');
     assert.equal(alreadyPromoted('', block.marker), false);

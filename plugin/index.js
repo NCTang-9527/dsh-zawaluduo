@@ -1044,8 +1044,9 @@ function appendChronicle(world, entry) {
 
 // ---------- T33：编年史自动写（D-63） ----------
 
-/** 观察者写完一条要多久：它没有回合协议，只能给一个固定窗口等它落盘。 */
-const CHRONICLE_SETTLE_MS = 45_000;
+/** 观察者写完一条要多久：它没有回合协议，只能等它落盘——**轮询**，别拍一个固定睡眠。 */
+const CHRONICLE_POLL_MS = 3000;
+const CHRONICLE_WAIT_MS = 150_000;
 
 /** 最近这些天里，世界里哪些天有动静（有事件）。 */
 function activityDaysOf(world, keep = 14) {
@@ -1142,12 +1143,33 @@ function chroniclePrompt(day, input) {
  *   - 模型写完抽全部新条目的 ref 回读，读不回来的**整条删掉**并记 `chronicle:write`；
  *   - 失败重试一次，仍失败记 fault、当天不写（次日窗口自然补上）。
  */
+/**
+ * 编年史正在跑（定时器与手动触发共用一把锁）。
+ *
+ * 为什么需要：观察者只有一个会话，两次 run 叠在一起会互相排队——
+ * 前一次的 150 秒等待全花在后一次的消息上，于是两边都报「没写出来」。
+ */
+let chronicleRunning = false;
+
 async function runChronicle(ctx, world, { day, force = false } = {}) {
     const root = baseRoot();
     if (!root)
         return { ok: false, error: 'CONFIG_REQUIRED' };
     if (day && !CHRONICLE_DAY.test(String(day)))
         return { ok: false, error: 'BAD_DAY' };
+    if (chronicleRunning)
+        return { ok: false, error: 'BUSY', message: '上一次编年史还没跑完' };
+    chronicleRunning = true;
+    try {
+        return await runChronicleLocked(ctx, world, { day, force });
+    }
+    finally {
+        chronicleRunning = false;
+    }
+}
+
+async function runChronicleLocked(ctx, world, { day, force = false } = {}) {
+    const root = baseRoot();
     const state = readState(root, world);
     const window = day
         ? { from: day, to: day }
@@ -1192,8 +1214,15 @@ async function runChronicle(ctx, world, { day, force = false } = {}) {
             results.push({ day: target, error: 'WAKE_FAILED' });
             continue;
         }
-        // 等它写完：没有回合协议，只能给固定窗口
-        await new Promise((done) => setTimeout(done, CHRONICLE_SETTLE_MS));
+        // 等它写完：**轮询文件**，不要拍一个固定睡眠。
+        // 第一版写死 45 秒，结果观察者写得慢一点就「entries: 0」，而文件里其实有——
+        // 那种「代码说没写、盘上明明有」的不一致比慢更糟。
+        const deadline = Date.now() + CHRONICLE_WAIT_MS;
+        while (Date.now() < deadline) {
+            await new Promise((done) => setTimeout(done, CHRONICLE_POLL_MS));
+            if (parseEntries(readChronicle(world, target) ?? '').filter((entry) => entry.anchor).length > before)
+                break;
+        }
 
         const after = readChronicle(world, target) ?? '';
         const all = parseEntries(after).filter((entry) => entry.anchor);
@@ -1219,9 +1248,15 @@ async function runChronicle(ctx, world, { day, force = false } = {}) {
             results.push({ day: target, entries: written - before });
         }
         else {
-            // 模型什么都没写（比如它判断这天不值得记）——推进游标，别每天重试
-            advanceChronicleCursor(world, target);
-            results.push({ day: target, entries: 0, note: '模型没有写条目' });
+            /**
+             * **什么都没写出来 → 不推进游标。**
+             *
+             * 两种可能：模型判断这天不值得记，或者它还在写（观察者没有回合协议，
+             * 上一次的唤醒可能还排在队列里）。这两种情况**代码分不出来**，
+             * 所以宁可下次再试一遍，也不要把这一天标记成「已写过」——
+             * 标记错了就是永久漏掉一天，而重试的代价只是再叫一次观察者。
+             */
+            results.push({ day: target, entries: 0, pending: true, note: '观察者还没写出条目，稍后 GET /chronicle 再看' });
         }
     }
     const bad = results.filter((item) => item.error || item.discarded);
@@ -2673,16 +2708,24 @@ function collectTranscript(session, event) {
     const text = textOfContent(event.data?.message?.content);
     if (!text)
         return;
-    const kind = readJsonSafe(layoutTurnFile(root, home.world, home.agent))?.kind;
+    const turn = readJsonSafe(layoutTurnFile(root, home.world, home.agent));
+    /**
+     * `via` 记的是**这一轮是什么回合**。
+     *
+     * 规则：只有**回合还开着**的时候，回合文件里的 `kind` 才能代表「这段话是在哪种
+     * 回合里说的」。用户回合（城主说话）根本不开回合文件，于是读到的是上一个已经关掉的
+     * 回合——第一版直接用它，结果对话被标成了 `summary`，而记忆块只收 `chat`，
+     * 等于把城主说的话全过滤掉了（2026-12-13 在 VM 上抓到）。
+     */
+    const openKind = turn && !turn.closedAt ? turn.kind : undefined;
+    const via = type === 'user/message' ? 'chat' : (openKind ?? 'chat');
     const record = makeRecord({
         role: type === 'user/message' ? 'user' : 'assistant',
         text,
         session: String(session?.id ?? session?.header?.id ?? ''),
         seq: event.seq ?? event.data?.seq,
         turn: event.data?.turn,
-        // `via` 记的是**这一轮是什么回合**：对话回合记 `chat`（人话），
-        // 行动钟记 `slot`（世界规则）。记忆块只收 `chat`，见 T29。
-        via: kind === 'user' ? 'chat' : (kind ?? 'unknown'),
+        via,
     });
     if (!record)
         return;

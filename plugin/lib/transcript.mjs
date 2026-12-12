@@ -93,7 +93,15 @@ export function makeRecord(input) {
         seq: input.seq,
         role: input.role,
         text,
-        session: String(input.session ?? '').slice(0, 8),
+        /**
+         * **完整 session id，不截断。**
+         *
+         * 第一版写成 `slice(0, 8)`，而 DSH 的 session id 形如 `session-<uuid>`——
+         * 前 8 位恒等于 `session-`，于是所有会话在抄本里长得一模一样：
+         * 去重键 `session:seq` 会跨会话撞车（两条不同的消息被当成重复丢掉），
+         * ref 也会指错人。2026-12-13 在 VM 上抓到（`"session":"session-"`）。
+         */
+        session: String(input.session ?? ''),
         turn: input.turn,
         via: input.via ?? 'unknown',
         truncated,

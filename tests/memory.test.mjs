@@ -103,9 +103,11 @@ test('T28：按轮分组——一个用户发言 + 其后全部助手发言', ()
 test('T28：空正文不产生记录', () => {
     assert.equal(makeRecord({ role: 'user', text: '   ' }), undefined);
     assert.equal(makeRecord({ role: 'user', text: '' }), undefined);
-    const record = makeRecord({ role: 'user', text: '  有内容  ', session: 'abcdef012345' });
+    const record = makeRecord({ role: 'user', text: '  有内容  ', session: 'session-abcdef012345' });
     assert.equal(record.text, '有内容');
-    assert.equal(record.session, 'abcdef01', 'session 只留前 8 位');
+    // 完整保留：DSH 的 id 是 `session-<uuid>`，前 8 位恒等于 `session-`，
+    // 截断会让所有会话在抄本里长得一样（去重键跨会话撞车、ref 指错人）。
+    assert.equal(record.session, 'session-abcdef012345');
 });
 
 // ── T27：自留提醒 ─────────────────────────────────────────────────────────

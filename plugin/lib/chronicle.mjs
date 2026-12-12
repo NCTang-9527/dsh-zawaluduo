@@ -241,7 +241,18 @@ export function lorePath(topic) {
 export function promotionBlock({ day, anchor, topic, entry }) {
     if (!isValidDay(day) || !isValidTopic(topic) || !entry)
         return undefined;
-    const marker = `<!-- promoted:${day}-${anchor}-${topic} -->`;
+    /**
+     * 锚点要**洗一遍**再进标记：原始锚点是 `<!-- c:2026-12-12-2 -->`，
+     * 直接拼进另一个 HTML 注释会变成 `<!-- promoted:…<!-- c:… -->-… -->`——
+     * 嵌套注释在第一个 `-->` 就断了，后面的 `-->` 变成正文，标记也就再也匹配不上。
+     * 只留字母数字与 `:-`，得到 `c:2026-12-12-2`，既唯一又不会破坏注释。
+     */
+    const raw = String(anchor);
+    // 先按锚点形状精确取 id（`c:<day>-<seq>`），取不到才退化成「洗掉非法字符」。
+    // 只用后者不行：`<!-- c:… -->` 里的 `--` 是合法字符，洗出来会变成 `--c:…--`。
+    const idMatch = /c:\d{4}-\d{2}-\d{2}-\d+/.exec(raw);
+    const clean = idMatch ? idMatch[0] : raw.replace(/[^A-Za-z0-9:-]/g, '');
+    const marker = `<!-- promoted:${day}-${clean}-${topic} -->`;
     return {
         marker,
         text: [
