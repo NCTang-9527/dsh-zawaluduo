@@ -28,6 +28,27 @@ export const MAX_WHAT_CHARS = 40;
 /** 注入最多带几条。 */
 export const PROMPT_PROMISE_LIMIT = 3;
 
+/**
+ * T27 / D-56：自留提醒（`to: 'me'`）的上限与取值。
+ *
+ * 形态不变——挂在 `promise` 上，不加第二个工具。理由和「一个工具三个动作」同源：
+ * schema 每轮都要发，多一个工具就多一份钱；而「提醒自己」和「答应别人」在语义上
+ * 本来就是同一种东西（一条待办 + 一个到期时间），只是收件人是自己。
+ */
+export const MAX_ME_REMINDERS = 3;
+
+/** `remind` 的封闭取值：下一次唤醒 / 今天 / 明天。 */
+export const REMIND_KINDS = Object.freeze(['next', 'today', 'tomorrow']);
+
+/** `remind` 对应的「哪一天该响」；`next` 不限日。 */
+export function resolveRemindDay(remind, today) {
+    if (remind === 'today')
+        return today;
+    if (remind === 'tomorrow')
+        return dayOffset(today, 1);
+    return undefined;
+}
+
 const STATUS = { OPEN: 'open', DONE: 'done', BROKEN: 'broken' };
 
 export function commitmentsFile(home) {
@@ -110,7 +131,7 @@ function openItems(items) {
  *
  * @returns {{ok: true, item: object, duplicate?: boolean} | {ok: false, error: string}}
  */
-export function addPromise(home, { to, what, due, today, now = new Date().toISOString() } = {}) {
+export function addPromise(home, { to, what, due, today, remind, now = new Date().toISOString() } = {}) {
     const target = String(to ?? '').trim();
     if (!target)
         return { ok: false, error: 'NO_TARGET' };
@@ -123,11 +144,29 @@ export function addPromise(home, { to, what, due, today, now = new Date().toISOS
     if (wantsDue && !day)
         return { ok: false, error: 'BAD_DUE' };
 
+    // T27：自留提醒必须说清楚「什么时候响」。没有 remind 的便条永远不会被看见，
+    // 存下来只是给 `promise list` 多一行噪声。
+    const isSelf = target === 'me';
+    const remindKind = String(remind ?? '').trim();
+    if (isSelf) {
+        if (!REMIND_KINDS.includes(remindKind))
+            return { ok: false, error: 'BAD_REMIND' };
+    }
+    else if (remindKind) {
+        return { ok: false, error: 'BAD_REMIND' };
+    }
+
     const record = readPromises(home);
     const existing = openItems(record.items)
         .find((item) => item.to === target && item.what === text && (item.due ?? null) === (day ?? null));
     if (existing)
         return { ok: true, item: existing, duplicate: true };
+    if (isSelf) {
+        // 便条是「接下来这一会儿要记住的事」，不是账本；超过 3 条提示词就被占满了
+        const mine = openItems(record.items).filter((item) => item.to === 'me').length;
+        if (mine >= MAX_ME_REMINDERS)
+            return { ok: false, error: 'TOO_MANY' };
+    }
     if (openItems(record.items).length >= MAX_OPEN_PROMISES)
         return { ok: false, error: 'TOO_MANY' };
 
@@ -140,6 +179,7 @@ export function addPromise(home, { to, what, due, today, now = new Date().toISOS
         to: target,
         what: text,
         ...(day ? { due: day } : {}),
+        ...(isSelf ? { remind: remindKind, ...(resolveRemindDay(remindKind, today) ? { remindDay: resolveRemindDay(remindKind, today) } : {}) } : {}),
         status: STATUS.OPEN,
         createdAt: now,
     };
@@ -188,6 +228,10 @@ export function sweepPromises(home, { today, now = new Date().toISOString() } = 
     for (const item of record.items) {
         if (!item || item.status !== STATUS.OPEN || !item.due)
             continue;
+        // T27：`to:'me'` 是她留给自己的便条，**不判失信**。
+        // 忘掉一张便条不是欠别人东西，记成 broken 等于每天替她责怪自己一次。
+        if (item.to === 'me')
+            continue;
         if (String(item.due) >= today)
             continue; // 当天和未来都还不算
         item.status = STATUS.BROKEN;
@@ -197,6 +241,65 @@ export function sweepPromises(home, { today, now = new Date().toISOString() } = 
     if (broken.length)
         save(home, record);
     return broken;
+}
+
+/**
+ * T27：这一拍该响的便条（`to: 'me'`）。
+ *
+ * 只在**行动回合**响：`summary`（日结写日记）和 `user`（跟主人说话）都不加压力。
+ * 判定只看「到没到日子 + 响过没有」，不看内容——内容是她自己写的。
+ *
+ * 一次性：响过就写 `firedAt`，之后再也不会出现。这是 D-56 的「一次性消费」。
+ */
+export function dueReminders(home, { today, kind } = {}) {
+    if (kind === 'summary' || kind === 'user')
+        return [];
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(String(today ?? '')))
+        return [];
+    const record = readPromises(home);
+    return record.items
+        .filter((item) => item
+            && item.status === STATUS.OPEN
+            && item.to === 'me'
+            && item.remind
+            && !item.firedAt
+            // `next` 不限日；`today`/`tomorrow` 到日子或已过（过了也要响一次，别静默吞掉）
+            && (item.remind === 'next' || !item.remindDay || String(item.remindDay) <= today))
+        .slice(0, MAX_ME_REMINDERS);
+}
+
+/** 便条那一段提示词。最多 3 行、每行 ≤30 字（提示词是花在上下文里的）。 */
+export function renderReminders(items) {
+    const list = Array.isArray(items) ? items.filter((item) => item && item.what) : [];
+    if (!list.length)
+        return '';
+    const lines = list.slice(0, MAX_ME_REMINDERS).map((item) => `- ${String(item.what).slice(0, 30)}`);
+    return `【你留给自己的提醒】\n${lines.join('\n')}`;
+}
+
+/**
+ * 标记「响过了」。
+ *
+ * **必须在唤醒成功之后调用**（D-56 与 D-32 同法）：如果在拼提示词时就消费，
+ * 控制台的 `GET /prompt/turn` 预览会把提醒吃掉，她本人一次都没看见。
+ *
+ * @returns {number} 真写了几条
+ */
+export function markRemindersFired(home, ids, { now = new Date().toISOString() } = {}) {
+    const wanted = new Set((Array.isArray(ids) ? ids : []).map((id) => String(id)));
+    if (!wanted.size)
+        return 0;
+    const record = readPromises(home);
+    let fired = 0;
+    for (const item of record.items) {
+        if (!item || !wanted.has(String(item.id)) || item.firedAt)
+            continue;
+        item.firedAt = now;
+        fired += 1;
+    }
+    if (fired)
+        save(home, record);
+    return fired;
 }
 
 /** 注入用：最多三条，逾期未了结的排前面（那是她最该处理的）。 */

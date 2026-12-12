@@ -155,4 +155,12 @@ else
     ok '还没有账本（新世界）'
 fi
 
+echo
+echo '== 10. 自留提醒（T27）：校验在网关就挡住，不落盘'
+# 只打「会被拒」的两条：它们一行都不写，所以验收脚本仍然是只读的。
+BAD_REMIND="$(gateway_post jingjing /v1/promise '{"action":"add","to":"me","what":"探针","due":"today"}')"
+assert_has 'to=me 但没 remind → BAD_REMIND' "$BAD_REMIND" 'BAD_REMIND'
+BAD_REMIND2="$(gateway_post jingjing /v1/promise '{"action":"add","to":"probeagent","what":"探针","remind":"next"}')"
+assert_has '给别人承诺却带 remind → BAD_REMIND' "$BAD_REMIND2" 'BAD_REMIND'
+
 summary

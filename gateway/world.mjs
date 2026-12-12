@@ -1453,11 +1453,20 @@ export function createWorldEngine({ worldDir, agents, homeOf }) {
             return { ok: true, items: openPromises(home) };
         if (action === 'add') {
             const to = String(body.to ?? '').trim();
-            if (to && !agents().includes(to))
-                return { error: 'NO_SUCH_AGENT', to };
-            if (to === id)
-                return { error: 'SELF_PROMISE' };
-            const result = addPromise(home, { to, what: body.what, due: body.due, today: today() });
+            /**
+             * T27 / D-56：`to: 'me'` 是**自留提醒**，不是「对谁承诺」。
+             *
+             * 所以跳过 `agents()` 校验与 `SELF_PROMISE`——那两条是为「欠别人的债」定的规矩，
+             * 用在便条上会把「提醒自己明天买米」判成非法。代价是 `remind` 变成必填：
+             * 没说什么时候响的便条永远不会被看见。
+             */
+            if (to !== 'me') {
+                if (to && !agents().includes(to))
+                    return { error: 'NO_SUCH_AGENT', to };
+                if (to === id)
+                    return { error: 'SELF_PROMISE' };
+            }
+            const result = addPromise(home, { to, what: body.what, due: body.due, today: today(), remind: body.remind });
             if (!result.ok)
                 return { error: result.error };
             return { ok: true, id: result.item.id, item: result.item, duplicate: Boolean(result.duplicate) };

@@ -60,8 +60,9 @@ import {
     SUMMARY_KINDS, buildTurnFacts, packForPrompt, readSummaryForPrompt, renderTurnSummary,
     summaryName,
 } from './lib/turn-summary.mjs';
-import { markHintShown, readPromises, renderDailyPromiseHint } from '../gateway/promises.mjs';
-// T15a：**收尾只有一个实现**。插件超时收尾以前自己写 `closedAt`，绕过引擎，
+import {
+    dueReminders, markHintShown, markRemindersFired, readPromises, renderDailyPromiseHint, renderReminders,
+} from '../gateway/promises.mjs';// T15a：**收尾只有一个实现**。插件超时收尾以前自己写 `closedAt`，绕过引擎，
 // 于是「超时的那一拍」米不扣、租不收（二阶 §0-3）。现在两边都调这个函数。
 import {
     closeTurnOnDisk,
@@ -3278,7 +3279,7 @@ function dayFactsBlock(world, agent, { includeEncounters = true } = {}) {
     }
 }
 
-/** 拼回合提示词：位置、AP、米钱邮票、看到谁、几封信。 */function turnPrompt(world, agent, slot, turn) {
+/** 拼回合提示词：位置、AP、米钱邮票、看到谁、几封信。 */function turnPrompt(world, agent, slot, turn, options = {}) {
     const map = readJsonSafe(worldPath(world, 'map.json')) ?? { places: [], roads: [] };
     const presence = readJsonSafe(worldPath(world, 'presence.json')) ?? {};
     const status = readJsonSafe(layoutHomeFile(baseRoot(), world, agent, 'status.json')) ?? {};
@@ -3300,6 +3301,15 @@ function dayFactsBlock(world, agent, { includeEncounters = true } = {}) {
     const hunger = hungerLine(status, resolveEconomy(baseRoot()));
     if (hunger)
         lines.push(hunger);
+    // T27：她留给自己的便条。只在这里**渲染**，不在渲染时消费——
+    // 消费在唤醒成功之后（见 runSlotLocked），否则控制台的预览会把提醒吃掉。
+    // 调用方（真正叫醒的那条路）会把算好的数组传进来，省一次读盘。
+    const reminders = Array.isArray(options.reminders)
+        ? options.reminders
+        : dueReminders(layoutHomeDir(baseRoot(), world, agent), { today: localDay(), kind: turn?.kind ?? 'slot' });
+    const reminderBlock = renderReminders(reminders);
+    if (reminderBlock)
+        lines.push(reminderBlock);
     // T4.4b：每天第一行提示（只在当天第一个真正跑起来的回合出现，见 `dailyPromiseHint`）。
     const promiseHint = dailyPromiseHint(world, agent);
     if (promiseHint)
@@ -3625,7 +3635,11 @@ async function runSlotLocked(ctx, slot, options = {}) {
             // 原子写：写到一半被杀，引擎读到的会是半截 JSON（当成「没有回合」），
             // 于是她这一轮白跑。临时文件 + rename 之后这种半截文件不存在。
             writeFileAtomic(file, JSON.stringify(turn, null, 2) + '\n');
-            const lines = [turnPrompt(world, agent.id, slot, turn)];
+            // T27：先把这一拍该响的便条算出来，再拼提示词；**唤醒成功之后**才标记已响。
+            const reminders = dueReminders(layoutHomeDir(baseRoot(), world, item.agent), {
+                today: day, kind: turn.kind,
+            });
+            const lines = [turnPrompt(world, agent.id, slot, turn, { reminders })];
             // T29：新会话 / 久别重逢的第一次唤醒，先把「我们之前说过的」贴在最前面。
             // 放在 turnPrompt 之前是有意的：先回忆，再交代当下的处境。
             const memoryBlock = memoryBlockForWake(world, item.agent, session);
@@ -3653,6 +3667,10 @@ async function runSlotLocked(ctx, slot, options = {}) {
                         opened = true;
                         // T4.4b：真的叫醒了才算「当天第一个跑起来的回合」，这时才消费掉那行提示。
                         markDailyHint(world, agent.id, day);
+                        // T27 / D-56：便条也是**唤醒成功之后**才消费（和 D-32 同法）。
+                        // 在拼提示词时消费，会让控制台预览把提醒吃掉，而她一次都没看见。
+                        if (reminders.length)
+                            markRemindersFired(layoutHomeDir(baseRoot(), world, item.agent), reminders.map((item) => item.id));
                         closed = await waitTurnClosed(world, agent.id, TURN_TIMEOUT_MS);
                     }
                     else {

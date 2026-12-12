@@ -19,6 +19,10 @@ import {
 } from '../plugin/lib/transcript.mjs';
 import { clearFault, healthFaults, readFaults, recordFault } from '../plugin/lib/faults.mjs';
 import {
+    addPromise, dueReminders, markRemindersFired, openPromiseCount, openPromises,
+    renderReminders, sweepPromises,
+} from '../gateway/promises.mjs';
+import {
     daysBetween, makeRef, normalizeRange, parseRef, readByRef, search, shiftDay, verifyText,
 } from '../plugin/lib/memory-search.mjs';
 import { transcriptFile, diaryFile } from '../plugin/lib/layout.mjs';
@@ -102,6 +106,72 @@ test('T28：空正文不产生记录', () => {
     const record = makeRecord({ role: 'user', text: '  有内容  ', session: 'abcdef012345' });
     assert.equal(record.text, '有内容');
     assert.equal(record.session, 'abcdef01', 'session 只留前 8 位');
+});
+
+// ── T27：自留提醒 ─────────────────────────────────────────────────────────
+
+test('T27：便条要 remind，缺了就 BAD_REMIND；别人的承诺不许带 remind', () => {
+    const home = mkdtempSync(join(tmpdir(), 'zawaluduo-me-'));
+    try {
+        const today = '2026-12-12';
+        assert.equal(addPromise(home, { to: 'me', what: '买米', today }).error, 'BAD_REMIND');
+        assert.equal(addPromise(home, { to: 'me', what: '买米', today, remind: 'someday' }).error, 'BAD_REMIND');
+        assert.equal(addPromise(home, { to: 'b', what: '去码头', today, remind: 'next' }).error, 'BAD_REMIND');
+        const ok = addPromise(home, { to: 'me', what: '买米', today, remind: 'today' });
+        assert.equal(ok.ok, true);
+        assert.equal(ok.item.remind, 'today');
+        assert.equal(ok.item.remindDay, today);
+    }
+    finally { rmSync(home, { recursive: true, force: true }); }
+});
+
+test('T27：到日子才响、响一次就没了、summary/user 回合不响', () => {
+    const home = mkdtempSync(join(tmpdir(), 'zawaluduo-me2-'));
+    try {
+        const today = '2026-12-12';
+        const tomorrow = shiftDay(today, 1);
+        addPromise(home, { to: 'me', what: '今天买米', today, remind: 'today' });
+        addPromise(home, { to: 'me', what: '明天写信', today, remind: 'tomorrow' });
+        addPromise(home, { to: 'me', what: '下次记着', today, remind: 'next' });
+
+        // 今天：today + next 该响，tomorrow 不该
+        const due = dueReminders(home, { today, kind: 'slot' });
+        assert.equal(due.length, 2);
+        assert.deepEqual(due.map((item) => item.what).sort(), ['下次记着', '今天买米']);
+        assert.match(renderReminders(due), /【你留给自己的提醒】/);
+
+        // 日结 / 对话回合不响
+        assert.deepEqual(dueReminders(home, { today, kind: 'summary' }), []);
+        assert.deepEqual(dueReminders(home, { today, kind: 'user' }), []);
+
+        // 响过就一次性消费
+        assert.equal(markRemindersFired(home, due.map((item) => item.id)), 2);
+        assert.equal(dueReminders(home, { today, kind: 'slot' }).length, 0, '响过的不再出现');
+        assert.equal(markRemindersFired(home, due.map((item) => item.id)), 0, '重复标记不写');
+
+        // 明天：tomorrow 那条该响了
+        const nextDay = dueReminders(home, { today: tomorrow, kind: 'slot' });
+        assert.equal(nextDay.length, 1);
+        assert.equal(nextDay[0].what, '明天写信');
+    }
+    finally { rmSync(home, { recursive: true, force: true }); }
+});
+
+test('T27：便条上限 3 条；到期不记失信', () => {
+    const home = mkdtempSync(join(tmpdir(), 'zawaluduo-me3-'));
+    try {
+        const today = '2026-12-12';
+        for (const what of ['一', '二', '三'])
+            assert.equal(addPromise(home, { to: 'me', what, today, remind: 'next' }).ok, true);
+        assert.equal(addPromise(home, { to: 'me', what: '四', today, remind: 'next' }).error, 'TOO_MANY');
+
+        // 到期的便条**不该**被扫成 broken（那是欠别人的债才有的概念）
+        addPromise(home, { to: 'me', what: '早就过了', due: '2026-12-01', today, remind: 'next' });
+        const broken = sweepPromises(home, { today });
+        assert.equal(broken.length, 0, '便条不判失信');
+        assert.equal(openPromiseCount(openPromises(home), { today }), 0, '便条不计入「欠别人几件」');
+    }
+    finally { rmSync(home, { recursive: true, force: true }); }
 });
 
 // ── T31：故障登记 ─────────────────────────────────────────────────────────

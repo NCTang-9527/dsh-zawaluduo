@@ -314,21 +314,23 @@ export function apply(ctx) {
 
         // 承诺（T4.4）：答应别人的事记下来，到期没做会被记成失信。
         // 一个工具三个动作而不是三个工具：schema 每轮都要发，多一个就多一份钱。
-        reg(tool('promise', '答应别人的事记在这里。到期没做的会被记成失信。', {
+        reg(tool('promise', '答应别人的事记在这里；也可以留一张给自己的便条（to: me + remind）。到期没做的会被记成失信。', {
             action: {
                 type: 'string', required: true,
                 enum: ['add', 'done', 'list'],
-                description: 'add 记一条（to, what, due）| done 标完成（id）| list 看还欠着什么',
+                description: 'add 记一条（to, what, due 或 remind）| done 标完成（id）| list 看还欠着什么',
             },
-            to: { type: 'string', description: 'add：答应谁（镇上居民的 id，先 town_list 看有谁）' },
-            what: { type: 'string', description: 'add：答应了什么，一句话，40 字以内' },
-            due: { type: 'string', description: 'add：什么时候到期，today / tomorrow / YYYY-MM-DD；不填就不过期' },
+            to: { type: 'string', description: 'add：答应谁（镇上居民的 id，先 town_list 看有谁）；写 me 就是留给自己的便条' },
+            what: { type: 'string', description: 'add：答应了什么 / 要提醒自己什么，一句话，40 字以内' },
+            due: { type: 'string', description: 'add：什么时候到期，today / tomorrow / YYYY-MM-DD；不填就不过期（便条不用它）' },
+            remind: { type: 'string', description: 'add 且 to=me 时必填：next 下一次醒来 / today 今天 / tomorrow 明天。只响一次' },
             id: { type: 'string', description: 'done：list 里那条的 id' },
         }, async (b, args) => callGateway(b, 'POST', '/v1/promise', null, {
             action: args.action,
             to: args.to,
             what: args.what,
             due: args.due,
+            remind: args.remind,
             id: args.id,
         })));
 
