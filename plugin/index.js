@@ -4519,6 +4519,18 @@ export function apply(ctx) {
                             const report = healthFaults(root);
                             faults = report.faults;
                             checkedAt = report.checkedAt;
+                            /**
+                             * T17 / T31：如果故障里挂着 `city:reconcile`，**就地复核一次**。
+                             *
+                             * `/health` 不该报一个它自己能证伪的故障。以前这条只能等启动后 30 秒
+                             * 的那次对账去清，于是「已经修好了」和「还坏着」在头半分钟里长得一模一样
+                             * （VM 上就是这么假红了一次）。
+                             * 只在有这条故障时才复核：正常情况下这里零成本。
+                             */
+                            if (faults.some((item) => item.key === 'city:reconcile')) {
+                                reconcileAllCities();
+                                faults = healthFaults(root).faults;
+                            }
                         }
                     }
                     catch { /* 没有根目录就是 unknown */ }
