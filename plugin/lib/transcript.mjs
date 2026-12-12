@@ -191,3 +191,28 @@ export function renderTurn(turn) {
     }
     return lines.join('\n');
 }
+
+/**
+ * 该删哪几天的抄本（T31：`keepDays` 到期清理）。
+ *
+ * **只回答「删哪些」，不删文件**：这样清理逻辑可以单测，而真正 `rm` 的地方只有一处。
+ * 边界：`keepDays` 当天的文件不删（`day < 今天 - keepDays`），坏日期名一律跳过
+ * （宁可留着，也不要因为一个奇怪的文件名删错东西）。
+ *
+ * @param {string[]} days      目录里已有的 `<day>.jsonl`
+ * @param {{today: string, keepDays: number}} options
+ * @returns {string[]} 要删的日子（升序）
+ */
+export function expiredDays(days, { today, keepDays } = {}) {
+    const dayRe = /^\d{4}-\d{2}-\d{2}$/;
+    if (!dayRe.test(String(today ?? '')))
+        return [];
+    const keep = Math.max(1, Math.round(Number(keepDays) || 180));
+    const base = Date.parse(`${today}T00:00:00Z`);
+    if (!Number.isFinite(base))
+        return [];
+    const cutoff = new Date(base - keep * 86400000).toISOString().slice(0, 10);
+    return (Array.isArray(days) ? days : [])
+        .filter((day) => dayRe.test(String(day)) && String(day) < cutoff)
+        .sort();
+}

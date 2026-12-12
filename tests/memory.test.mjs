@@ -14,7 +14,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import {
-    MAX_TEXT_BYTES, appendTranscript, groupTurns, makeRecord, recordKey, renderTurn,
+    MAX_TEXT_BYTES, appendTranscript, expiredDays, groupTurns, makeRecord, recordKey, renderTurn,
     resetTranscriptCache, textOfContent, truncateBytes,
 } from '../plugin/lib/transcript.mjs';
 import { clearFault, healthFaults, readFaults, recordFault } from '../plugin/lib/faults.mjs';
@@ -174,6 +174,16 @@ test('T27：便条上限 3 条；到期不记失信', () => {
         assert.equal(openPromiseCount(openPromises(home), { today }), 0, '便条不计入「欠别人几件」');
     }
     finally { rmSync(home, { recursive: true, force: true }); }
+});
+
+test('T31：抄本清理只挑该删的那几天，坏文件名一律跳过', () => {
+    const days = ['2026-12-12', '2026-06-01', '2026-06-15', 'nonsense', '2026-12-13'];
+    // keepDays=180：2026-12-12 往前 180 天是 2026-06-15，所以 06-15 保留、06-01 删
+    const expired = expiredDays(days, { today: '2026-12-12', keepDays: 180 });
+    assert.deepEqual(expired, ['2026-06-01']);
+    assert.deepEqual(expiredDays(days, { today: '不是日期', keepDays: 180 }), []);
+    assert.deepEqual(expiredDays(days, { today: '2026-12-12', keepDays: 1 }), ['2026-06-01', '2026-06-15'], 'keepDays 很小时才删更多');
+    assert.deepEqual(expiredDays([], { today: '2026-12-12', keepDays: 180 }), []);
 });
 
 // ── T31：故障登记 ─────────────────────────────────────────────────────────
