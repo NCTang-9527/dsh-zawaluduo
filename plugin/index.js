@@ -5407,7 +5407,15 @@ export function apply(ctx) {
                         sendJson(res, 409, { error: 'CONFIG_REQUIRED' });
                         return;
                     }
-                    const dir = layoutWorldDir(root, world);
+                    // 这条路由在 `?world=` 的全局校验之前，所以自己挡一次：
+                    // 空 world 会让 `layoutWorldDir` 抛 BAD_WORLD，变成 500——
+                    // 而控制台那边只会静默 catch，看起来像「经济卡打不开」。
+                    const targetWorld = String(url.searchParams.get('world') ?? '').trim();
+                    if (!validId(targetWorld)) {
+                        sendJson(res, 400, { error: 'world required' });
+                        return;
+                    }
+                    const dir = layoutWorldDir(root, targetWorld);
                     // T16：老世界的扁平经济键在这里**第一次被摊平**。
                     // 放在读路由里是因为它是控制台的入口：主人一打开「商店与经济」，
                     // 看到的就是新口径，而不是「页面上是 50、文件里还是 10」。
@@ -5416,8 +5424,8 @@ export function apply(ctx) {
                     }
                     catch { /* 迁移失败不该让页面打不开 */ }
                     const economy = resolveEconomy(dir);
-                    const shops = readJsonSafe(worldPath(world, 'shops.json')) ?? {};
-                    const beatTimes = readJsonSafe(worldPath(world, 'settings.json'))?.beatTimes;
+                    const shops = readJsonSafe(layoutWorldFile(root, targetWorld, 'shops.json')) ?? {};
+                    const beatTimes = readJsonSafe(layoutWorldFile(root, targetWorld, 'settings.json'))?.beatTimes;
                     const beatsPerDay = Array.isArray(beatTimes) && beatTimes.length ? beatTimes.length : 3;
                     const rice = shops['rice-shop']?.items?.rice ?? null;
                     const stamp = shops['rice-shop']?.items?.stamp ?? null;
@@ -5448,7 +5456,14 @@ export function apply(ctx) {
                         sendJson(res, 409, { error: 'CONFIG_REQUIRED' });
                         return;
                     }
-                    const dir = layoutWorldDir(root, world);
+                    // 控制台的 `post()` 不带查询串，所以 world 从 body 里拿；
+                    // 直接 curl 的人用 `?world=` 也照样能用。
+                    const targetWorld = String(body.world ?? world ?? '').trim();
+                    if (!validId(targetWorld)) {
+                        sendJson(res, 400, { error: 'world required' });
+                        return;
+                    }
+                    const dir = layoutWorldDir(root, targetWorld);
                     // 先摊平老口径，再写补丁：否则「只改房租」会把没写进 economy 的
                     // allowance / ricePrice 一起落回默认值（旧键被删、新键又没写）。
                     try {
@@ -5493,7 +5508,7 @@ export function apply(ctx) {
                         return;
                     }
                     const economy = resolveEconomy(dir);
-                    const beatTimes = readJsonSafe(worldPath(world, 'settings.json'))?.beatTimes;
+                    const beatTimes = readJsonSafe(layoutWorldFile(root, targetWorld, 'settings.json'))?.beatTimes;
                     const beatsPerDay = Array.isArray(beatTimes) && beatTimes.length ? beatTimes.length : 3;
                     sendJson(res, 200, { ok: true, ...economy, preview: economyPreview(economy, { beatsPerDay }) });
                     return;
@@ -6236,7 +6251,14 @@ export function apply(ctx) {
                     sendJson(res, 200, { root: baseRoot(), worlds });
                     return;
                 }
-                if (!validId(world)) {
+                /**
+                 * 除 `/health`、`/worlds` 之外，一律要 `?world=`。
+                 *
+                 * 例外（T33/T34）：`/chronicle/run` 与 `/chronicle/promote` 的 world 可以放在
+                 * **body** 里。原因是控制台的 `post()` 不带查询串——把 world 只认在 query 上，
+                 * 这两个按钮就永远回「world required」，而那种 400 看起来像按钮坏了。
+                 */
+                if (!validId(world) && !(path === '/chronicle/run' || path === '/chronicle/promote')) {
                     sendJson(res, 400, { error: 'world required' });
                     return;
                 }
@@ -6341,6 +6363,11 @@ export function apply(ctx) {
                     const day = String(body.day ?? '').trim();
                     const anchor = String(body.anchor ?? '').trim();
                     const topic = String(body.topic ?? '').trim();
+                    const targetWorld = String(body.world ?? world ?? '').trim();
+                    if (!validId(targetWorld)) {
+                        sendJson(res, 400, { error: 'BAD_WORLD' });
+                        return;
+                    }
                     if (!CHRONICLE_DAY.test(day)) {
                         sendJson(res, 400, { error: 'BAD_DAY' });
                         return;
@@ -6349,7 +6376,7 @@ export function apply(ctx) {
                         sendJson(res, 400, { error: 'BAD_TOPIC', message: 'topic 只能用小写字母、数字、连字符，1–32 位' });
                         return;
                     }
-                    const markdown = readChronicle(world, day) ?? '';
+                    const markdown = readChronicle(targetWorld, day) ?? '';
                     const entry = extractEntry(markdown, anchor);
                     if (!entry) {
                         sendJson(res, 404, { error: 'NO_SUCH_ANCHOR', message: '这一天里没有这个锚点' });
@@ -6357,7 +6384,7 @@ export function apply(ctx) {
                     }
                     const rel = lorePath(topic);
                     const block = promotionBlock({ day, anchor, topic, entry });
-                    const loreFile = layoutSharedFile(baseRoot(), world, rel);
+                    const loreFile = layoutSharedFile(baseRoot(), targetWorld, rel);
                     const existing = readTextSafe(loreFile) ?? '';
                     if (alreadyPromoted(existing, block.marker)) {
                         sendJson(res, 200, { ok: true, already: true, path: rel });
@@ -6365,7 +6392,7 @@ export function apply(ctx) {
                     }
                     mkdirSync(dirname(loreFile), { recursive: true });
                     writeFileAtomic(loreFile, `${existing}${block.text}`);
-                    auditGenesis(ctx, { action: 'chronicle.promote', world, day, anchor, topic });
+                    auditGenesis(ctx, { action: 'chronicle.promote', world: targetWorld, day, anchor, topic });
                     sendJson(res, 201, { ok: true, path: rel, topic });
                     return;
                 }

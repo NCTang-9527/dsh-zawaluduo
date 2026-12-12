@@ -1509,35 +1509,121 @@ animation:none}
                         h('button', { className: 'zw-btn', onClick: create, disabled: busy || !name.trim() }, busy ? '新建中…' : '新建'))));
         }
 
-        /** 编年史：一天一个文件，只读。观察者接上后由它写。 */
+        /** 编年史：一天一个文件，只读；观察者写，主人只能读与「升格」。 */
         function WorldChronicle({ world, onBack, setError }) {
-            const [state, setState] = React.useState({ loading: true, days: [], day: null, text: '' });
+            const [state, setState] = React.useState({ loading: true, days: [], day: null, text: '', entries: [], lastDay: null });
+            const [note, setNote] = React.useState('');
+            const [evidence, setEvidence] = React.useState('');
 
             const load = async (day) => {
                 try {
                     const json = await api('/chronicle', { world, day });
-                    setState({ loading: false, days: json.days || [], day: json.day || null, text: json.text || '' });
+                    setState({
+                        loading: false,
+                        days: json.days || [],
+                        day: json.day || null,
+                        text: json.text || '',
+                        entries: json.entries || [],
+                        lastDay: json.lastDay || null,
+                    });
                 }
                 catch (e) {
-                    setState({ loading: false, days: [], day: null, text: '' });
+                    setState({ loading: false, days: [], day: null, text: '', entries: [], lastDay: null });
                     setError(String(e.message || e));
                 }
             };
             React.useEffect(() => { load(); }, [world]);
+
+            /**
+             * T34：升格一条进 `shared/lore/<topic>.md`。
+             *
+             * 只做「搬过去」这一件事：不自动升格（叙事污染，D-15），也不改原文。
+             * topic 形状由后端校验（`[a-z0-9-]{1,32}`），这里只做输入。
+             */
+            const promote = async (entry) => {
+                if (!entry || !entry.anchor) {
+                    setNote('这一条没有锚点，升格不了');
+                    return;
+                }
+                // `window.prompt` 在部分 webview 里被禁用会**抛异常**而不是回 null，
+                // 所以包一层：按钮点下去最坏是「没输入」，不能是「这一页崩了」。
+                let topic = '';
+                try {
+                    topic = window.prompt('升格到 lore/<topic>.md —— topic 只能用小写字母、数字、连字符：', '') || '';
+                }
+                catch {
+                    topic = '';
+                }
+                if (!topic) {
+                    setNote('没有填 topic，取消升格');
+                    return;
+                }
+                setNote('');
+                try {
+                    const json = await post('/chronicle/promote', {
+                        world, day: state.day, anchor: entry.anchor, topic: topic.trim(),
+                    });
+                    setNote(json.already ? `已经升格过：${json.path}` : `已写入 ${json.path}`);
+                }
+                catch (e) {
+                    setNote(String(e.message || e));
+                }
+            };
+
+            /** 点「证据」跳回原文：改过的正文会返回 sourceChanged（T30 的同一套口径）。 */
+            const showEvidence = async () => {
+                const match = /m1\.[A-Za-z0-9_-]+/.exec(state.text || '');
+                if (!match) {
+                    setEvidence('这一天没有可跳转的证据');
+                    return;
+                }
+                try {
+                    const json = await api('/chronicle/ref', { world, ref: match[0] });
+                    setEvidence(json.text || '（原文为空）');
+                }
+                catch (e) {
+                    setEvidence(String(e.message || e));
+                }
+            };
 
             return h('div', { className: 'zw-pane' },
                 h('div', { className: 'zw-bar' }, h('button', { className: 'zw-btn', onClick: onBack }, '← 总览')),
                 h('div', { className: 'zw-card' },
                     h('div', { className: 'zw-label' }, '编年史'),
                     h('div', { className: 'zw-meta' }, state.days.length
-                        ? `已有 ${state.days.length} 天记录，点日期切换。`
+                        ? `已有 ${state.days.length} 天记录，点日期切换。观察者每晚 00:10 写前一天。`
                         : '还没有记录。等观察者会话接上后由它写入。'),
+                    state.lastDay ? h('div', { className: 'zw-meta' }, `增量游标：已经写到 ${state.lastDay}`) : null,
                     state.days.length
                         ? h('div', { className: 'zw-bar' }, state.days.map((d) => h('button', {
                             key: d, className: 'zw-btn',
                             style: d === state.day ? { borderColor: 'var(--accent)', background: 'var(--accent-soft)' } : undefined,
                             onClick: () => load(d),
                         }, d)))
+                        : null,
+                    // 条目列表：每条一个「升格」按钮。锚点是唯一可靠的定位方式。
+                    state.entries.length
+                        ? h('div', { style: { marginTop: 8 } },
+                            state.entries.map((entry, index) => h('div', {
+                                key: entry.anchor || `e${index}`,
+                                className: 'zw-bar',
+                                style: { alignItems: 'center' },
+                            },
+                                h('span', { className: 'zw-meta', style: { flex: 1 } }, entry.summary || '（无标题）'),
+                                entry.anchor
+                                    ? h('button', { className: 'zw-btn', onClick: () => promote(entry) }, '升格')
+                                    : null)))
+                        : null,
+                    state.entries.length
+                        ? h('div', { className: 'zw-bar' },
+                            h('button', { className: 'zw-btn', onClick: showEvidence }, '看第一条证据的原文'))
+                        : null,
+                    note ? h('p', { className: 'zw-meta', role: 'status' }, note) : null,
+                    evidence
+                        ? h('pre', {
+                            className: 'zw-pre',
+                            style: { border: '1px solid var(--line)', borderRadius: 10, padding: '12px 14px', maxHeight: 220, overflow: 'auto' },
+                        }, evidence)
                         : null,
                     state.loading
                         ? h('p', { className: 'zw-meta' }, '读取中…')
@@ -1811,7 +1897,22 @@ animation:none}
                     .catch(() => { /* 拉不到就只显示「还没有角色」 */ });
                 return () => { alive = false; };
             }, [world]);
-            const [economy, setEconomy] = React.useState({ ricePrice: '', riceStock: '', stampPrice: '', allowance: '' });
+            /**
+             * T16：经济参数从 4 个变 8 个（`economy` 段是唯一真相）。
+             * 空的字符串表示「不填」，保存时会被跳过——这样「只改房租」不会把别的字段写成 0。
+             */
+            const [economy, setEconomy] = React.useState({
+                ricePrice: '', stampPrice: '', allowance: '',
+                rentPerDay: '', mealsPerTurn: '', ap: '', riceStock: '', stampStock: '',
+            });
+            const [economyPreview, setEconomyPreview] = React.useState('');
+            const [shopStock, setShopStock] = React.useState({ rice: null, stamp: null });
+            // T31：记忆六项
+            const [memory, setMemory] = React.useState({ enabled: true, turns: '', windowHours: '', keepDays: '', scope: 'home', injectOn: ['session', 'cold'] });
+            const [memoryNote, setMemoryNote] = React.useState('');
+            // T32：观察者
+            const [watch, setWatch] = React.useState(null);
+            const [watchNote, setWatchNote] = React.useState('');
             const [clock, setClock] = React.useState(null);
             const [clockOn, setClockOn] = React.useState(true);
             const [clockTime, setClockTime] = React.useState('23:59');
@@ -1833,16 +1934,30 @@ animation:none}
                     setTickNote(String(e.message || e));
                 }
                 try {
-                    const json = await api('/economy');
+                    // T16：带 world——`/economy` 在全局 world 校验之前，自己挡一次空 world；
+                    // 不带的话它会回 400，而这里只会静默 catch，看起来像「经济卡打不开」。
+                    const json = await api('/economy', { world });
+                    const str = (value) => (value === null || value === undefined ? '' : String(value));
+                    // T16：8 个字段都是「生效值」，不是「文件里写了什么」——
+                    // 老世界第一次打开这一页时，后端会顺手把扁平键摊平。
                     setEconomy({
-                        ricePrice: json.rice ? String(json.rice.price) : '',
-                        riceStock: json.rice ? String(json.rice.stock) : '',
-                        stampPrice: json.stamp ? String(json.stamp.price) : '',
-                        allowance: json.allowance === null || json.allowance === undefined ? '' : String(json.allowance),
+                        ricePrice: str(json.ricePrice),
+                        stampPrice: str(json.stampPrice),
+                        allowance: str(json.allowance),
+                        rentPerDay: str(json.rentPerDay),
+                        mealsPerTurn: str(json.mealsPerTurn),
+                        ap: str(json.ap),
+                        riceStock: str(json.riceStock),
+                        stampStock: str(json.stampStock),
+                    });
+                    setEconomyPreview(json.preview || '');
+                    setShopStock({
+                        rice: json.shops && json.shops.rice ? json.shops.rice.stock : null,
+                        stamp: json.shops && json.shops.stamp ? json.shops.stamp.stock : null,
                     });
                 }
                 catch { /* 还没种下商店也正常 */ }
-            }, []);
+            }, [world]);
             React.useEffect(() => { loadSchedule(); }, [loadSchedule]);
 
             /** 钟：每天到点让每个角色写日记。和「节奏」是两件事，别混。 */
@@ -1896,6 +2011,84 @@ animation:none}
                 }
             };
 
+            /**
+             * T31：记忆设置（六项）。
+             *
+             * 返回的是**生效值**（含默认值），不是「文件里写了什么」——
+             * 输入框该显示她真正在用的那个数。
+             */
+            const loadMemory = React.useCallback(async () => {
+                try {
+                    const json = await api('/settings/memory');
+                    setMemory({
+                        enabled: json.enabled !== false,
+                        turns: json.turns === undefined ? '' : String(json.turns),
+                        windowHours: json.windowHours === undefined ? '' : String(json.windowHours),
+                        keepDays: json.keepDays === undefined ? '' : String(json.keepDays),
+                        scope: json.scope === 'world' ? 'world' : 'home',
+                        injectOn: Array.isArray(json.injectOn) ? json.injectOn : ['session', 'cold'],
+                    });
+                }
+                catch (e) {
+                    setMemoryNote(String(e.message || e));
+                }
+            }, []);
+            React.useEffect(() => { loadMemory(); }, [loadMemory]);
+
+            const saveMemory = async () => {
+                setMemoryNote('');
+                try {
+                    await post('/settings/memory', {
+                        enabled: memory.enabled,
+                        turns: Number(memory.turns),
+                        windowHours: Number(memory.windowHours),
+                        keepDays: Number(memory.keepDays),
+                        scope: memory.scope,
+                        injectOn: memory.injectOn,
+                    });
+                    await loadMemory();
+                    setMemoryNote('已保存（下一次注入生效；已经贴过的记忆块不会撤回）');
+                }
+                catch (e) {
+                    setMemoryNote(String(e.message || e));
+                }
+            };
+
+            /** T32：观察者。第一次点建会话，之后复用；叫醒一次会花钱。 */
+            const loadWatch = React.useCallback(async () => {
+                try {
+                    setWatch(await api('/watch'));
+                }
+                catch {
+                    setWatch(null);
+                }
+            }, []);
+            React.useEffect(() => { loadWatch(); }, [loadWatch]);
+
+            const createWatch = async () => {
+                setWatchNote('');
+                try {
+                    const json = await post('/watch', {});
+                    setWatchNote(json.created ? '观察者会话已建好' : '已经有观察者了，直接复用');
+                    await loadWatch();
+                }
+                catch (e) {
+                    setWatchNote(String(e.message || e));
+                }
+            };
+
+            const wakeWatch = async () => {
+                setWatchNote('叫醒中…（它会看一眼今天）');
+                try {
+                    await post('/watch/wake', {});
+                    setWatchNote('已叫醒。花费单独记在 data/watch-spend.json，不进她的账。');
+                    await loadWatch();
+                }
+                catch (e) {
+                    setWatchNote(String(e.message || e));
+                }
+            };
+
             const saveSchedule = async () => {
                 if (tickBusy) return;
                 const times = timesText.split(/[,，\s]+/).filter(Boolean);
@@ -1911,7 +2104,8 @@ animation:none}
                         if (String(value).trim() !== '')
                             eco[key] = Number(value);
                     }
-                    await post('/economy', eco);
+                    // world 放 body：`post()` 不带查询串（见 `/economy` POST 的注释）
+                    await post('/economy', { ...eco, world });
                     await loadSchedule();
                     setTickNote('已保存');
                 }
@@ -2031,12 +2225,25 @@ animation:none}
                             onClick: () => runRoundNow(manualAgent),
                             disabled: tickBusy || !manualAgent,
                         }, '立刻跑一轮')),
-                    h('div', { className: 'zw-label', style: { marginTop: 6 } }, '商店与零花'),
+                    h('div', { className: 'zw-label', style: { marginTop: 6 } }, '商店与经济'),
                     h('div', { className: 'zw-bar' },
                         h('input', { className: 'zw-input', style: { flex: '1 1 100px' }, placeholder: '米价', 'aria-label': '米价', value: economy.ricePrice, onChange: (e) => setEconomy({ ...economy, ricePrice: e.target.value }) }),
-                        h('input', { className: 'zw-input', style: { flex: '1 1 100px' }, placeholder: '米库存', 'aria-label': '米库存', value: economy.riceStock, onChange: (e) => setEconomy({ ...economy, riceStock: e.target.value }) }),
                         h('input', { className: 'zw-input', style: { flex: '1 1 100px' }, placeholder: '邮票价', 'aria-label': '邮票价', value: economy.stampPrice, onChange: (e) => setEconomy({ ...economy, stampPrice: e.target.value }) }),
-                        h('input', { className: 'zw-input', style: { flex: '1 1 100px' }, placeholder: '每天零花', 'aria-label': '每天零花', value: economy.allowance, onChange: (e) => setEconomy({ ...economy, allowance: e.target.value }) })),
+                        h('input', { className: 'zw-input', style: { flex: '1 1 100px' }, placeholder: '每天零花', 'aria-label': '每天零花', value: economy.allowance, onChange: (e) => setEconomy({ ...economy, allowance: e.target.value }) }),
+                        h('input', { className: 'zw-input', style: { flex: '1 1 100px' }, placeholder: '房租/天', 'aria-label': '房租', value: economy.rentPerDay, onChange: (e) => setEconomy({ ...economy, rentPerDay: e.target.value }) })),
+                    h('div', { className: 'zw-bar' },
+                        h('input', { className: 'zw-input', style: { flex: '1 1 100px' }, placeholder: '每回合吃几袋', 'aria-label': '每回合吃几袋', value: economy.mealsPerTurn, onChange: (e) => setEconomy({ ...economy, mealsPerTurn: e.target.value }) }),
+                        h('input', { className: 'zw-input', style: { flex: '1 1 100px' }, placeholder: '每回合行动值', 'aria-label': '每回合行动值', value: economy.ap, onChange: (e) => setEconomy({ ...economy, ap: e.target.value }) }),
+                        h('input', { className: 'zw-input', style: { flex: '1 1 100px' }, placeholder: '米补货上限', 'aria-label': '米补货上限', value: economy.riceStock, onChange: (e) => setEconomy({ ...economy, riceStock: e.target.value }) }),
+                        h('input', { className: 'zw-input', style: { flex: '1 1 100px' }, placeholder: '邮票补货上限', 'aria-label': '邮票补货上限', value: economy.stampStock, onChange: (e) => setEconomy({ ...economy, stampStock: e.target.value }) })),
+                    // T16：一行预览。算错了主人会照着错的数配经济，所以这行由后端算（同一张表）。
+                    economyPreview ? h('p', { className: 'zw-meta', role: 'status' }, economyPreview) : null,
+                    h('p', { className: 'zw-meta' },
+                        '货架上现在：米 ',
+                        shopStock.rice === null ? '—' : String(shopStock.rice),
+                        ' 袋 · 邮票 ',
+                        shopStock.stamp === null ? '—' : String(shopStock.stamp),
+                        ' 张（每天 00:05 补到上限；「每回合吃几袋」改了下一拍就生效）'),
                     schedule
                         ? h('div', { className: 'zw-meta' },
                             schedule.times.map((time) => `${time} ${(schedule.runs && schedule.runs[time] ? schedule.runs[time].length : 0)} 人`).join(' · '),
@@ -2082,6 +2289,61 @@ animation:none}
                                 : '')
                         : null,
                     clockNote ? h('p', { className: 'zw-meta', role: 'status' }, clockNote) : null),
+                // ---------- T31：记忆 ----------
+                h('div', { className: 'zw-card' },
+                    h('div', { className: 'zw-label' }, '记忆'),
+                    h('div', { className: 'zw-meta' }, '跨会话失忆怎么补：新会话 / 久别重逢 / 压缩之后，先把「我们之前说过的」贴到唤醒消息最前面。只收对话，不收行动钟提示词。'),
+                    h('div', { className: 'zw-bar' },
+                        h('label', { className: 'zw-meta', style: { display: 'flex', gap: 6, alignItems: 'center', cursor: 'pointer' } },
+                            h('input', {
+                                type: 'checkbox', checked: memory.enabled,
+                                onChange: (e) => setMemory({ ...memory, enabled: e.target.checked }),
+                            }),
+                            '开启'),
+                        h('input', { className: 'zw-input', style: { flex: '0 0 110px' }, placeholder: '轮数', 'aria-label': '记忆轮数', value: memory.turns, onChange: (e) => setMemory({ ...memory, turns: e.target.value }) }),
+                        h('input', { className: 'zw-input', style: { flex: '0 0 110px' }, placeholder: '窗口(小时)', 'aria-label': '记忆窗口小时', value: memory.windowHours, onChange: (e) => setMemory({ ...memory, windowHours: e.target.value }) }),
+                        h('input', { className: 'zw-input', style: { flex: '0 0 110px' }, placeholder: '保留(天)', 'aria-label': '抄本保留天数', value: memory.keepDays, onChange: (e) => setMemory({ ...memory, keepDays: e.target.value }) }),
+                        h('select', {
+                            className: 'zw-input', style: { flex: '0 0 110px' }, 'aria-label': '记忆范围',
+                            value: memory.scope, onChange: (e) => setMemory({ ...memory, scope: e.target.value }),
+                        },
+                            h('option', { value: 'home' }, '只看自己家'),
+                            h('option', { value: 'world' }, '看整个世界')),
+                        h('button', { className: 'zw-btn', onClick: saveMemory }, '保存')),
+                    h('div', { className: 'zw-bar' },
+                        ['session', 'cold', 'compaction'].map((key) => h('label', {
+                            key, className: 'zw-meta',
+                            style: { display: 'flex', gap: 5, alignItems: 'center', cursor: 'pointer' },
+                        },
+                            h('input', {
+                                type: 'checkbox',
+                                checked: memory.injectOn.includes(key),
+                                onChange: (e) => setMemory({
+                                    ...memory,
+                                    injectOn: e.target.checked
+                                        ? [...memory.injectOn, key]
+                                        : memory.injectOn.filter((item) => item !== key),
+                                }),
+                            }),
+                            key === 'session' ? '新会话' : key === 'cold' ? '久别重逢' : '压缩之后'))),
+                    memoryNote ? h('p', { className: 'zw-meta', role: 'status' }, memoryNote) : null),
+                // ---------- T32：观察者 ----------
+                h('div', { className: 'zw-card' },
+                    h('div', { className: 'zw-label' }, '观察者'),
+                    h('div', { className: 'zw-meta' }, '一个只读的会话：看世界概览、读居民愿意公开的日记与说说，每晚 00:10 把前一天写成编年史。它不进角色列表、不被钟唤醒、花费单独记账。'),
+                    h('div', { className: 'zw-bar' },
+                        h('button', { className: 'zw-btn', onClick: createWatch }, watch && watch.exists ? '已有观察者（复用）' : '建观察者'),
+                        h('button', { className: 'zw-btn', onClick: wakeWatch, disabled: !(watch && watch.exists) }, '叫醒一次（会花钱）')),
+                    watch
+                        ? h('div', { className: 'zw-meta' },
+                            watch.exists ? '已建' : '还没建',
+                            watch.sessionId ? ` · ${String(watch.sessionId).slice(0, 18)}…` : '',
+                            watch.spend
+                                ? ` · 今天 ${watch.spend.calls || 0} 次调用，约 ¥${Number(watch.spend.yuan || 0).toFixed(4)}`
+                                : ' · 今天还没花过钱',
+                            watch.chronicleDays ? ` · 编年史 ${watch.chronicleDays} 天` : '')
+                        : null,
+                    watchNote ? h('p', { className: 'zw-meta', role: 'status' }, watchNote) : null),
                 browsing
                     ? h(DirBrowser, { onPick: (p) => { setRoot(p); setBrowsing(false); }, onClose: () => setBrowsing(false) })
                     : null);

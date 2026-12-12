@@ -23,6 +23,9 @@ assert_has '带结余预览' "$ECON" '按当前设置'
 assert_has '预览含「一天 3 拍」' "$ECON" '一天 3 拍'
 assert_eq '零花是 50（一阶是 10，10 元不够吃饭）' \
     "$(printf '%s' "$ECON" | jget 'd["allowance"]')" '50'
+# 不带 world 必须是 400 而不是 500：控制台那边只会静默 catch，500 看起来像「卡片打不开」
+assert_eq '/economy 不带 world 回 400（不是 500）' \
+    "$(api -o /dev/null -w '%{http_code}' "$VM_BASE/dsh-zawaluduo/economy")" '400'
 assert_has '带城主钱包' "$ECON" '"city"'
 assert_has '带对账结果' "$ECON" '"reconcile"'
 
