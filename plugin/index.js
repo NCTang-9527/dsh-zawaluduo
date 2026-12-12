@@ -1365,7 +1365,22 @@ function applySessionPermission(ctx, session) {
 
 /** 建工作区 + 会话，并把会话挂进工作区；DSH 服务不在时返回空 */
 async function createAgentSession(ctx, home, name, presetId = 'zawaluduo', model, options = {}) {
-    const workspacePath = layoutWorkspaceDir(baseRoot(), world, agent);
+    /**
+     * 修一个潜伏了很久的 bug：这里以前写的是 `layoutWorkspaceDir(baseRoot(), world, agent)`，
+     * 而 `world` / `agent` 是**不存在的模块级变量**——每一次建会话都抛
+     * `ReferenceError: world is not defined`。
+     *
+     * 为什么一直没人发现：`POST /agents` 把异常收进 `sessionError` 之后**仍然回 201**，
+     * 于是「建角色」看起来成功，只是新角色永远没有会话（`woke: false`）。
+     * 2026-12-13 在 VM 上用一次性探针角色复现：`"sessionError":"world is not defined"`。
+     *
+     * 现在从 `home` 反推世界与角色：`<root>/worlds/<w>/homes/<id>`。
+     */
+    const owner = parseHomePath(baseRoot(), home);
+    const workspacePath = owner
+        ? layoutWorkspaceDir(baseRoot(), owner.world, owner.agent)
+        // lint-layout-ignore: 观察者（T32）的家是 <root>/watch，不是居民家，推不出 world/agent
+        : join(home, 'workspace');
     mkdirSync(workspacePath, { recursive: true });
     const registry = ctx.get('workspaceRegistry');
     const sessions = ctx.get('sessionController');
@@ -5274,6 +5289,110 @@ export function apply(ctx) {
                     sendJson(res, 200, { ok: true, ...memoryConfig(loadSettings()) });
                     return;
                 }
+                // ---------- T32：观察者（D-62） ----------
+                //
+                // 观察者是**另一个会话、另一个预设、另一个钱包**：不挂在 homes/ 下、
+                // 不进角色列表、不被钟唤醒、不进抄本、不进网关。它只有一个只读工具集。
+                if (path === '/watch' && method === 'GET') {
+                    const root = baseRoot();
+                    if (!root) {
+                        sendJson(res, 409, { error: 'CONFIG_REQUIRED' });
+                        return;
+                    }
+                    const home = layoutWatchDir(root);
+                    const meta = readJsonSafe(join(home, 'agent.json')) ?? {};
+                    // T32：观察者的花费单独一份账，**不进** `usage.json` / `spend.json`。
+                    // 这里用插件自己的 `stepCost` 把 token 折成钱——价目表只有这一处。
+                    const watchSpend = readJsonSafe(join(layoutDataDir(root), 'watch-spend.json')) ?? null;
+                    const yuan = watchSpend
+                        ? stepCost({
+                            inputTokens: watchSpend.inputTokens,
+                            outputTokens: watchSpend.outputTokens,
+                            cacheReadTokens: watchSpend.cacheReadTokens,
+                        }, resolveModelSelection(undefined).selection?.model)
+                        : 0;
+                    sendJson(res, 200, {
+                        ok: true,
+                        exists: Boolean(meta.sessionId),
+                        sessionId: meta.sessionId ?? null,
+                        home,
+                        spend: watchSpend ? { ...watchSpend, yuan: Math.round(yuan * 1e6) / 1e6 } : null,
+                        chronicleDays: chronicleDays(world).length,
+                    });
+                    return;
+                }
+                if (path === '/watch' && method === 'POST') {
+                    const root = baseRoot();
+                    if (!root) {
+                        sendJson(res, 409, { error: 'CONFIG_REQUIRED' });
+                        return;
+                    }
+                    const home = layoutWatchDir(root);
+                    const metaFile = join(home, 'agent.json');
+                    const meta = readJsonSafe(metaFile) ?? {};
+                    if (meta.sessionId) {
+                        // 已经有就复用：反复点按钮不该在同一个目录上挂第二条工作区记录
+                        sendJson(res, 200, { ok: true, created: false, sessionId: meta.sessionId, home });
+                        return;
+                    }
+                    mkdirSync(home, { recursive: true });
+                    let created;
+                    try {
+                        created = await createAgentSession(ctx, home, '观察者', 'watch');
+                    }
+                    catch (error) {
+                        const reason = String(error?.message ?? error);
+                        recordFault(root, { key: 'watch:session', text: reason });
+                        sendJson(res, 500, { error: 'WATCH_SESSION_FAILED', message: reason });
+                        return;
+                    }
+                    writeFileAtomic(metaFile, JSON.stringify({
+                        ...meta,
+                        name: '观察者',
+                        presetId: 'watch',
+                        workspaceId: created.workspaceId,
+                        sessionId: created.sessionId,
+                        createdAt: new Date().toISOString(),
+                    }, null, 2) + '\n');
+                    sendJson(res, 201, {
+                        ok: true,
+                        created: true,
+                        sessionId: created.sessionId ?? null,
+                        workspaceId: created.workspaceId ?? null,
+                        home,
+                    });
+                    return;
+                }
+                if (path === '/watch/wake' && method === 'POST') {
+                    // 手动叫醒观察者（T33 的编年史也走这条路，只是由定时器触发）。
+                    const root = baseRoot();
+                    if (!root) {
+                        sendJson(res, 409, { error: 'CONFIG_REQUIRED' });
+                        return;
+                    }
+                    const home = layoutWatchDir(root);
+                    const meta = readJsonSafe(join(home, 'agent.json')) ?? {};
+                    if (!meta.sessionId) {
+                        sendJson(res, 409, { error: 'NO_WATCH_SESSION', message: '先 POST /watch 建一个' });
+                        return;
+                    }
+                    let body = {};
+                    try {
+                        body = await readBody(req);
+                    }
+                    catch { /* 空 body 用默认提示词 */ }
+                    const prompt = String(body.prompt ?? '').trim()
+                        || `请用 world_overview 看一眼今天的世界，再用一句话说今天发生了什么。今天是 ${localDay()}。`;
+                    const wake = await wakeAgent(ctx, meta.sessionId, prompt, 0);
+                    if (!wake?.ok)
+                        recordFault(root, { key: 'watch:wake', text: String(wake?.error ?? 'wake-failed') });
+                    sendJson(res, wake?.ok ? 200 : 502, {
+                        ok: Boolean(wake?.ok),
+                        error: wake?.ok ? undefined : (wake?.error ?? 'wake-failed'),
+                        sessionId: meta.sessionId,
+                    });
+                    return;
+                }
                 if (path === '/agent-wake' && method === 'POST') {
                     if (!baseRoot()) {
                         sendJson(res, 409, { error: 'CONFIG_REQUIRED' });
@@ -5728,8 +5847,14 @@ export function apply(ctx) {
                         sessionId = createdSession.sessionId;
                     }
                     catch (error) {
-                        // 数据建好了但 DSH 侧没建成：把原因带回去，别静默失败
+                        // 数据建好了但 DSH 侧没建成：把原因带回去，别静默失败。
+                        // 2026-12-13：以前这里只回 `sessionError`，控制台不显示，
+                        // 于是「world is not defined」藏了很久。现在同时进 faults。
                         sessionError = String(error && error.message || error);
+                        try {
+                            recordFault(baseRoot(), { key: 'agent:session', text: `${targetWorld}/${id}: ${sessionError}` });
+                        }
+                        catch { /* 记不下就算了，别把建角色也拖垮 */ }
                     }
                     let woke = false;
                     let wakeError;

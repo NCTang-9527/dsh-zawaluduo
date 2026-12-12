@@ -1,0 +1,315 @@
+/**
+ * THE WORLD · 观察者工具包（T32 / D-62）
+ *
+ * **和 `index.js` 是两个入口，不是一个入口加开关。**
+ *
+ * 设计稿写的是「给 `agent/index.js` 加 `Config.mode` 门」，但这里改成了两个模块：
+ *   - `Config` 需要 Schemastery 的 Standard Schema，而本包是 **link 安装**——
+ *     解析从真实路径开始，`@deepseek-ai/schemastery` 不在它的祖先目录里，import 不进来
+ *     （`index.js` 里自带 `toJsonSchema` 就是因为同一个原因解析不到 `dsh-tools`）；
+ *   - 导出一个普通对象当 `Config` 会被 Cordis 判成非法 schema，**配置校验失败会让
+ *     launcher 退出**——那是「开不了机」，不是「观察者不好用」。
+ *
+ * 两个模块的失败代价完全不同：subpath 解析不到时 Cordis 只通过 logger 报一条，
+ * 进程照常启动（教程第 1 章明说）。所以「观察者坏了」最多是观察者坏了。
+ *
+ * 三条边界（工具组合即权限，不依赖 permissionPresets——0.2.2-rc.5 没有只读档，D-35）：
+ *   1. **不挂 fs / bash / 网关**：这里只有两个只读工具，能读什么由白名单决定；
+ *   2. **不进 `homes/`、不进角色列表、不被钟唤醒、不进抄本、不进网关**；
+ *   3. 花费单独记 `<root>/data/watch-spend.json`，**不混进她的 `usage.json`**。
+ */
+import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { basename, dirname, join, resolve } from 'node:path';
+
+import {
+    dataFile, diaryFile, homeDir, homeFile, homesDirOf, postsFile, sharedFile, watchSpendFile, worldDir, worldsDir,
+} from '../plugin/lib/layout.mjs';
+
+/** 观察者一次最多列几条事件。 */
+const EVENT_TAIL = 5;
+
+function toJsonSchema(spec) {
+    const properties = {};
+    const required = [];
+    for (const [key, value] of Object.entries(spec || {})) {
+        const { required: isRequired, ...rest } = value || {};
+        properties[key] = rest;
+        if (isRequired)
+            required.push(key);
+    }
+    return { type: 'object', properties, ...(required.length ? { required } : {}), additionalProperties: false };
+}
+
+function defineTool(options) {
+    return {
+        name: options.name,
+        description: options.description,
+        parameters: toJsonSchema(options.parameters),
+        output: { schema: options.output.schema, render: options.output.render },
+        execute: options.execute,
+    };
+}
+
+function readJson(file) {
+    try {
+        const text = readFileSync(file, 'utf8');
+        return JSON.parse(text.charCodeAt(0) === 0xFEFF ? text.slice(1) : text);
+    }
+    catch {
+        return undefined;
+    }
+}
+
+function readJsonl(file, limit) {
+    let text;
+    try {
+        text = readFileSync(file, 'utf8');
+    }
+    catch {
+        return [];
+    }
+    const rows = [];
+    for (const line of text.split('\n')) {
+        const raw = line.trim();
+        if (!raw)
+            continue;
+        try {
+            rows.push(JSON.parse(raw));
+        }
+        catch { /* 坏行跳过 */ }
+    }
+    return Number.isFinite(limit) ? rows.slice(-limit) : rows;
+}
+
+function readText(file) {
+    try {
+        return readFileSync(file, 'utf8');
+    }
+    catch {
+        return undefined;
+    }
+}
+
+/** 本地日（和引擎/插件同一套日历）。 */
+const localDay = () => new Intl.DateTimeFormat('sv-SE').format(new Date());
+
+/**
+ * 从会话 cwd 反推世界根：观察者的 cwd 是 `<root>/watch/workspace`。
+ *
+ * 居民家会话（`<root>/worlds/<w>/homes/<id>/workspace`）**不归这里管**——
+ * 那种会话应该挂居民预设，工具也应该是 `index.js` 那一套。
+ */
+function rootFromCwd(cwd) {
+    if (typeof cwd !== 'string' || !cwd)
+        return undefined;
+    const abs = resolve(cwd);
+    // <root>/watch/workspace → <root>/watch → <root>
+    if (basename(dirname(abs)) === 'watch')
+        return dirname(dirname(abs));
+    return undefined;
+}
+
+/** 这个世界用哪个 world：优先 `default`，否则取唯一的一个。 */
+function pickWorld(root) {
+    const base = worldsDir(root);
+    if (!existsSync(base))
+        return undefined;
+    let names;
+    try {
+        names = readdirSync(base, { withFileTypes: true })
+            .filter((entry) => entry.isDirectory() || entry.isSymbolicLink())
+            .map((entry) => entry.name)
+            .filter((name) => /^[\w.-]+$/.test(name))
+            .sort();
+    }
+    catch {
+        return undefined;
+    }
+    if (names.includes('default'))
+        return 'default';
+    return names[0];
+}
+
+async function resolveWatch(ctx, exec) {
+    if (!exec.agent)
+        return { error: '这个会话没有绑定 agent' };
+    let cwd;
+    try {
+        cwd = await ctx.workingDirectory.ensure(exec.agent, exec.signal);
+    }
+    catch (error) {
+        return { error: `拿不到工作目录：${String(error && error.message || error)}` };
+    }
+    const root = rootFromCwd(cwd);
+    if (!root)
+        return { error: `观察者的工作区应当在 <root>/watch/workspace 下，实际是：${cwd}` };
+    const world = pickWorld(root);
+    if (!world)
+        return { error: `${worldsDir(root)} 下没有任何世界` };
+    return { root, world, cwd };
+}
+
+/**
+ * 观察者读某个居民家的**白名单文件**。
+ *
+ * 白名单是硬约束，不是提示：观察者能读的东西必须少到可以一句话说清
+ * （「日记、说说、笔记」），否则「只读」会退化成「全都能看」。
+ */
+const READABLE = [
+    /^diary\/\d{4}-\d{2}-\d{2}\.md$/,
+    /^space\/posts\.jsonl$/,
+    /^notes\/[\w.-]+\.(md|txt)$/,
+];
+
+function readableName(name) {
+    const value = String(name ?? '').trim();
+    if (!value || value.includes('..') || value.includes('\\'))
+        return undefined;
+    return READABLE.some((pattern) => pattern.test(value)) ? value : undefined;
+}
+
+export function apply(ctx) {
+    ctx.inject(['tools', 'workingDirectory'], (scoped) => {
+        const tools = scoped.tools;
+        const ctxRef = scoped;
+
+        const reg = (definition) => tools.register(definition);
+
+        /**
+         * 世界概览：谁在、今天写了什么、花了多少、最近发生了什么。
+         *
+         * **不返回 token、不返回收件箱、不返回别人的私人文件内容**——
+         * 这是「编年史作者需要的最小事实集」，不是「管理员面板」。
+         */
+        reg(defineTool({
+            name: 'world_overview',
+            description: '看这个世界今天的样子：有谁、在哪儿、今天写了多少日记和说说、花了多少钱、最近发生了什么。只读。',
+            parameters: {},
+            output: { schema: { type: 'object' }, render: (_args, value) => [{ type: 'text', text: JSON.stringify(value, null, 2) }] },
+            async execute(_args, exec) {
+                const bound = await resolveWatch(ctxRef, exec);
+                if (bound.error)
+                    throw new Error(bound.error);
+                const { root, world } = bound;
+                const day = localDay();
+                const presence = readJson(join(worldDir(root, world), 'presence.json')) ?? {};
+                const homes = homesDirOf(root, world);
+                let ids = [];
+                try {
+                    ids = readdirSync(homes, { withFileTypes: true })
+                        .filter((entry) => entry.isDirectory())
+                        .map((entry) => entry.name)
+                        .filter((id) => /^[\w.-]+$/.test(id))
+                        .sort();
+                }
+                catch { /* 没有 homes 就是空世界 */ }
+
+                const agents = ids.map((id) => {
+                    const meta = readJson(homeFile(root, world, id, 'agent.json')) ?? {};
+                    return {
+                        id,
+                        name: typeof meta.name === 'string' ? meta.name : id,
+                        place: presence[id]?.place ?? null,
+                        diaryToday: readText(diaryFile(root, world, id, day)) ? true : false,
+                        posts: readJsonl(postsFile(root, world, id)).length,
+                    };
+                });
+
+                const spend = readJson(dataFile(root, 'spend'));
+                const events = readJsonl(join(worldDir(root, world), 'events.jsonl'), 200)
+                    .filter((event) => String(event?.at ?? '').slice(0, 10) === day)
+                    .slice(-EVENT_TAIL)
+                    .map((event) => ({ kind: event.kind, agent: event.agent, to: event.to, place: event.place, at: event.at }));
+
+                return {
+                    world,
+                    day,
+                    agents,
+                    today: {
+                        diaries: agents.filter((item) => item.diaryToday).length,
+                        events: events.length,
+                    },
+                    spendToday: spend && spend.day === day ? spend.yuan : 0,
+                    recentEvents: events,
+                    worldDoc: readText(sharedFile(root, world, 'world.md'))?.slice(0, 1200) ?? '',
+                };
+            },
+        }));
+
+        /** 读一个居民的日记 / 说说 / 笔记（白名单，`..` 一律拒）。 */
+        reg(defineTool({
+            name: 'read_agent',
+            description: '读某个居民允许被看的那几样东西：日记（diary/YYYY-MM-DD.md）、说说（space/posts.jsonl）、笔记（notes/*.md）。只读。',
+            parameters: {
+                id: { type: 'string', required: true, description: '居民 id（先 world_overview 看有谁）' },
+                file: { type: 'string', required: true, description: 'diary/2026-12-12.md 或 space/posts.jsonl 或 notes/xxx.md' },
+            },
+            output: { schema: { type: 'object' }, render: (_args, value) => [{ type: 'text', text: JSON.stringify(value, null, 2) }] },
+            async execute(args, exec) {
+                const bound = await resolveWatch(ctxRef, exec);
+                if (bound.error)
+                    throw new Error(bound.error);
+                const { root, world } = bound;
+                const id = String(args.id ?? '').trim();
+                if (!/^[\w.-]+$/.test(id) || id === '.' || id === '..')
+                    throw new Error(`不合法的人 id：${id}`);
+                const name = readableName(args.file);
+                if (!name)
+                    throw new Error('只能读 diary/<日>.md、space/posts.jsonl、notes/<名字>.md');
+                if (!existsSync(homeDir(root, world, id)))
+                    throw new Error(`没有这个人：${id}`);
+                const text = readText(homeFile(root, world, id, name));
+                if (text === undefined)
+                    throw new Error(`没有这个文件：${id}/${name}`);
+                return { id, file: name, bytes: Buffer.byteLength(text), text: text.slice(0, 8000) };
+            },
+        }));
+    });
+
+    /**
+     * 观察者的花费单独记一份。
+     *
+     * 为什么不能混进 `usage.json`：那份是**她的**用量账，混进去之后
+     * 「她今天花了多少」这个问题就再也答不准了。观察者是另一个钱包。
+     */
+    try {
+        ctx.on?.('session/event', (session, event) => {
+            if (!event || event.type !== 'assistant/message' || !event.data?.usage)
+                return;
+            const cwd = session?.header?.cwd;
+            const root = rootFromCwd(cwd);
+            if (!root)
+                return;
+            try {
+                const file = watchSpendFile(root);
+                mkdirSync(dirname(file), { recursive: true });
+                const day = localDay();
+                const current = readJson(file);
+                const sameDay = current && current.day === day;
+                /**
+                 * **只记 token，不在这里折算成钱。**
+                 *
+                 * 价目表在 `plugin/index.js`（`PRICE_TABLE` + 峰谷两档）。在这里再抄一份，
+                 * 两处必然漂移——而「花了多少钱」这种数一旦有两个来源，就没有可信的那个了。
+                 * 折算由控制台读 `/watch` 时用同一张表做（那里本来就有 `stepCost`）。
+                 *
+                 * 字段名必须和宿主一致：`inputTokens` / `outputTokens` / `cacheReadTokens`
+                 * （不是 `input` / `output`——第一版写成后者，结果 yuan 恒为 0）。
+                 */
+                const usage = event.data.usage;
+                const add = (value) => (Number.isFinite(Number(value)) ? Number(value) : 0);
+                const next = {
+                    day,
+                    inputTokens: (sameDay ? add(current.inputTokens) : 0) + add(usage.inputTokens),
+                    outputTokens: (sameDay ? add(current.outputTokens) : 0) + add(usage.outputTokens),
+                    cacheReadTokens: (sameDay ? add(current.cacheReadTokens) : 0) + add(usage.cacheReadTokens),
+                    calls: (sameDay ? add(current.calls) : 0) + 1,
+                    updatedAt: new Date().toISOString(),
+                };
+                writeFileSync(file, `${JSON.stringify(next, null, 2)}\n`, 'utf8');
+            }
+            catch { /* 记不下花费不该影响观察者说话 */ }
+        });
+    }
+    catch { /* 没有事件服务就只靠 world_overview */ }
+}

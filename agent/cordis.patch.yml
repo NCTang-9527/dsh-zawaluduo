@@ -39,3 +39,31 @@
                 name: '@deepseek-ai/dsh-compaction-basic'
               - id: command-compact
                 name: '@deepseek-ai/dsh-command-compact'
+    # T32 / D-62：观察者预设。
+    #
+    # 为什么是**第二条预设**而不是给上面那条加开关：`Config` 需要 Schemastery 的
+    # Standard Schema，而本包是 link 安装、解析不到（见 watch.js 顶部说明）。
+    # 拆成两个模块的失败代价小得多——subpath 解析不到时 Cordis 只记一条日志，
+    # 进程照常启动；而非法 schema 会让 launcher 直接退出。
+    #
+    # `order: 30` 排在 `zawaluduo`（20）之后：观察者不是居民，排在后面不会被误选。
+    - id: preset-watch
+      name: '@deepseek-ai/dsh-agent-preset'
+      config:
+        id: watch
+        name: 观察者
+        description: 世界观察者：只读世界概览与居民愿意被看的几样东西。
+        order: 30
+        plugins:
+          - id: persona-watch
+            name: '@deepseek-ai/dsh-persona'
+            config:
+              complete: true
+              includeRuntimeContext: false
+              prefix: |-
+                你是这个世界的观察者，不是居民，也不是编程助手。
+                你看得见世界的概览，也能读居民愿意公开的那几样东西（日记、说说、笔记）。
+                你只做两件事：如实描述发生过什么；在被要求时把一段日子写成编年史。
+                不编造、不揣测动机、不替任何人下结论。你始终用中文说话。
+          - id: tool-watch
+            name: 'dsh-zawaluduo-agent/watch'

@@ -95,6 +95,8 @@ const NEVER_PROBE = [
     '/map · /economy（POST 那一半写地图与价目；GET 已进只读探针）',
     '/browse/mkdir（建目录）',
     '/connect（换 cookie）',
+    '/watch（建观察者会话：会在 <root>/watch 下挂一条工作区记录）',
+    '/watch/wake（叫醒观察者：会花钱）',
 ];
 
 

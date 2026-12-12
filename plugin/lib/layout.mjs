@@ -148,6 +148,16 @@ export function faultsFile(root) {
     return join(dataDir(root), 'faults.json');
 }
 
+/**
+ * 观察者的花费账：`<root>/data/watch-spend.json`（T32 / D-62）。
+ *
+ * **故意和 `usage.json` 分开**：那份是居民的用量账，混进去之后
+ * 「她今天花了多少」就再也答不准了。观察者是另一个钱包。
+ */
+export function watchSpendFile(root) {
+    return join(dataDir(root), 'watch-spend.json');
+}
+
 /** 旧 slots 账：`<root>/data/slots.json`。 */
 export function legacySlotsFile(root) {
     return dataFile(root, 'slots');
@@ -561,7 +571,7 @@ export function isHomePath(root, cwd) {
 
 /** 全部导出给 `lint-layout` 用的白名单：这些函数名代表「合法取路径方式」。 */
 export const LAYOUT_EXPORTS = Object.freeze([
-    'rootSettingsFile', 'dataDir', 'dataFile', 'usageFile', 'spendFile', 'legacySlotsFile', 'sessionArchiveDir', 'faultsFile',
+    'rootSettingsFile', 'dataDir', 'dataFile', 'usageFile', 'spendFile', 'legacySlotsFile', 'sessionArchiveDir', 'faultsFile', 'watchSpendFile',
     'auditDir', 'auditFile', 'runDir', 'runFile', 'logDir', 'serviceLogFile',
     'trashDir', 'trashEntry', 'backupDir', 'rootConfigFile',
     'worldsDir', 'worldDir', 'worldMetaFile', 'homesDirOf', 'homeDir', 'homeFile',
