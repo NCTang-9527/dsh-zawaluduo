@@ -448,3 +448,40 @@ export function buildScheduleResponse({ loadSchedule, localDay, slotRuns, readSp
         nextRunAt: schedule.times.map((time) => nextClockAt(time)).sort()[0],
     };
 }
+
+/** GET /economy：世界校验 + 经济迁移/解析 + 货架/预览/城主钱包聚合（全部注入）。 */
+export function buildEconomyResponse({
+    requestedWorld, baseRoot, validId, layoutWorldDir, migrateEconomyShape, resolveEconomy, readJsonSafe,
+    layoutWorldFile, economyPreview, ensureCity, reconcileCity,
+}) {
+    const root = baseRoot();
+    if (!root)
+        return { status: 409, body: { error: 'CONFIG_REQUIRED' } };
+    const targetWorld = String(requestedWorld ?? '').trim();
+    if (!validId(targetWorld))
+        return { status: 400, body: { error: 'world required' } };
+    const dir = layoutWorldDir(root, targetWorld);
+    try {
+        migrateEconomyShape(dir);
+    }
+    catch { /* 迁移失败不该让页面打不开 */ }
+    const economy = resolveEconomy(dir);
+    const shops = readJsonSafe(layoutWorldFile(root, targetWorld, 'shops.json')) ?? {};
+    const beatTimes = readJsonSafe(layoutWorldFile(root, targetWorld, 'settings.json'))?.beatTimes;
+    const beatsPerDay = Array.isArray(beatTimes) && beatTimes.length ? beatTimes.length : 3;
+    const rice = shops['rice-shop']?.items?.rice ?? null;
+    const stamp = shops['rice-shop']?.items?.stamp ?? null;
+    return {
+        status: 200,
+        body: {
+            ...economy,
+            shops: { rice, stamp },
+            preview: economyPreview(economy, { beatsPerDay }),
+            beatsPerDay,
+            rice,
+            stamp,
+            city: ensureCity(dir),
+            reconcile: reconcileCity(dir),
+        },
+    };
+}

@@ -58,7 +58,7 @@ import { mergeCityLordSection } from './lib/citylord.mjs';
 import { debtLine, mergeRulesSection } from './lib/rules.mjs';
 import { placesForOverview } from './lib/world-places.mjs';
 import { autoRoads } from './lib/map-layout.mjs';
-import { applyAgentModel, applyBrowseMkdir, applyConfigModel, applyPostCreate, applyPostDelete, applyRootConfig, buildAgentStatusResponse, buildAgentWorldResponse, buildAuditResponse, buildCheckpointResponse, buildConfigPayload, buildDiaryResponse, buildHealthPayload, buildModelsPayload, buildScheduleResponse, buildServicesResponse, buildSessionHealthResponse, buildTimeResponse, buildWorldResponse, buildWorldsResponse, handleClockRun } from './routes.mjs';
+import { applyAgentModel, applyBrowseMkdir, applyConfigModel, applyPostCreate, applyPostDelete, applyRootConfig, buildAgentStatusResponse, buildAgentWorldResponse, buildAuditResponse, buildCheckpointResponse, buildConfigPayload, buildDiaryResponse, buildEconomyResponse, buildHealthPayload, buildModelsPayload, buildScheduleResponse, buildServicesResponse, buildSessionHealthResponse, buildTimeResponse, buildWorldResponse, buildWorldsResponse, handleClockRun } from './routes.mjs';
 import { externalChannel, primaryAgentOf } from './lib/primary.mjs';
 import {
     SUMMARY_KINDS, buildTurnFacts, packForPrompt, readSummaryForPrompt, renderTurnSummary,
@@ -5368,44 +5368,12 @@ export function apply(ctx) {
                     // T16 / D-50：经济参数的唯一真相是 `<world>/settings.json` 的 `economy` 段，
                     // 货架（`shops.json`）只剩库存与商品目录。这里把生效值、货架、预览、城主钱包
                     // 一起返回，控制台不需要自己算（算错了主人会照着错的数配经济）。
-                    const root = baseRoot();
-                    if (!root) {
-                        sendJson(res, 409, { error: 'CONFIG_REQUIRED' });
-                        return;
-                    }
-                    // 这条路由在 `?world=` 的全局校验之前，所以自己挡一次：
-                    // 空 world 会让 `layoutWorldDir` 抛 BAD_WORLD，变成 500——
-                    // 而控制台那边只会静默 catch，看起来像「经济卡打不开」。
-                    const targetWorld = String(url.searchParams.get('world') ?? '').trim();
-                    if (!validId(targetWorld)) {
-                        sendJson(res, 400, { error: 'world required' });
-                        return;
-                    }
-                    const dir = layoutWorldDir(root, targetWorld);
-                    // T16：老世界的扁平经济键在这里**第一次被摊平**。
-                    // 放在读路由里是因为它是控制台的入口：主人一打开「商店与经济」，
-                    // 看到的就是新口径，而不是「页面上是 50、文件里还是 10」。
-                    try {
-                        migrateEconomyShape(dir);
-                    }
-                    catch { /* 迁移失败不该让页面打不开 */ }
-                    const economy = resolveEconomy(dir);
-                    const shops = readJsonSafe(layoutWorldFile(root, targetWorld, 'shops.json')) ?? {};
-                    const beatTimes = readJsonSafe(layoutWorldFile(root, targetWorld, 'settings.json'))?.beatTimes;
-                    const beatsPerDay = Array.isArray(beatTimes) && beatTimes.length ? beatTimes.length : 3;
-                    const rice = shops['rice-shop']?.items?.rice ?? null;
-                    const stamp = shops['rice-shop']?.items?.stamp ?? null;
-                    sendJson(res, 200, {
-                        ...economy,
-                        shops: { rice, stamp },
-                        preview: economyPreview(economy, { beatsPerDay }),
-                        beatsPerDay,
-                        // 兼容旧控制台的三个字段名（rice / stamp / allowance 仍在上面）
-                        rice,
-                        stamp,
-                        city: ensureCity(dir),
-                        reconcile: reconcileCity(dir),
+                    // T57：世界校验/迁移/解析/货架/预览/城主钱包聚合抽到 routes.mjs#buildEconomyResponse。
+                    const result = buildEconomyResponse({
+                        requestedWorld: url.searchParams.get('world'), baseRoot, validId, layoutWorldDir,
+                        migrateEconomyShape, resolveEconomy, readJsonSafe, layoutWorldFile, economyPreview, ensureCity, reconcileCity,
                     });
+                    sendJson(res, result.status, result.body);
                     return;
                 }
                 if (path === '/economy' && method === 'POST') {

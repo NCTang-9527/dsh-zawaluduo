@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import { join } from 'node:path';
 
 import {
-    applyAgentModel, applyBrowseMkdir, applyConfigModel, applyPostCreate, applyPostDelete, applyRootConfig, buildAgentStatusResponse, buildAgentWorldResponse, buildAuditResponse, buildCheckpointResponse, buildConfigPayload, buildDiaryResponse, buildHealthPayload, buildModelsPayload, buildScheduleResponse, buildServicesResponse, buildSessionHealthResponse, buildTimeResponse, buildWorldResponse, buildWorldsResponse, handleClockRun,
+    applyAgentModel, applyBrowseMkdir, applyConfigModel, applyPostCreate, applyPostDelete, applyRootConfig, buildAgentStatusResponse, buildAgentWorldResponse, buildAuditResponse, buildCheckpointResponse, buildConfigPayload, buildDiaryResponse, buildEconomyResponse, buildHealthPayload, buildModelsPayload, buildScheduleResponse, buildServicesResponse, buildSessionHealthResponse, buildTimeResponse, buildWorldResponse, buildWorldsResponse, handleClockRun,
 } from '../plugin/routes.mjs';
 
 const NOW = Date.parse('2026-12-15T12:00:00Z');
@@ -665,4 +665,46 @@ test('T57 GET /schedule：花费非今日归零；dailyBudget 缺省 null；无�
     assert.equal(body.dailyBudget, null);
     assert.deepEqual(body.runs, {});
     assert.equal(body.nextRunAt, undefined);
+});
+
+function economyDeps(overrides = {}) {
+    const seen = { migrated: [], preview: [], city: [] };
+    return {
+        seen,
+        deps: {
+            requestedWorld: ' w1 ', baseRoot: () => '/root', validId: (v) => /^[\w.-]+$/.test(v),
+            layoutWorldDir: (root, world) => `${root}/worlds/${world}`, migrateEconomyShape: (dir) => seen.migrated.push(dir),
+            resolveEconomy: (dir) => ({ rice: 10, stamp: 5, allowance: 20, dir }),
+            readJsonSafe: (file) => (file.endsWith('shops.json') ? { 'rice-shop': { items: { rice: 12, stamp: 6 } } } : { beatTimes: ['08:00', '14:00', '20:00', '22:00'] }),
+            layoutWorldFile: (root, world, name) => `${root}/${world}/${name}`,
+            economyPreview: (economy, opts) => { seen.preview.push(opts); return { preview: economy.rice }; },
+            ensureCity: (dir) => { seen.city.push(dir); return { wallet: 9 }; }, reconcileCity: () => ({ ok: true }), ...overrides,
+        },
+    };
+}
+
+test('T57 GET /economy：无根409 / world非法400，不迁移不解析', () => {
+    for (const [override, status, error] of [[{ baseRoot: () => '' }, 409, 'CONFIG_REQUIRED'], [{ requestedWorld: '' }, 400, 'world required']]) {
+        const { deps, seen } = economyDeps(override);
+        const result = buildEconomyResponse(deps);
+        assert.equal(result.status, status);
+        assert.equal(result.body.error, error);
+        assert.equal(seen.migrated.length, 0);
+    }
+});
+
+test('T57 GET /economy：trim world、迁移/解析/预览/城主钱包聚合；beatTimes 决定 beatsPerDay', () => {
+    const { deps, seen } = economyDeps();
+    const result = buildEconomyResponse(deps);
+    assert.equal(result.status, 200);
+    assert.equal(result.body.dir, '/root/worlds/w1');
+    assert.equal(result.body.beatsPerDay, 4);
+    assert.deepEqual(result.body.shops, { rice: 12, stamp: 6 });
+    assert.equal(result.body.rice, 12);
+    assert.equal(result.body.stamp, 6);
+    assert.deepEqual(result.body.preview, { preview: 10 });
+    assert.deepEqual(result.body.city, { wallet: 9 });
+    assert.deepEqual(result.body.reconcile, { ok: true });
+    assert.deepEqual(seen.migrated, ['/root/worlds/w1']);
+    assert.deepEqual(seen.preview, [{ beatsPerDay: 4 }]);
 });
