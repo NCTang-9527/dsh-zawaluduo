@@ -1,7 +1,6 @@
 {
   "name": "dsh-zawaluduo-agent",
   "version": "0.1.0",
-  "private": true,
   "type": "module",
   "description": "THE WORLD agent tools: talk to the middle layer through MCP-free native tools.",
   "exports": {
@@ -11,6 +10,10 @@
     "./package.json": "./package.json"
   },
   "files": ["index.js", "watch.js", "cordis.patch.yml"],
+  "engines": {
+    "node": ">=22.5",
+    "dsh": ">=0.2.2-rc.5 <0.3.0-0"
+  },
   "dsh": {
     "bundle": { "patch": "./cordis.patch.yml" }
   }

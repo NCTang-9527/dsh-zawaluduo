@@ -1,0 +1,70 @@
+/**
+ * T58 发布元数据契约（node:test，零依赖）：三包命名/私有位/同版本/engines/files/CHANGELOG。
+ * 实际 npm pack --dry-run 由发布检查执行；这里钉住清单，防以后改名或误加 private 回归。
+ */
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { existsSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+
+const REPO = join(import.meta.dirname, '..');
+const readJson = (rel) => JSON.parse(readFileSync(join(REPO, rel), 'utf8'));
+const root = readJson('package.json');
+const plugin = readJson('plugin/package.json');
+const agent = readJson('agent/package.json');
+const DSH_RANGE = '>=0.2.2-rc.5 <0.3.0-0';
+
+test('T58 命名：根保持 dsh-zawaluduo 私有工作区；console 与 agent 去 private、可发布', () => {
+    assert.equal(root.name, 'dsh-zawaluduo');
+    assert.equal(root.private, true);
+    assert.equal(plugin.name, 'dsh-zawaluduo-console');
+    assert.equal(agent.name, 'dsh-zawaluduo-agent');
+    assert.equal(plugin.private, undefined);
+    assert.equal(agent.private, undefined);
+    assert.ok(!('private' in plugin) && !('private' in agent));
+});
+
+test('T58 版本线：三包同号为 0.1.0，CHANGELOG 从 0.1.0 起', () => {
+    assert.equal(root.version, '0.1.0');
+    assert.equal(plugin.version, root.version);
+    assert.equal(agent.version, root.version);
+    const changelog = readFileSync(join(REPO, 'CHANGELOG.md'), 'utf8');
+    assert.match(changelog, /^# Changelog/m);
+    assert.match(changelog, /^## 0\.1\.0 — 2026-12-15/m);
+    assert.match(changelog, /dsh-zawaluduo-console/);
+});
+
+test('T58 engines：三包都声明 node >=22.5 与 dsh 0.2.2-rc.5 起、<0.3', () => {
+    for (const [label, pkg] of [['root', root], ['plugin', plugin], ['agent', agent]]) {
+        assert.equal(pkg.engines?.node, '>=22.5', `${label} engines.node`);
+        assert.equal(pkg.engines?.dsh, DSH_RANGE, `${label} engines.dsh`);
+    }
+    assert.ok(DSH_RANGE.includes('0.2.2-rc.5'));
+});
+
+test('T58 plugin 包：改名后 cordis patch 同步、files 只含运行时白名单', () => {
+    const patch = readFileSync(join(REPO, 'plugin/cordis.patch.yml'), 'utf8');
+    assert.match(patch, /name:\s*'dsh-zawaluduo-console'/);
+    assert.ok(!/name:\s*'dsh-zawaluduo'\s*$/m.test(patch), '不能仍引用旧包名');
+    assert.deepEqual(plugin.files, ['index.js', 'client.js', 'cordis.patch.yml', 'locale/*.json', 'docs', 'icon.svg']);
+    assert.equal(plugin.dsh?.client?.platform, 'web');
+});
+
+test('T58 根 files 白名单与 agent 白名单：包含发布所需、排除 tests/ui-preview', () => {
+    for (const want of ['README.md', 'CHANGELOG.md', 'LICENSE', 'agent/', 'plugin/', 'gateway/', 'moments/', 'docs/'])
+        assert.ok(root.files.includes(want), `root files 应有 ${want}`);
+    assert.ok(!root.files.some((f) => f.startsWith('tests') || f.startsWith('ui-preview')));
+    assert.deepEqual(agent.files, ['index.js', 'watch.js', 'cordis.patch.yml']);
+    assert.ok(existsSync(join(REPO, 'plugin/docs/DETAIL.md')));
+    assert.ok(existsSync(join(REPO, 'README.md')));
+});
+
+test('T58 文档：配置/部署示例已用 dsh-zawaluduo-console，不再让用户装旧同名包', () => {
+    const config = readFileSync(join(REPO, 'docs/11-配置参考.md'), 'utf8');
+    assert.match(config, /"dsh-zawaluduo-console": "file:…"/);
+    assert.match(config, /"dsh-zawaluduo-console", "dsh-zawaluduo-agent"/);
+    const deploy = readFileSync(join(REPO, 'docs/04-部署清单.md'), 'utf8');
+    assert.match(deploy, /加一行 "dsh-zawaluduo-console"/);
+    const guide = readFileSync(join(REPO, 'docs/13-开发指南.md'), 'utf8');
+    assert.match(guide, /T58 已改名 `dsh-zawaluduo-console`/);
+});
