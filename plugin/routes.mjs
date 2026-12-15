@@ -345,3 +345,24 @@ export async function handleClockRun({ world, auditGenesis, ctx, runClock }) {
     const result = await runClock(ctx, { force: true });
     return { status: result.ok === false ? 409 : 200, body: result };
 }
+
+/** GET /session-health：world 校验 + 设置项 + 会话健康报告（全部注入）。 */
+export async function buildSessionHealthResponse({
+    requestedWorld, world, baseRoot, listWorlds, validId, loadSettings, sessionHealthReport, ctx,
+}) {
+    if (!baseRoot())
+        return { status: 409, body: { error: 'CONFIG_REQUIRED' } };
+    const target = requestedWorld || world || (listWorlds()[0] ?? '');
+    if (!validId(target))
+        return { status: 400, body: { error: 'BAD_WORLD' } };
+    const settings = loadSettings();
+    return {
+        status: 200,
+        body: {
+            world: target,
+            autoReconnect: settings.autoReconnect,
+            reconnectLimit: settings.reconnectLimit,
+            agents: await sessionHealthReport(ctx, target),
+        },
+    };
+}

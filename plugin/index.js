@@ -58,7 +58,7 @@ import { mergeCityLordSection } from './lib/citylord.mjs';
 import { debtLine, mergeRulesSection } from './lib/rules.mjs';
 import { placesForOverview } from './lib/world-places.mjs';
 import { autoRoads } from './lib/map-layout.mjs';
-import { applyAgentModel, applyBrowseMkdir, applyConfigModel, applyRootConfig, buildAgentStatusResponse, buildAgentWorldResponse, buildConfigPayload, buildHealthPayload, buildModelsPayload, buildServicesResponse, buildTimeResponse, buildWorldResponse, handleClockRun } from './routes.mjs';
+import { applyAgentModel, applyBrowseMkdir, applyConfigModel, applyRootConfig, buildAgentStatusResponse, buildAgentWorldResponse, buildConfigPayload, buildHealthPayload, buildModelsPayload, buildServicesResponse, buildSessionHealthResponse, buildTimeResponse, buildWorldResponse, handleClockRun } from './routes.mjs';
 import { externalChannel, primaryAgentOf } from './lib/primary.mjs';
 import {
     SUMMARY_KINDS, buildTurnFacts, packForPrompt, readSummaryForPrompt, renderTurnSummary,
@@ -5127,22 +5127,10 @@ export function apply(ctx) {
                 }
                 // T2.9：会话健康。只报告、不自动修——该人工处理的那几个要看得见。
                 if (path === '/session-health' && method === 'GET') {
-                    if (!baseRoot()) {
-                        sendJson(res, 409, { error: 'CONFIG_REQUIRED' });
-                        return;
-                    }
-                    const target = url.searchParams.get('world') || world || (listWorlds()[0] ?? '');
-                    if (!validId(target)) {
-                        sendJson(res, 400, { error: 'BAD_WORLD' });
-                        return;
-                    }
-                    const settings = loadSettings();
-                    sendJson(res, 200, {
-                        world: target,
-                        autoReconnect: settings.autoReconnect,
-                        reconnectLimit: settings.reconnectLimit,
-                        agents: await sessionHealthReport(ctx, target),
+                    const result = await buildSessionHealthResponse({
+                        requestedWorld: url.searchParams.get('world'), world, baseRoot, listWorlds, validId, loadSettings, sessionHealthReport, ctx,
                     });
+                    sendJson(res, result.status, result.body);
                     return;
                 }
                 // T2.8：审计。创世动作（建删世界/角色、改额度、手动开钟…）都在这里。

@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import { join } from 'node:path';
 
 import {
-    applyAgentModel, applyBrowseMkdir, applyConfigModel, applyRootConfig, buildAgentStatusResponse, buildAgentWorldResponse, buildConfigPayload, buildHealthPayload, buildModelsPayload, buildServicesResponse, buildTimeResponse, buildWorldResponse, handleClockRun,
+    applyAgentModel, applyBrowseMkdir, applyConfigModel, applyRootConfig, buildAgentStatusResponse, buildAgentWorldResponse, buildConfigPayload, buildHealthPayload, buildModelsPayload, buildServicesResponse, buildSessionHealthResponse, buildTimeResponse, buildWorldResponse, handleClockRun,
 } from '../plugin/routes.mjs';
 
 const NOW = Date.parse('2026-12-15T12:00:00Z');
@@ -471,4 +471,26 @@ test('T57 POST /clock/run：runClock 返回 ok:false → 409，body 原样；wor
     });
     assert.deepEqual(audits, [{ action: 'clock.run', world: 'w1' }]);
     assert.deepEqual(result, { status: 409, body: { ok: false, error: 'BUDGET' } });
+});
+
+function sessionHealthDeps(overrides = {}) {
+    return {
+        requestedWorld: '', world: '', baseRoot: () => '/root', listWorlds: () => ['w1'], validId: (v) => /^[\w.-]+$/.test(v),
+        loadSettings: () => ({ autoReconnect: true, reconnectLimit: 3 }),
+        sessionHealthReport: async (ctx, world) => [{ agent: 'alice', world, state: 'ok' }], ctx: { marker: 1 }, ...overrides,
+    };
+}
+
+test('T57 GET /session-health：无根409 / world非法400', async () => {
+    assert.deepEqual(await buildSessionHealthResponse(sessionHealthDeps({ baseRoot: () => '' })), { status: 409, body: { error: 'CONFIG_REQUIRED' } });
+    assert.deepEqual(await buildSessionHealthResponse(sessionHealthDeps({ requestedWorld: '../bad' })), { status: 400, body: { error: 'BAD_WORLD' } });
+});
+
+test('T57 GET /session-health：query 优先，否则全局 world，再否则首个世界；报告异步原样', async () => {
+    const r1 = await buildSessionHealthResponse(sessionHealthDeps({ requestedWorld: 'w2' }));
+    assert.deepEqual(r1, { status: 200, body: { world: 'w2', autoReconnect: true, reconnectLimit: 3, agents: [{ agent: 'alice', world: 'w2', state: 'ok' }] } });
+    const r2 = await buildSessionHealthResponse(sessionHealthDeps({ requestedWorld: null, world: 'w3' }));
+    assert.equal(r2.body.world, 'w3');
+    const r3 = await buildSessionHealthResponse(sessionHealthDeps({ requestedWorld: null, world: '' }));
+    assert.equal(r3.body.world, 'w1');
 });
