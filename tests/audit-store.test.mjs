@@ -83,3 +83,104 @@ test('auditSize：目录不存在返回 0', () => {
         rmSync(dir, { recursive: true, force: true });
     }
 });
+
+// ---------- T57：审计分页/归档边界补测 ----------
+
+test('T57 readAuditPage：坏 offset/limit 归一（负数→0，0/非数→200，超大→2000，小数取整）', () => {
+    const dir = makeDir();
+    try {
+        writeFileSync(join(dir, '2026-12-01.jsonl'), '1\n2\n3\n');
+        const negative = readAuditPage({ auditDir: dir, day: '2026-12-01', offset: -5, limit: 0 });
+        assert.equal(negative.offset, 0);
+        assert.equal(negative.limit, 200);
+        assert.deepEqual(negative.lines, ['1', '2', '3']);
+        const huge = readAuditPage({ auditDir: dir, day: '2026-12-01', offset: 1.9, limit: 999999 });
+        assert.equal(huge.offset, 1, '小数 offset 向下取整');
+        assert.equal(huge.limit, 2000, 'limit 封顶 2000');
+        assert.deepEqual(huge.lines, ['2', '3']);
+        const bad = readAuditPage({ auditDir: dir, day: '2026-12-01', offset: 'x', limit: NaN });
+        assert.equal(bad.offset, 0);
+        assert.equal(bad.limit, 200);
+    }
+    finally {
+        rmSync(dir, { recursive: true, force: true });
+    }
+});
+
+test('T57 readAuditPage：空行不算记录，原始 JSON 行原样返回', () => {
+    const dir = makeDir();
+    try {
+        const a = JSON.stringify({ at: '2026-12-01T00:00:00Z', op: 'GET', ok: true });
+        const b = JSON.stringify({ at: '2026-12-01T00:00:01Z', op: 'GET', ok: false, code: 'FORBIDDEN' });
+        writeFileSync(join(dir, '2026-12-01.jsonl'), `\n${a}\n\n${b}\n\n`);
+        const page = readAuditPage({ auditDir: dir, day: '2026-12-01', offset: 0, limit: 10 });
+        assert.equal(page.total, 2);
+        assert.deepEqual(page.lines, [a, b]);
+    }
+    finally {
+        rmSync(dir, { recursive: true, force: true });
+    }
+});
+
+test('T57 readAuditPage：按 offset=上一页 offset+lines.length 翻页，拼接后不漏不重', () => {
+    const dir = makeDir();
+    try {
+        const all = Array.from({ length: 11 }, (_, i) => `line-${i + 1}`);
+        writeFileSync(join(dir, '2026-12-01.jsonl'), `${all.join('\n')}\n`);
+        const got = [];
+        let offset = 0;
+        let pages = 0;
+        for (;;) {
+            const page = readAuditPage({ auditDir: dir, day: '2026-12-01', offset, limit: 3 });
+            assert.equal(page.total, 11);
+            pages += 1;
+            if (!page.lines.length)
+                break;
+            got.push(...page.lines);
+            offset += page.lines.length;
+            if (offset >= page.total)
+                break;
+        }
+        assert.equal(pages, 4, '11 行每页 3 行 = 4 页（末页 2 行）');
+        assert.deepEqual(got, all);
+        assert.equal(new Set(got).size, all.length, '不重');
+    }
+    finally {
+        rmSync(dir, { recursive: true, force: true });
+    }
+});
+
+test('T57 sweepAudit：已有 .gz 时残留的过期原件被清理，计入 removed 且不重复压缩', async () => {
+    const dir = makeDir();
+    try {
+        const now = Date.parse('2026-12-12T00:00:00Z');
+        writeFileSync(join(dir, '2026-06-01.jsonl'), 'leftover\n');
+        writeFileSync(join(dir, '2026-06-01.jsonl.gz'), 'already-gz');
+        const result = await sweepAudit({ auditDir: dir, keepDays: 90, now });
+        assert.deepEqual(result.compressed, []);
+        assert.equal(result.removed, 1);
+        assert.equal(existsSync(join(dir, '2026-06-01.jsonl')), false);
+        assert.equal(existsSync(join(dir, '2026-06-01.jsonl.gz')), true);
+    }
+    finally {
+        rmSync(dir, { recursive: true, force: true });
+    }
+});
+
+test('T57 sweepAudit：保留窗口内不动，过期边界按当天 23:59:59Z 判断', async () => {
+    const dir = makeDir();
+    try {
+        const now = Date.parse('2026-12-12T00:00:00Z');
+        // keepDays=10 → cutoff = 2026-12-02T00:00:00Z；12-01 23:59:59Z 已早于 cutoff → 压缩；12-02 23:59:59Z 保留。
+        writeFileSync(join(dir, '2026-12-01.jsonl'), 'older\n');
+        writeFileSync(join(dir, '2026-12-02.jsonl'), 'kept\n');
+        const result = await sweepAudit({ auditDir: dir, keepDays: 10, now });
+        assert.deepEqual(result.compressed, ['2026-12-01']);
+        assert.equal(existsSync(join(dir, '2026-12-01.jsonl.gz')), true);
+        assert.equal(existsSync(join(dir, '2026-12-02.jsonl')), true, '保留窗口内的一天不能被压走');
+        assert.equal(existsSync(join(dir, '2026-12-02.jsonl.gz')), false);
+    }
+    finally {
+        rmSync(dir, { recursive: true, force: true });
+    }
+});
