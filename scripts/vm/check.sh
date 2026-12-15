@@ -213,4 +213,63 @@ else
     ok "还没有每日提示记录（commitments 不存在或没提示过）"
 fi
 
+echo
+echo "== T59 网关未起时建角色（--expect-gateway-down）"
+REPO="${REPO:-$(cd ../.. && pwd)}"
+STOP_JSON="$(api_post /service-stop '{"world":"'"$WORLD"'","id":"gateway"}')"
+STOP_OK="$(printf '%s' "$STOP_JSON" | jget "'yes' if d.get('ok') else 'no'")"
+if [ "$STOP_OK" = "yes" ]; then
+    ok "已停网关（service-stop）"
+else
+    bad "停网关失败（--expect-gateway-down 前提）" "$(printf '%s' "$STOP_JSON" | head -c 200)"
+fi
+GATEWAY_DOWN="no"
+for _ in $(seq 1 20); do
+    if ! curl -s -o /dev/null --max-time 2 "$GATEWAY/v1/me"; then GATEWAY_DOWN="yes"; break; fi
+    sleep 0.5
+done
+if [ "$GATEWAY_DOWN" = "yes" ]; then
+    ok "网关端口已不可达"
+else
+    bad "网关仍可达，负例前提不成立" "$GATEWAY"
+fi
+# 负例：停网关 → 临时建探针角色 → 断言 woke:false + wakeError:GATEWAY_DOWN → 清理。
+SMOKE_NEG="$(cd "$REPO" && node scripts/smoke-test.mjs --root "$ROOT" --world "$WORLD" --base "$VM_BASE" --expect-gateway-down 2>&1)"
+NEG_RC=$?
+printf '%s\n' "$SMOKE_NEG" | tail -16
+if [ "$NEG_RC" -eq 0 ]; then
+    ok "冒烟负例通过（不唤醒 + GATEWAY_DOWN + 清理临时角色）"
+else
+    bad "冒烟负例 --expect-gateway-down 失败" "exit=$NEG_RC"
+fi
+
+# 无论负例断言如何都把网关拉回来，后面的路由/安全步骤还要靠它。
+START_JSON="$(api_post /service-start '{"world":"'"$WORLD"'","id":"gateway"}')"
+START_OK="$(printf '%s' "$START_JSON" | jget "'yes' if d.get('ok') else 'no'")"
+if [ "$START_OK" = "yes" ]; then
+    ok "已重新拉起网关（service-start）"
+else
+    bad "重启网关失败" "$(printf '%s' "$START_JSON" | head -c 200)"
+fi
+GATEWAY_UP="no"
+for _ in $(seq 1 20); do
+    CODE="$(curl -s -o /dev/null -w '%{http_code}' --max-time 2 "$GATEWAY/v1/me" 2>/dev/null || true)"
+    case "$CODE" in 200 | 401) GATEWAY_UP="yes"; break ;; esac
+    sleep 0.5
+done
+if [ "$GATEWAY_UP" = "yes" ]; then
+    ok "网关端口恢复监听"
+else
+    bad "网关未恢复监听" "$GATEWAY"
+fi
+# 正例也留在 check.sh：恢复网关后普通冒烟必须照常全过（只读、不建角色）。
+SMOKE_POS="$(cd "$REPO" && node scripts/smoke-test.mjs --root "$ROOT" --world "$WORLD" --base "$VM_BASE" 2>&1)"
+POS_RC=$?
+printf '%s\n' "$SMOKE_POS" | tail -6
+if [ "$POS_RC" -eq 0 ]; then
+    ok "恢复网关后普通冒烟通过"
+else
+    bad "恢复网关后普通冒烟失败" "exit=$POS_RC"
+fi
+
 summary

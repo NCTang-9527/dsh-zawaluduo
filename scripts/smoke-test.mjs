@@ -8,6 +8,8 @@
  *        --base http://127.0.0.1:5617 --token <DSH 页面 token>
  *
  * 只读为主：不建角色、不删数据、不改配置。`--turn` 才会真跑一个回合（会花钱）。
+ * 例外：`--expect-gateway-down` 是 T59 的负例——临时建一个探针角色、断言不唤醒，
+ * 然后立刻停会话并删掉（进回收站），用来验证「网关没起时不能花钱叫人」。
  *
  * 检查分四层，任何一层挂了都能独立看出问题在哪：
  *
@@ -55,6 +57,9 @@ if (flag('help') || flag('h')) {
                     注意：它调的是控制台的 POST /schedule/run，自 T2.6 起是**城主小钟**——
                     **单人、每日配额（默认 3）、不结算**。不给 --agent 就挑第一个居民，
                     这样只花一个人的钱。
+  --expect-gateway-down  T59 负例：网关已停时跑，临时建一个探针角色并断言
+                    woke:false 且 wakeError:GATEWAY_DOWN，随后清理；不调用模型。
+                    网关仍在监听时本模式会失败（先用 /service-stop 停网关）。
   --json            以 JSON 输出结果
   -h, --help        显示本帮助
 
@@ -99,6 +104,7 @@ const reader = arg('reader', 'http://127.0.0.1:8080').replace(/\/+$/, '');
 const cookieArg = arg('cookie', process.env.DSH_COOKIE?.trim() || '');
 const token = arg('token', process.env.DSH_TOKEN?.trim() || (probed && probed.base === base ? probed.token : '') || '');
 const wantTurn = flag('turn');
+const expectGatewayDown = flag('expect-gateway-down');
 const asJson = flag('json');
 
 const CONSOLE = `${base}/dsh-zawaluduo`;
@@ -271,6 +277,68 @@ async function checkServices() {
         }
         const hint = res.status === 401 ? '（匿名 401 是正常的）' : '';
         record(res.status < 500, `${name} 活着`, `${url} → HTTP ${res.status}${hint}`);
+    }
+}
+
+// ---------- T59：网关未起时的建角色负例 ----------
+
+/**
+ * `--expect-gateway-down` 专用：网关必须真的不可达，然后通过控制台 POST /agents
+ * 临时建一个探针角色。T13 的 wakeAgent 在网关 down 时不该叫醒她，所以响应必须同时是
+ * `woke:false` 与 `wakeError:'GATEWAY_DOWN'`。探针角色无论断言成败都要停会话并删掉。
+ *
+ * 不放进普通冒烟：普通模式保持只读、零新建；这个模式由 VM 验收先停网关再调用。
+ */
+async function checkGatewayDown(cookie) {
+    group('2b. 网关未起时建角色（--expect-gateway-down）');
+    if (!cookie) {
+        record(false, '控制台登录（负例）', '需要 --token / --cookie 才能调用 /agents');
+        return;
+    }
+    const probe = await tryFetch(`${gateway}/v1/me`, {}, 3000);
+    if (probe.ok) {
+        record(false, '负例前提：网关已停', `${gateway}/v1/me 仍有 HTTP ${probe.status}——先停网关再跑 --expect-gateway-down`);
+        return;
+    }
+    info('负例前提：网关不可达', probe.error || 'connect failed');
+
+    const tempId = `smoke-gwdown-${Date.now().toString(36)}`;
+    let created = false;
+    try {
+        const res = await tryFetch(`${CONSOLE}/agents`, {
+            method: 'POST',
+            headers: { cookie, 'content-type': 'application/json' },
+            body: JSON.stringify({ world: worldId, id: tempId, name: '冒烟负例' }),
+        }, 60000);
+        if (!res.ok) {
+            record(false, '临时角色请求可达', res.error);
+            return;
+        }
+        created = true; // 有 HTTP 响应就可能已经建了家；无论状态码都走清理
+        record(res.status === 201, '建角色返回 201（数据建好，只是不唤醒）', `HTTP ${res.status}`);
+        const data = res.json || {};
+        record(data.woke === false, 'woke 必须为 false', `woke=${JSON.stringify(data.woke)}`);
+        record(data.wakeError === 'GATEWAY_DOWN', 'wakeError 为 GATEWAY_DOWN',
+            data.wakeError ? `wakeError=${data.wakeError}` : `实际 wakeError=${JSON.stringify(data.wakeError)} error=${JSON.stringify(data.error)}`);
+    }
+    catch (error) {
+        record(false, '负例检查未抛异常', String(error && error.message || error));
+    }
+    finally {
+        if (created) {
+            // 先停会话（如果创建了 DSH 会话），再删临时角色的家与 token；删失败要留红，不能静默留垃圾。
+            await tryFetch(`${CONSOLE}/agent-stop`, {
+                method: 'POST',
+                headers: { cookie, 'content-type': 'application/json' },
+                body: JSON.stringify({ world: worldId, agent: tempId }),
+            }, 15000);
+            const removed = await tryFetch(`${CONSOLE}/agent?world=${encodeURIComponent(worldId)}&agent=${encodeURIComponent(tempId)}&confirm=${encodeURIComponent(tempId)}`, {
+                method: 'DELETE',
+                headers: { cookie },
+            }, 15000);
+            record(removed.ok && removed.status === 200, '清理临时负例角色',
+                removed.ok ? `HTTP ${removed.status} ${tempId}` : (removed.error || `HTTP ${removed.status}`));
+        }
     }
 }
 
@@ -467,13 +535,20 @@ async function main() {
             .filter((id) => !onlyAgent || id === onlyAgent)
         : [];
 
-    await checkServices();
-    if (agents.length)
-        await checkGatewayAuth(agents);
+    if (expectGatewayDown) {
+        // T59：负例只验「网关没起时不唤醒」；不跑服务端口/鉴权/身份/回合等正常模式断言。
+        const cookie = await consoleLogin();
+        await checkGatewayDown(cookie);
+    }
+    else {
+        await checkServices();
+        if (agents.length)
+            await checkGatewayAuth(agents);
 
-    const cookie = await consoleLogin();
-    await checkIdentity(cookie, agents);
-    await checkTurn(cookie, agents);
+        const cookie = await consoleLogin();
+        await checkIdentity(cookie, agents);
+        await checkTurn(cookie, agents);
+    }
 
     const failed = results.filter((item) => !item.ok);
     const passed = results.length - failed.length;
