@@ -444,13 +444,17 @@ export function archiveOldRosters({ root, keepDays = DEFAULT_ROSTER_KEEP_DAYS, n
  * @param {object} [input.legacy]    旧 slots.json 内容
  * @param {number} [input.plannedBeats] 计划钟数
  * @param {number} [input.recentLimit] 历史天数
+ * @param {number} [input.now]         T51：算「最近 24h 死信」的毫秒时间戳（测试注入；默认 Date.now()）
  */
-export function buildRosterView({ root, day, worlds, legacy, plannedBeats, recentLimit = 14 }) {
+export function buildRosterView({ root, day, worlds, legacy, plannedBeats, recentLimit = 14, now = Date.now() }) {
     const legacyAll = legacy && typeof legacy === 'object' ? legacy : {};
+    const nowMs = Number.isFinite(Number(now)) ? Number(now) : Date.now();
+    const recentCutoff = nowMs - 24 * 60 * 60 * 1000;
     const out = {};
     for (const world of worlds ?? []) {
         const roster = loadRoster(root, world, day);
         const beats = listBeats(roster);
+        const allDead = loadDeadLetters(root, world);
         out[world] = {
             day,
             // 当天有记录的拍；没有就是 null——「没跑过」和「跑了但没记」要能分开
@@ -466,7 +470,13 @@ export function buildRosterView({ root, day, worlds, legacy, plannedBeats, recen
             plannedBeats: Number.isFinite(plannedBeats) ? plannedBeats : 0,
             recentDays: recentRosterDays(root, world, recentLimit),
             // 死信跨天存在，这里按 day 过滤出当天的
-            deadLetters: loadDeadLetters(root, world).filter((item) => item && item.day === day),
+            deadLetters: allDead.filter((item) => item && item.day === day),
+            // T51：控制台「运行」死信面板要看最近 24h 列表与累计条数；老的 deadLetters 保持「当天」口径不变。
+            deadLettersRecent: allDead.filter((item) => {
+                const at = Date.parse(item && item.at ? item.at : '');
+                return Number.isFinite(at) && at >= recentCutoff && at <= nowMs;
+            }),
+            deadLettersTotal: allDead.length,
         };
     }
     return { day, worlds: out };

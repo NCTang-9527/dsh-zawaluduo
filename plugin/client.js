@@ -1378,6 +1378,45 @@ animation:none}
                 h('div', { className: 'zw-meta' }, `服务 ${running}/${list.length} 在跑，都是 detached 子进程，DSH 退出不会带走`));
         }
 
+        /**
+         * T51 死信与故障卡（Runtime 页）。
+         * 死信列表来自 GET /roster 的 deadLettersRecent（最近 24h）；累计数是 deadLettersTotal；
+         * 「系统故障」读 GET /health 的 faults（与 doctor/health 同一份），空数组才显示「正常」。
+         * 每条死信用原生 details 一键展开完整记录；不提供删除/重放，只读。
+         */
+        function RuntimeDeadLetters({ state }) {
+            const info = state || {};
+            const recent = Array.isArray(info.recent) ? info.recent : [];
+            const faults = Array.isArray(info.faults) ? info.faults : [];
+            const loading = Boolean(info.loading);
+            const faultText = faults.length
+                ? `${faults.length} 项待处理`
+                : (info.healthOk === true ? '正常' : (loading ? '读取中…' : (info.healthOk === false ? '异常' : '读取失败')));
+            return h('div', { className: 'zw-card' },
+                h('div', { className: 'zw-label' }, '死信与故障'),
+                h('div', { className: 'zw-meta' }, `最近 24 小时 ${recent.length} 条死信 · 累计 ${Number(info.total) || 0} 条`),
+                h('div', { className: 'zw-meta', role: 'status' }, `系统故障：${faultText}`),
+                (info.errors || []).map((message, index) => h('p', { key: `e${index}`, className: 'zw-error', role: 'alert' }, message)),
+                faults.length
+                    ? h('div', { className: 'zw-list' }, faults.map((fault, index) => h('div', { key: `${fault.key || 'fault'}-${index}`, className: 'zw-item plain' },
+                        h('div', { className: 'zw-row' },
+                            h('span', null, fault.key || 'fault'),
+                            h('span', { className: 'zw-meta' }, fmt(fault.at))),
+                        fault.text ? h('div', { className: 'zw-meta' }, fault.text) : null)))
+                    : null,
+                recent.length
+                    ? h('div', { className: 'zw-list' }, recent.map((item, index) => h('details', {
+                        key: `${item.at || ''}-${item.agent || ''}-${item.slotKey || index}`,
+                        className: 'zw-item plain',
+                    },
+                        h('summary', null, `${fmt(item.at)} · ${item.agent || '?'} · ${item.slotKey || item.slot || '?'} · ${item.error || item.code || 'unknown'}`),
+                        h('pre', {
+                            className: 'zw-pre',
+                            style: { border: '1px solid var(--line)', borderRadius: 10, padding: '10px 12px', marginTop: 8, maxHeight: 240, overflow: 'auto', whiteSpace: 'pre-wrap' },
+                        }, JSON.stringify(item, null, 2)))))
+                    : (loading ? h('p', { className: 'zw-meta' }, '读取中…') : h('p', { className: 'zw-meta' }, '最近 24 小时没有死信。')));
+        }
+
         /** 世界总览：只有世界内容（成员 / 设定 / 房间 / 相册 / 世界信息） */
         function WorldOverview({ worldData, onScreen, onNewWorld }) {
             const agents = worldData.agents || [];
@@ -1817,6 +1856,7 @@ animation:none}
             const [loading, setLoading] = React.useState(true);
             const [busy, setBusy] = React.useState(false);
             const [note, setNote] = React.useState('');
+            const [ops, setOps] = React.useState({ loading: true, recent: [], total: 0, faults: [], healthOk: null, errors: [] });
 
             const load = React.useCallback(async () => {
                 try {
@@ -1830,6 +1870,30 @@ animation:none}
                 finally {
                     setLoading(false);
                 }
+                // T51：死信与 /health.faults 各自容错，一个读不到不把服务卡拖红。
+                const [rosterResult, healthResult] = await Promise.allSettled([api('/roster', { world }), api('/health')]);
+                const errors = [];
+                let recent = [];
+                let total = 0;
+                let faults = [];
+                let healthOk = null;
+                if (rosterResult.status === 'fulfilled') {
+                    const view = (rosterResult.value && rosterResult.value.worlds && rosterResult.value.worlds[world]) || {};
+                    recent = Array.isArray(view.deadLettersRecent) ? view.deadLettersRecent : [];
+                    total = Number(view.deadLettersTotal) || 0;
+                }
+                else {
+                    errors.push('死信读取失败：' + String((rosterResult.reason && rosterResult.reason.message) || rosterResult.reason));
+                }
+                if (healthResult.status === 'fulfilled') {
+                    const health = healthResult.value || {};
+                    faults = Array.isArray(health.faults) ? health.faults : [];
+                    healthOk = typeof health.ok === 'boolean' ? health.ok : null;
+                }
+                else {
+                    errors.push('健康检查读取失败：' + String((healthResult.reason && healthResult.reason.message) || healthResult.reason));
+                }
+                setOps({ loading: false, recent, total, faults, healthOk, errors });
             }, [world, setError]);
 
             React.useEffect(() => { load(); }, [load]);
@@ -1890,7 +1954,8 @@ animation:none}
                             : h('button', { className: 'zw-btn primary', onClick: () => runWorld('start'), disabled: busy }, busy ? '启动中…' : '开始世界')),
                     h('div', { className: 'zw-meta' }, '开始只起服务，不唤醒角色；唤醒在角色页，会真的发消息、花 token。'),
                     note ? h('p', { className: 'zw-error', role: 'alert' }, note) : null,
-                    loading ? h('p', { className: 'zw-meta' }, '读取中…') : h(ServiceList, { services, busy, onAction: serviceAction })));
+                    loading ? h('p', { className: 'zw-meta' }, '读取中…') : h(ServiceList, { services, busy, onAction: serviceAction })),
+                h(RuntimeDeadLetters, { state: ops }));
         }
 
         /** 设置：不属于世界的全局项（根目录、默认模型） */

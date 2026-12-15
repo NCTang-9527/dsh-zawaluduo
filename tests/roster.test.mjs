@@ -521,3 +521,42 @@ test('死信链路：补跑用尽 → 落死信 → 视图里当天看得到', (
     finally { w.cleanup(); }
 });
 
+// ---------- T51：Runtime 死信面板的聚合口径 ----------
+
+test('T51 buildRosterView：deadLettersRecent 只收最近 24h，deadLettersTotal 是累计条数', () => {
+    const w = makeRoot();
+    try {
+        const now = Date.parse('2026-12-15T12:00:00.000Z');
+        const iso = (ms) => new Date(ms).toISOString();
+        fileDeadLetter(w.root, 'default', { at: iso(now - 60 * 60 * 1000), day: '2026-12-15', slotKey: 'recent-1h', agent: 'a', error: 'fault-injected' });
+        fileDeadLetter(w.root, 'default', { at: iso(now - 24 * 60 * 60 * 1000), day: '2026-12-14', slotKey: 'boundary-24h', agent: 'b', error: 'timeout' });
+        fileDeadLetter(w.root, 'default', { at: iso(now - 25 * 60 * 60 * 1000), day: '2026-12-14', slotKey: 'old-25h', agent: 'c', error: 'old' });
+        fileDeadLetter(w.root, 'default', { at: iso(now + 1), day: '2026-12-15', slotKey: 'future', agent: 'd', error: 'bad-clock' });
+        fileDeadLetter(w.root, 'default', { at: iso(now - 2 * 60 * 60 * 1000), day: '2026-12-15', slotKey: 'recent-2h', agent: 'e', error: 'fault-injected' });
+
+        const world = buildRosterView({ root: w.root, day: '2026-12-15', worlds: ['default'], now }).worlds.default;
+        assert.equal(world.deadLettersTotal, 5, '累计包括所有记录（含超过 24h 的旧信）');
+        assert.deepEqual(world.deadLettersRecent.map((item) => item.slotKey), ['recent-1h', 'boundary-24h', 'recent-2h'],
+            '恰好 24h 的边界算最近，超过 24h 与未来时间不算');
+        assert.deepEqual(world.deadLetters.map((item) => item.slotKey), ['recent-1h', 'future', 'recent-2h'], '老的 deadLetters 仍是当天口径，不破坏旧调用方');
+        assert.deepEqual(world.deadLettersRecent[0], {
+            at: iso(now - 60 * 60 * 1000), day: '2026-12-15', slotKey: 'recent-1h', agent: 'a', error: 'fault-injected',
+        }, '列表保留完整记录（含 at/agent/slotKey/error）供面板展开');
+    }
+    finally { w.cleanup(); }
+});
+
+test('T51 buildRosterView：没有死信或坏 at 时 recent 为空、total 仍计条数，不抛', () => {
+    const w = makeRoot();
+    try {
+        let world = buildRosterView({ root: w.root, day: DAY, worlds: ['default'], now: Date.parse('2026-12-15T12:00:00Z') }).worlds.default;
+        assert.deepEqual(world.deadLettersRecent, []);
+        assert.equal(world.deadLettersTotal, 0);
+        fileDeadLetter(w.root, 'default', { at: 'not-a-date', day: DAY, agent: 'bad-clock', slotKey: 'x' });
+        world = buildRosterView({ root: w.root, day: DAY, worlds: ['default'], now: Date.parse('2026-12-15T12:00:00Z') }).worlds.default;
+        assert.deepEqual(world.deadLettersRecent, [], '坏时间不冒充最近 24h');
+        assert.equal(world.deadLettersTotal, 1);
+        assert.equal(world.deadLetters.length, 1, '当天口径仍能看到它');
+    }
+    finally { w.cleanup(); }
+});

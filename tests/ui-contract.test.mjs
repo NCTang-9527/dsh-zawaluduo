@@ -68,3 +68,29 @@ test('T55：建筑卡只读——不调用 /map 或写接口，只有一个「�
     assert.equal((block.match(/onClick:/g) || []).length, 1, '只有返回按钮，没有编辑/保存按钮');
     assert.match(block, /worldData\.places/);
 });
+
+test('T51：Runtime 页读 /roster 的最近 24h/累计死信，并读 /health.faults', () => {
+    assert.ok(client.includes("api('/roster', { world })"));
+    assert.ok(client.includes("api('/health')"));
+    assert.ok(client.includes('deadLettersRecent'));
+    assert.ok(client.includes('deadLettersTotal'));
+    assert.ok(client.includes('healthOk'));
+    assert.ok(client.includes('系统故障：${faultText}'));
+    assert.ok(client.includes("info.healthOk === true ? '正常'"));
+});
+
+test('T51：Runtime 死信卡每条可一键展开完整记录，空 faults 才显示正常', () => {
+    const start = client.indexOf('function RuntimeDeadLetters(');
+    const end = client.indexOf('/** 世界总览：', start);
+    assert.ok(start > 0 && end > start);
+    const block = client.slice(start, end);
+    assert.ok(block.includes("h('details'"));
+    assert.ok(block.includes("h('summary'"));
+    assert.ok(block.includes('JSON.stringify(item, null, 2)'));
+    assert.ok(block.includes('最近 24 小时 ${recent.length} 条死信 · 累计 ${Number(info.total) || 0} 条'));
+    assert.ok(block.includes('最近 24 小时没有死信'));
+    assert.ok(block.includes('faults.length') && block.includes('fault.key'));
+    const runtime = client.slice(client.indexOf('function WorldRuntime('), client.indexOf('function WorldConfig('));
+    assert.ok(runtime.includes('h(RuntimeDeadLetters, { state: ops })'), 'Runtime 页真的挂上了卡片');
+    assert.ok(runtime.includes("Promise.allSettled([api('/roster', { world }), api('/health')])"), '两个只读接口容错读取');
+});
