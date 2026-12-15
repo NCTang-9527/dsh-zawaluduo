@@ -10,6 +10,7 @@ import assert from 'node:assert/strict';
 import {
     NEVER_PROBE, READ_POSTS, READ_ROUTES, fillParams, staticCheck,
 } from '../scripts/route-probe.mjs';
+import { PUBLIC_ROUTES, ROUTE_PATHS, ROUTE_PREFIX, routeKnown } from '../plugin/routes.mjs';
 
 test('T57 死路由清理：READ_ROUTES 不再列 /settings、/spend、/usage', () => {
     const probed = new Set([...READ_ROUTES.map((r) => r.path), ...READ_POSTS.map((r) => r.path)]);
@@ -50,4 +51,23 @@ test('T57 路由清单：只读探针不含写 POST，READ_POSTS 当前为空', 
     assert.deepEqual(READ_POSTS, []);
     assert.equal(READ_ROUTES.length, 26);
     assert.ok(READ_ROUTES.every((route) => typeof route.path === 'string' && route.path.startsWith('/')));
+});
+
+test('T57 plugin/routes.mjs：48 条清单与源码声明完全一致，没有多也没有少', () => {
+    const { declared, unregistered, stale } = staticCheck();
+    assert.equal(ROUTE_PREFIX, '/dsh-zawaluduo');
+    assert.equal(ROUTE_PATHS.length, 48);
+    assert.deepEqual([...ROUTE_PATHS].sort(), declared);
+    assert.deepEqual(unregistered, []);
+    assert.deepEqual(stale, []);
+    assert.deepEqual(PUBLIC_ROUTES, ['/health']);
+    for (const route of READ_ROUTES)
+        assert.equal(routeKnown(route.path), true, `探针路径 ${route.path} 应在 routes.mjs 登记`);
+    assert.equal(routeKnown('/not-a-route'), false);
+});
+
+test('T57 staticCheck：源码出现未登记 routes.mjs 的新路径会报 unregistered', () => {
+    const result = staticCheck("if (path === '/health') {}\nif (path === '/brand-new') {}\n");
+    assert.deepEqual(result.unregistered, ['/brand-new']);
+    assert.ok(result.stale.length > 0, '源码里没有的已登记路径会报 stale');
 });

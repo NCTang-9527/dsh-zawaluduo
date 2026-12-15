@@ -22,6 +22,7 @@
 import { readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { ROUTE_PATHS } from '../plugin/routes.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO = resolve(HERE, '..');
@@ -121,7 +122,10 @@ export function staticCheck(sourceText) {
             .filter((part) => /^\/[\w/-]+$/.test(part)),
     );
     const missing = [...declared].filter((p) => !probed.has(p) && !knownNevers.test(p) && !neverPaths.has(p));
-    return { declared: [...declared].sort(), probed, missing };
+    // T57：源码新增路径还必须登记 plugin/routes.mjs；否则探针能过、路由清单会漂。
+    const unregistered = [...declared].filter((p) => !ROUTE_PATHS.includes(p)).sort();
+    const stale = ROUTE_PATHS.filter((p) => !declared.has(p));
+    return { declared: [...declared].sort(), probed, missing, unregistered, stale };
 }
 
 export function fillParams(params, ctx) {
@@ -219,13 +223,19 @@ if (IS_MAIN) {
         process.exit(await runProbe(ctx));
     }
 
-    const { declared, missing } = staticCheck();
+    const { declared, missing, unregistered, stale } = staticCheck();
     process.stdout.write(`源码里的路由：${declared.length} 个\n`);
     if (missing.length) {
         process.stdout.write(`✗ 有 ${missing.length} 个路由既没进只读探针、也不在「千万别打」的清单里：\n`);
         for (const path of missing)
             process.stdout.write(`  ${path}\n`);
         process.stdout.write('\n要么把只读的加进 READ_ROUTES / READ_POSTS，要么把写操作的加进 NEVER_PROBE 并写明原因。\n');
+        process.exit(1);
+    }
+    if (unregistered.length || stale.length) {
+        process.stdout.write('✗ 源码与 plugin/routes.mjs 的路径清单不一致：\n');
+        for (const path of unregistered) process.stdout.write(`  源码有、清单没有：${path}\n`);
+        for (const path of stale) process.stdout.write(`  清单有、源码没有：${path}\n`);
         process.exit(1);
     }
     process.stdout.write('✓ 路由对账：每个路由要么被只读探针覆盖，要么明确列在「千万别打」里\n');
