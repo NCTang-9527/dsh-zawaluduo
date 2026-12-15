@@ -58,7 +58,7 @@ import { mergeCityLordSection } from './lib/citylord.mjs';
 import { debtLine, mergeRulesSection } from './lib/rules.mjs';
 import { placesForOverview } from './lib/world-places.mjs';
 import { autoRoads } from './lib/map-layout.mjs';
-import { applyAgentModel, applyBrowseMkdir, applyConfigModel, applyRootConfig, buildAgentStatusResponse, buildAgentWorldResponse, buildAuditResponse, buildCheckpointResponse, buildConfigPayload, buildDiaryResponse, buildHealthPayload, buildModelsPayload, buildServicesResponse, buildSessionHealthResponse, buildTimeResponse, buildWorldResponse, buildWorldsResponse, handleClockRun } from './routes.mjs';
+import { applyAgentModel, applyBrowseMkdir, applyConfigModel, applyPostCreate, applyRootConfig, buildAgentStatusResponse, buildAgentWorldResponse, buildAuditResponse, buildCheckpointResponse, buildConfigPayload, buildDiaryResponse, buildHealthPayload, buildModelsPayload, buildServicesResponse, buildSessionHealthResponse, buildTimeResponse, buildWorldResponse, buildWorldsResponse, handleClockRun } from './routes.mjs';
 import { externalChannel, primaryAgentOf } from './lib/primary.mjs';
 import {
     SUMMARY_KINDS, buildTurnFacts, packForPrompt, readSummaryForPrompt, renderTurnSummary,
@@ -6569,13 +6569,8 @@ export function apply(ctx) {
                         sendJson(res, 400, { error: 'bad json' });
                         return;
                     }
-                    const text = String(body.text ?? '').trim();
-                    if (!text || text.length > 4000) {
-                        sendJson(res, 400, { error: 'text must be 1..4000' });
-                        return;
-                    }
-                    appendPost(world, agent, text, typeof body.source === 'string' ? body.source : 'guest');
-                    sendJson(res, 201, { ok: true, posts: readPosts(world, agent) });
+                    const result = applyPostCreate({ agent, body, validId, appendPost, readPosts, world });
+                    sendJson(res, result.status, result.body);
                     return;
                 }
                 if (path.startsWith('/posts/') && method === 'DELETE') {

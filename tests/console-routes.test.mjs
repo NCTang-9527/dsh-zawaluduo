@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import { join } from 'node:path';
 
 import {
-    applyAgentModel, applyBrowseMkdir, applyConfigModel, applyRootConfig, buildAgentStatusResponse, buildAgentWorldResponse, buildAuditResponse, buildCheckpointResponse, buildConfigPayload, buildDiaryResponse, buildHealthPayload, buildModelsPayload, buildServicesResponse, buildSessionHealthResponse, buildTimeResponse, buildWorldResponse, buildWorldsResponse, handleClockRun,
+    applyAgentModel, applyBrowseMkdir, applyConfigModel, applyPostCreate, applyRootConfig, buildAgentStatusResponse, buildAgentWorldResponse, buildAuditResponse, buildCheckpointResponse, buildConfigPayload, buildDiaryResponse, buildHealthPayload, buildModelsPayload, buildServicesResponse, buildSessionHealthResponse, buildTimeResponse, buildWorldResponse, buildWorldsResponse, handleClockRun,
 } from '../plugin/routes.mjs';
 
 const NOW = Date.parse('2026-12-15T12:00:00Z');
@@ -579,4 +579,39 @@ test('T57 GET /diary：合法 agent 读到正文 → 200 {date,text}', () => {
     });
     assert.deepEqual(result, { status: 200, body: { date: '2026-12-15', text: '# 日记\n今天很安静。' } });
     assert.deepEqual(seen, [['w1', 'alice', '2026-12-15']]);
+});
+
+function postDeps(overrides = {}) {
+    const appended = [];
+    return {
+        appended,
+        deps: {
+            agent: 'alice', body: { text: ' 你好 ', source: 'console' }, validId: (v) => /^[\w.-]+$/.test(v), world: 'w1',
+            appendPost: (...args) => appended.push(args), readPosts: () => [{ index: 0, text: '你好' }], ...overrides,
+        },
+    };
+}
+
+test('T57 POST /posts：非法 agent / 空文本 / 超4000 → 400，不追加', () => {
+    for (const [override, error] of [
+        [{ agent: '../bad' }, 'agent required'],
+        [{ body: { text: '   ' } }, 'text must be 1..4000'],
+        [{ body: { text: 'x'.repeat(4001) } }, 'text must be 1..4000'],
+    ]) {
+        const { deps, appended } = postDeps(override);
+        const result = applyPostCreate(deps);
+        assert.equal(result.status, 400);
+        assert.equal(result.body.error, error);
+        assert.equal(appended.length, 0);
+    }
+});
+
+test('T57 POST /posts：trim 正文、默认 source guest、显式 source 透传；201 回最新列表', () => {
+    const { deps, appended } = postDeps();
+    const result = applyPostCreate(deps);
+    assert.deepEqual(result, { status: 201, body: { ok: true, posts: [{ index: 0, text: '你好' }] } });
+    assert.deepEqual(appended, [['w1', 'alice', '你好', 'console']]);
+    const guest = postDeps({ body: { text: '嗨' } });
+    applyPostCreate(guest.deps);
+    assert.deepEqual(guest.appended, [['w1', 'alice', '嗨', 'guest']]);
 });

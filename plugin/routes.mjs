@@ -413,3 +413,14 @@ export function buildDiaryResponse({ date, agent, validId, readDiary, world }) {
         return { status: 404, body: { error: 'no diary' } };
     return { status: 200, body: { date, text } };
 }
+
+/** POST /posts：agent 校验、1–4000 字校验、追加说说并回最新列表（副作用注入）。 */
+export function applyPostCreate({ agent, body, validId, appendPost, readPosts, world }) {
+    if (!validId(agent))
+        return { status: 400, body: { error: 'agent required' } };
+    const text = String(body.text ?? '').trim();
+    if (!text || text.length > 4000)
+        return { status: 400, body: { error: 'text must be 1..4000' } };
+    appendPost(world, agent, text, typeof body.source === 'string' ? body.source : 'guest');
+    return { status: 201, body: { ok: true, posts: readPosts(world, agent) } };
+}
