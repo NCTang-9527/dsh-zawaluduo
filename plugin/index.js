@@ -56,6 +56,7 @@ import {
 } from './lib/clockface.mjs';
 import { mergeCityLordSection } from './lib/citylord.mjs';
 import { debtLine, mergeRulesSection } from './lib/rules.mjs';
+import { placesForOverview } from './lib/world-places.mjs';
 import { externalChannel, primaryAgentOf } from './lib/primary.mjs';
 import {
     SUMMARY_KINDS, buildTurnFacts, packForPrompt, readSummaryForPrompt, renderTurnSummary,
@@ -5461,10 +5462,20 @@ export function apply(ctx) {
                     return;
                 }
                 if (path === '/map' && method === 'GET') {
+                    // T52 第 1 步：/map 在全局 ?world= 校验之前，必须自己挡一次。
+                    // 空 world 会让 layoutWorldDir 抛 BAD_WORLD 变成 500；地图屏实际需要的是 400。
+                    if (!validId(world)) {
+                        sendJson(res, 400, { error: 'world required' });
+                        return;
+                    }
                     sendJson(res, 200, { map: readJsonSafe(worldPath(world, 'map.json')) ?? null });
                     return;
                 }
                 if (path === '/map' && method === 'POST') {
+                    if (!validId(world)) {
+                        sendJson(res, 400, { error: 'world required' });
+                        return;
+                    }
                     let body;
                     try {
                         body = await readBody(req);
@@ -6382,12 +6393,15 @@ export function apply(ctx) {
                     // 服务走 /services，相册走 /album，模型走 /config。
                     const agents = listAgents(world);
                     const files = worldFileList(world);
+                    // T55：总览建筑卡只读 id/name/kind，不依赖可能坏掉的 /map 编辑路由。
+                    const places = placesForOverview(readJsonSafe(worldPath(world, 'map.json')));
                     sendJson(res, 200, {
                         ...worldMeta(world),
                         agents,
                         lore: files.lore,
                         roomDocs: files.roomDocs,
                         worldDoc: worldDocInfo(world),
+                        places,
                     });
                     return;
                 }

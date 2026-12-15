@@ -543,8 +543,8 @@ animation:none}
             });
         }
 
-        function post(path, body) {
-            return api(path, {}, {
+        function post(path, body, params) {
+            return api(path, params || {}, {
                 method: 'POST',
                 headers: { 'content-type': 'application/json', accept: 'application/json' },
                 body: JSON.stringify(body || {}),
@@ -1382,12 +1382,14 @@ animation:none}
         function WorldOverview({ worldData, onScreen, onNewWorld }) {
             const agents = worldData.agents || [];
             const room = worldData.roomDocs || [];
+            const places = Array.isArray(worldData.places) ? worldData.places : [];
             const sections = [
                 { key: 'settings', label: '世界设定', detail: `${(worldData.lore || []).length} 份设定 · 主文件${worldData.worldDoc && worldData.worldDoc.exists ? '已写' : '待补'}` },
                 { key: 'room', label: '房间', detail: `${room.length} 份` },
                 { key: 'album', label: '公共相册', detail: '点开看' },
                 { key: 'chronicle', label: '编年史', detail: '按天记录大事' },
-                { key: 'map', label: '地图', detail: `${(worldData.places || []).length || '—'} 个地点` },
+                { key: 'buildings', label: '建筑', detail: `${places.length} 个地点 · 自定义地图开发中` },
+                { key: 'map', label: '地图', detail: `${places.length} 个地点` },
             ];
             return h('div', { className: 'zw-pane' },
                 h('div', { className: 'zw-card' },
@@ -1633,6 +1635,23 @@ animation:none}
                         }, state.text || '（这一天还没有记录）')));
         }
 
+        /** 建筑卡（T55）：只读地点列表，不提供编辑；数据来自 GET /world 的 places，不依赖 /map。 */
+        function WorldBuildings({ worldData, onBack }) {
+            const places = Array.isArray(worldData.places) ? worldData.places : [];
+            const kindName = (kind) => ({ home: '家', shop: '店铺', workplace: '工作场所', scenery: '风景' }[kind] || kind || '其他');
+            return h('div', { className: 'zw-pane' },
+                h('div', { className: 'zw-bar' }, h('button', { className: 'zw-btn', onClick: onBack }, '← 总览')),
+                h('div', { className: 'zw-card' },
+                    h('div', { className: 'zw-label' }, '建筑'),
+                    h('div', { className: 'zw-meta' }, `${places.length} 个地点 · 自定义地图开发中`),
+                    places.length
+                        ? h('div', { className: 'zw-list' }, places.map((place) => h('div', { key: place.id, className: 'zw-item plain' },
+                            h('div', { className: 'zw-row' },
+                                h('span', null, place.name || place.id),
+                                h('span', { className: 'zw-meta' }, `${place.id} · ${kindName(place.kind)}`)))))
+                        : h('p', { className: 'zw-meta' }, '还没有地点；第一次有人行动时会自动生成。')));
+        }
+
         /** 地图：地点 + 道路（列表式，不做可视化）。 */
         function WorldMap({ world, onBack, setError }) {
             const [state, setState] = React.useState({ loading: true, places: [], roads: [], start: '' });
@@ -1643,7 +1662,7 @@ animation:none}
 
             const load = async () => {
                 try {
-                    const json = await api('/map');
+                    const json = await api('/map', { world });
                     const map = json.map || { places: [], roads: [] };
                     setState({ loading: false, places: map.places || [], roads: map.roads || [], start: map.start || '' });
                 }
@@ -1657,7 +1676,7 @@ animation:none}
             const save = async (places, roads) => {
                 setBusy(true); setNote('');
                 try {
-                    const json = await post('/map', { places, roads, start: state.start || (places[0] && places[0].id) });
+                    const json = await post('/map', { places, roads, start: state.start || (places[0] && places[0].id) }, { world });
                     setState({ ...state, places, roads });
                     setNote(`已保存：${json.places} 个地点、${json.roads} 条路`);
                 }
@@ -2736,6 +2755,12 @@ animation:none}
                         world,
                         onBack: () => setScreen('overview'),
                         setError,
+                    });
+                }
+                if (screen === 'buildings') {
+                    return h(WorldBuildings, {
+                        worldData,
+                        onBack: () => setScreen('overview'),
                     });
                 }
                 if (screen === 'map') {
