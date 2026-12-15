@@ -58,7 +58,7 @@ import { mergeCityLordSection } from './lib/citylord.mjs';
 import { debtLine, mergeRulesSection } from './lib/rules.mjs';
 import { placesForOverview } from './lib/world-places.mjs';
 import { autoRoads } from './lib/map-layout.mjs';
-import { applyAgentModel, applyBrowseMkdir, applyConfigModel, applyRootConfig, buildAgentStatusResponse, buildAgentWorldResponse, buildConfigPayload, buildHealthPayload, buildModelsPayload, buildServicesResponse, buildTimeResponse, buildWorldResponse } from './routes.mjs';
+import { applyAgentModel, applyBrowseMkdir, applyConfigModel, applyRootConfig, buildAgentStatusResponse, buildAgentWorldResponse, buildConfigPayload, buildHealthPayload, buildModelsPayload, buildServicesResponse, buildTimeResponse, buildWorldResponse, handleClockRun } from './routes.mjs';
 import { externalChannel, primaryAgentOf } from './lib/primary.mjs';
 import {
     SUMMARY_KINDS, buildTurnFacts, packForPrompt, readSummaryForPrompt, renderTurnSummary,
@@ -5120,10 +5120,9 @@ export function apply(ctx) {
                     return;
                 }
                 if (path === '/clock/run' && method === 'POST') {
-                    // T2.8：手动开钟会真花钱，留痕
-                    auditGenesis(ctx, { action: 'clock.run', world: url.searchParams.get('world') || null });
-                    const result = await runClock(ctx, { force: true });
-                    sendJson(res, result.ok === false ? 409 : 200, result);
+                    // T57：审计+开钟+状态码抽到 routes.mjs#handleClockRun。
+                    const result = await handleClockRun({ world: url.searchParams.get('world') || null, auditGenesis, ctx, runClock });
+                    sendJson(res, result.status, result.body);
                     return;
                 }
                 // T2.9：会话健康。只报告、不自动修——该人工处理的那几个要看得见。

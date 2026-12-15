@@ -338,3 +338,10 @@ export function buildWorldResponse({
 export async function buildServicesResponse({ world, serviceStates }) {
     return { status: 200, body: { services: await serviceStates(world) } };
 }
+
+/** POST /clock/run：手动开钟必留审计；result.ok===false → 409，否则 200。 */
+export async function handleClockRun({ world, auditGenesis, ctx, runClock }) {
+    auditGenesis(ctx, { action: 'clock.run', world: world || null });
+    const result = await runClock(ctx, { force: true });
+    return { status: result.ok === false ? 409 : 200, body: result };
+}

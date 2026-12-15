@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import { join } from 'node:path';
 
 import {
-    applyAgentModel, applyBrowseMkdir, applyConfigModel, applyRootConfig, buildAgentStatusResponse, buildAgentWorldResponse, buildConfigPayload, buildHealthPayload, buildModelsPayload, buildServicesResponse, buildTimeResponse, buildWorldResponse,
+    applyAgentModel, applyBrowseMkdir, applyConfigModel, applyRootConfig, buildAgentStatusResponse, buildAgentWorldResponse, buildConfigPayload, buildHealthPayload, buildModelsPayload, buildServicesResponse, buildTimeResponse, buildWorldResponse, handleClockRun,
 } from '../plugin/routes.mjs';
 
 const NOW = Date.parse('2026-12-15T12:00:00Z');
@@ -449,4 +449,26 @@ test('T57 GET /services：异步 serviceStates 原样包进 services，world 正
     });
     assert.deepEqual(result, { status: 200, body: { services: [{ id: 'gateway', status: 'running' }] } });
     assert.deepEqual(seen, ['w1']);
+});
+
+test('T57 POST /clock/run：成功前先记审计（world 空归一 null），force:true，回200', async () => {
+    const audits = [];
+    const calls = [];
+    const result = await handleClockRun({
+        world: '', auditGenesis: (ctx, entry) => audits.push({ ctx, entry }), ctx: { marker: 1 },
+        runClock: async (ctx, options) => { calls.push({ ctx, options }); return { ok: true, results: [] }; },
+    });
+    assert.deepEqual(audits, [{ ctx: { marker: 1 }, entry: { action: 'clock.run', world: null } }]);
+    assert.deepEqual(calls, [{ ctx: { marker: 1 }, options: { force: true } }]);
+    assert.deepEqual(result, { status: 200, body: { ok: true, results: [] } });
+});
+
+test('T57 POST /clock/run：runClock 返回 ok:false → 409，body 原样；world 传入审计', async () => {
+    const audits = [];
+    const result = await handleClockRun({
+        world: 'w1', auditGenesis: (ctx, entry) => audits.push(entry), ctx: {},
+        runClock: async () => ({ ok: false, error: 'BUDGET' }),
+    });
+    assert.deepEqual(audits, [{ action: 'clock.run', world: 'w1' }]);
+    assert.deepEqual(result, { status: 409, body: { ok: false, error: 'BUDGET' } });
 });
