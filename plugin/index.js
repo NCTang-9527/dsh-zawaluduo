@@ -58,7 +58,7 @@ import { mergeCityLordSection } from './lib/citylord.mjs';
 import { debtLine, mergeRulesSection } from './lib/rules.mjs';
 import { placesForOverview } from './lib/world-places.mjs';
 import { autoRoads } from './lib/map-layout.mjs';
-import { applyAgentModel, applyBrowseMkdir, applyConfigModel, applyRootConfig, buildAgentStatusResponse, buildAgentWorldResponse, buildAuditResponse, buildCheckpointResponse, buildConfigPayload, buildHealthPayload, buildModelsPayload, buildServicesResponse, buildSessionHealthResponse, buildTimeResponse, buildWorldResponse, handleClockRun } from './routes.mjs';
+import { applyAgentModel, applyBrowseMkdir, applyConfigModel, applyRootConfig, buildAgentStatusResponse, buildAgentWorldResponse, buildAuditResponse, buildCheckpointResponse, buildConfigPayload, buildHealthPayload, buildModelsPayload, buildServicesResponse, buildSessionHealthResponse, buildTimeResponse, buildWorldResponse, buildWorldsResponse, handleClockRun } from './routes.mjs';
 import { externalChannel, primaryAgentOf } from './lib/primary.mjs';
 import {
     SUMMARY_KINDS, buildTurnFacts, packForPrompt, readSummaryForPrompt, renderTurnSummary,
@@ -6200,11 +6200,7 @@ export function apply(ctx) {
                 }
                 if (path === '/worlds' && method === 'GET') {
                     // 世界列表只回元信息 + 成员数；服务是运行层的事，不在这里查
-                    const worlds = listWorlds().map((id) => ({
-                        ...worldMeta(id),
-                        agents: listAgents(id).length,
-                    }));
-                    sendJson(res, 200, { root: baseRoot(), worlds });
+                    sendJson(res, 200, buildWorldsResponse({ baseRoot, listWorlds, worldMeta, listAgents }));
                     return;
                 }
                 /**

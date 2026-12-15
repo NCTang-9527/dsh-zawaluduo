@@ -396,3 +396,12 @@ export function buildCheckpointResponse({
     const point = day ? readDayCheckpoint(targetWorld, day) : undefined;
     return { status: 200, body: { world: targetWorld, days, day, checkpoint: point ?? null } };
 }
+
+/** GET /worlds：只回根目录与各世界元信息+成员数（不查服务）。 */
+export function buildWorldsResponse({ baseRoot, listWorlds, worldMeta, listAgents }) {
+    const worlds = listWorlds().map((id) => ({
+        ...worldMeta(id),
+        agents: listAgents(id).length,
+    }));
+    return { root: baseRoot(), worlds };
+}

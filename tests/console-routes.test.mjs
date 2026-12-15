@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import { join } from 'node:path';
 
 import {
-    applyAgentModel, applyBrowseMkdir, applyConfigModel, applyRootConfig, buildAgentStatusResponse, buildAgentWorldResponse, buildAuditResponse, buildCheckpointResponse, buildConfigPayload, buildHealthPayload, buildModelsPayload, buildServicesResponse, buildSessionHealthResponse, buildTimeResponse, buildWorldResponse, handleClockRun,
+    applyAgentModel, applyBrowseMkdir, applyConfigModel, applyRootConfig, buildAgentStatusResponse, buildAgentWorldResponse, buildAuditResponse, buildCheckpointResponse, buildConfigPayload, buildHealthPayload, buildModelsPayload, buildServicesResponse, buildSessionHealthResponse, buildTimeResponse, buildWorldResponse, buildWorldsResponse, handleClockRun,
 } from '../plugin/routes.mjs';
 
 const NOW = Date.parse('2026-12-15T12:00:00Z');
@@ -545,4 +545,20 @@ test('T57 GET /checkpoint：默认首个世界/最近一天，读取结果原样
     const explicit = buildCheckpointResponse(checkpointDeps({ wantedWorld: 'w2', wantedDay: '2026-12-14' }));
     assert.equal(explicit.body.world, 'w2');
     assert.equal(explicit.body.day, '2026-12-14');
+});
+
+test('T57 GET /worlds：根目录 + 每世界元信息与成员数（数组长度，不是名单）', () => {
+    const body = buildWorldsResponse({
+        baseRoot: () => '/root',
+        listWorlds: () => ['w1', 'w2'],
+        worldMeta: (id) => ({ id, name: `世界${id}`, state: 'stopped' }),
+        listAgents: (id) => (id === 'w1' ? [{ id: 'alice' }, { id: 'bob' }] : []),
+    });
+    assert.deepEqual(body, {
+        root: '/root',
+        worlds: [
+            { id: 'w1', name: '世界w1', state: 'stopped', agents: 2 },
+            { id: 'w2', name: '世界w2', state: 'stopped', agents: 0 },
+        ],
+    });
 });
