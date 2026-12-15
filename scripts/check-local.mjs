@@ -166,7 +166,9 @@ function checkRoutes() {
     if (result.status !== 0)
         process.stderr.write(`${text}\n`);
     const lines = text.split('\n');
-    record('路由对账（43 个路由都有去处）', result.status === 0, lines[lines.length - 1] ?? '');
+    // T57：路由数从探针输出解析，别再写死「43」——之前标签与源码真实路由数已经漂了。
+    const counted = /源码里的路由：(\d+) 个/.exec(text);
+    record(`路由对账（${counted ? counted[1] : '?'} 个路由都有去处）`, result.status === 0, lines[lines.length - 1] ?? '');
 }
 
 // ── 5. 工作树空白检查 ────────────────────────────────────────────────────

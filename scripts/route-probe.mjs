@@ -42,14 +42,14 @@ const value = (flag, fallback) => {
  * 这里**不发**它：想探「POST 路由不崩」可以不花钱地打 `/persona` 的 GET（已在上面），
  * 而写人设会把居民的人设改掉，代价与收益不成比例。
  */
-const READ_POSTS = [];
+export const READ_POSTS = [];
 
 /**
  * 只读路由：探测时可以直接打。
  *
  * 每条的 `params` 是查询串，`{FIRST_ID}` 会被换成世界里的第一个居民。
  */
-const READ_ROUTES = [
+export const READ_ROUTES = [
     { path: '/health' },
     { path: '/worlds' },
     { path: '/world', params: undefined },
@@ -66,10 +66,7 @@ const READ_ROUTES = [
     { path: '/file', params: 'world={WORLD}&scope=world&path=world.md' },
     { path: '/file', params: 'world={WORLD}&scope=agent&agent={FIRST_ID}&path=persona.md' },
     { path: '/photo', params: 'world={WORLD}&scope=world&path=__probe_no_such_file.png' },
-    { path: '/settings', params: undefined },
     { path: '/services', params: 'world={WORLD}' },
-    { path: '/spend', params: undefined },
-    { path: '/usage', params: undefined },
     { path: '/audit', params: 'world={WORLD}' },
     { path: '/models' },
     { path: '/config' },
@@ -85,14 +82,14 @@ const READ_ROUTES = [
 ];
 
 /** 千万别打（会真花钱 / 会改世界）：写在注释里，免得以后有人「顺手加一条」。 */
-const NEVER_PROBE = [
+export const NEVER_PROBE = [
     '/schedule/run（真起一拍，会花钱）',
     '/clock/run（日结，会花钱）',
     '/agent-wake（唤醒，会花钱）',
     '/world-start · /world-stop · /service-start · /service-stop（改世界状态）',
     '/agent-create · /agent-delete · /agent-model · /agent-session（改角色）',
     '/posts（发说说）· /save（写文件）· /chronicle（写编年史）',
-    '/schedule · /clock · /settings（改配置）',
+    '/schedule · /clock（改配置）',
     '/config · /config/model（改根目录与默认模型）',
     '/map · /economy（POST 那一半写地图与价目；GET 已进只读探针）',
     '/browse/mkdir（建目录）',
@@ -104,8 +101,8 @@ const NEVER_PROBE = [
 
 
 /** 静态对账：源码里 `path === '…'` 出现的每个路径，是不是都被上面任一套覆盖到了。 */
-function staticCheck() {
-    const text = readFileSync(SOURCE, 'utf8');
+export function staticCheck(sourceText) {
+    const text = sourceText ?? readFileSync(SOURCE, 'utf8');
     const declared = new Set();
     const re = /path === '(\/[^']*)'/g;
     let m;
@@ -127,7 +124,7 @@ function staticCheck() {
     return { declared: [...declared].sort(), probed, missing };
 }
 
-function fillParams(params, ctx) {
+export function fillParams(params, ctx) {
     if (!params)
         return '';
     return params.replace('{WORLD}', encodeURIComponent(ctx.world)).replace('{FIRST_ID}', encodeURIComponent(ctx.agent));
@@ -195,37 +192,41 @@ async function runProbe(ctx) {
     return failed ? 1 : 0;
 }
 
-const ctx = {
-    base: value('--base', process.env.VM_BASE ?? 'http://127.0.0.1:5617'),
-    world: value('--world', process.env.WORLD ?? 'default'),
-    agent: value('--agent', process.env.FIRST_ID ?? ''),
-};
+const IS_MAIN = Boolean(process.argv[1]) && resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 
-if (has('--help') || has('-h')) {
-    process.stdout.write(`用法：
+if (IS_MAIN) {
+    const ctx = {
+        base: value('--base', process.env.VM_BASE ?? 'http://127.0.0.1:5617'),
+        world: value('--world', process.env.WORLD ?? 'default'),
+        agent: value('--agent', process.env.FIRST_ID ?? ''),
+    };
+
+    if (has('--help') || has('-h')) {
+        process.stdout.write(`用法：
   node scripts/route-probe.mjs                     静态对账（不联网）
   node scripts/route-probe.mjs --list              打印会探测的路由
   node scripts/route-probe.mjs --run --base <url> --cookie <dsh-auth-…> [--world default] [--agent 某居民]
 `);
-    process.exit(0);
-}
+        process.exit(0);
+    }
 
-if (has('--list')) {
-    printList(ctx);
-    process.exit(0);
-}
+    if (has('--list')) {
+        printList(ctx);
+        process.exit(0);
+    }
 
-if (has('--run')) {
-    process.exit(await runProbe(ctx));
-}
+    if (has('--run')) {
+        process.exit(await runProbe(ctx));
+    }
 
-const { declared, missing } = staticCheck();
-process.stdout.write(`源码里的路由：${declared.length} 个\n`);
-if (missing.length) {
-    process.stdout.write(`✗ 有 ${missing.length} 个路由既没进只读探针、也不在「千万别打」的清单里：\n`);
-    for (const path of missing)
-        process.stdout.write(`  ${path}\n`);
-    process.stdout.write('\n要么把只读的加进 READ_ROUTES / READ_POSTS，要么把写操作的加进 NEVER_PROBE 并写明原因。\n');
-    process.exit(1);
+    const { declared, missing } = staticCheck();
+    process.stdout.write(`源码里的路由：${declared.length} 个\n`);
+    if (missing.length) {
+        process.stdout.write(`✗ 有 ${missing.length} 个路由既没进只读探针、也不在「千万别打」的清单里：\n`);
+        for (const path of missing)
+            process.stdout.write(`  ${path}\n`);
+        process.stdout.write('\n要么把只读的加进 READ_ROUTES / READ_POSTS，要么把写操作的加进 NEVER_PROBE 并写明原因。\n');
+        process.exit(1);
+    }
+    process.stdout.write('✓ 路由对账：每个路由要么被只读探针覆盖，要么明确列在「千万别打」里\n');
 }
-process.stdout.write('✓ 路由对账：每个路由要么被只读探针覆盖，要么明确列在「千万别打」里\n');
