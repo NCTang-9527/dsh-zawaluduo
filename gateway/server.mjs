@@ -42,7 +42,7 @@ import { stripBom } from './io.mjs';
 import { fail, safeResolve, resolveScope as resolveScopeIn, makePrincipal, assertRealPath } from './paths.mjs';
 // T11.5：世界/家/审计的路径形状归 layout 管（网关与插件用同一份）
 import {
-    auditFile as layoutAuditFile, diaryFile as layoutDiaryFile, homeDir as layoutHomeDir,
+    auditDir as layoutAuditDir, auditFile as layoutAuditFile, diaryFile as layoutDiaryFile, homeDir as layoutHomeDir,
     homeFile as layoutHomeFile, homesDirOf as layoutHomesDir, postsFile as layoutPostsFile,
     worldDir as layoutWorldDir,
 } from '../plugin/lib/layout.mjs';
