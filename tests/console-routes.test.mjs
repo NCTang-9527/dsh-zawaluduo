@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import { join } from 'node:path';
 
 import {
-    buildConfigPayload, buildHealthPayload, buildModelsPayload,
+    buildConfigPayload, buildHealthPayload, buildModelsPayload, buildTimeResponse,
 } from '../plugin/routes.mjs';
 
 const NOW = Date.parse('2026-12-15T12:00:00Z');
@@ -101,4 +101,61 @@ test('T57 GET /config payload：已配置只回 root/allowedRoots，不泄露其
         suggestion: join('/home/alice', 'zawaluduo'),
     });
     assert.ok(!JSON.stringify(payload).includes('MUST_NOT_LEAK'));
+});
+
+function timeDeps(overrides = {}) {
+    const calls = { blocks: [], seen: [] };
+    const deps = {
+        params: new URLSearchParams(),
+        baseRoot: () => '/root',
+        listWorlds: () => ['w1', 'w2'],
+        validId: (value) => /^[\w.-]+$/.test(value),
+        listAgents: (world) => world === 'w1'
+            ? [{ id: 'alice', name: '阿狸' }, { id: 'bob', name: '阿布' }]
+            : [],
+        timeBlockFor: (world, agent, now, options) => {
+            calls.blocks.push({ world, agent, now, options });
+            return { kind: 'day', gapMs: 1234, text: `${agent} 的时段` };
+        },
+        readSeen: (world, agent) => {
+            calls.seen.push({ world, agent });
+            return agent === 'alice' ? '2026-12-15T08:00:00Z' : null;
+        },
+        now: new Date('2026-12-15T12:00:00Z'),
+        ...overrides,
+    };
+    return { deps, calls };
+}
+
+test('T57 GET /time 响应：无根目录 → 409 CONFIG_REQUIRED，不列任何人', () => {
+    const { deps, calls } = timeDeps({ baseRoot: () => '' });
+    assert.deepEqual(buildTimeResponse(deps), { status: 409, body: { error: 'CONFIG_REQUIRED' } });
+    assert.equal(calls.blocks.length, 0);
+});
+
+test('T57 GET /time 响应：world 非法 → 400 BAD_WORLD', () => {
+    const { deps } = timeDeps({ params: new URLSearchParams('world=../bad') });
+    assert.deepEqual(buildTimeResponse(deps), { status: 400, body: { error: 'BAD_WORLD' } });
+});
+
+test('T57 GET /time 响应：不传 world 用第一个世界；agent 过滤；now 固定可断言', () => {
+    const { deps, calls } = timeDeps({ params: new URLSearchParams('agent=alice') });
+    const result = buildTimeResponse(deps);
+    assert.equal(result.status, 200);
+    assert.equal(result.body.world, 'w1');
+    assert.equal(result.body.now, '2026-12-15T12:00:00.000Z');
+    assert.deepEqual(result.body.agents, [{
+        agent: 'alice', name: '阿狸', kind: 'day', gapMs: 1234,
+        lastSeenAt: '2026-12-15T08:00:00Z', text: 'alice 的时段',
+    }]);
+    assert.deepEqual(calls.blocks, [{ world: 'w1', agent: 'alice', now: deps.now, options: { dryRun: true } }]);
+});
+
+test('T57 GET /time 响应：不传 agent 列全员，未见过的 lastSeenAt 为 null', () => {
+    const { deps } = timeDeps();
+    const result = buildTimeResponse(deps);
+    assert.equal(result.body.agents.length, 2);
+    assert.equal(result.body.agents[0].lastSeenAt, '2026-12-15T08:00:00Z');
+    assert.equal(result.body.agents[1].lastSeenAt, null);
+    assert.equal(result.body.agents[1].text, 'bob 的时段');
 });

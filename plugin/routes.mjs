@@ -159,3 +159,32 @@ export function buildConfigPayload({ config, homeDir }) {
         suggestion: join(homeDir(), 'zawaluduo'),
     };
 }
+
+/**
+ * GET /time 的完整响应（状态码 + body）。与抽取前行为一致：
+ * 无根 → 409 CONFIG_REQUIRED；world 不合法 → 400 BAD_WORLD；否则列出（可按 agent 过滤）每人此刻的时段文本。
+ */
+export function buildTimeResponse({
+    params, baseRoot, listWorlds, validId, listAgents, timeBlockFor, readSeen, now = new Date(),
+}) {
+    if (!baseRoot())
+        return { status: 409, body: { error: 'CONFIG_REQUIRED' } };
+    const wantWorld = params.get('world') || (listWorlds()[0] ?? '');
+    if (!validId(wantWorld))
+        return { status: 400, body: { error: 'BAD_WORLD' } };
+    const only = params.get('agent');
+    const agents = listAgents(wantWorld)
+        .filter((item) => !only || item.id === only)
+        .map((item) => {
+            const block = timeBlockFor(wantWorld, item.id, now, { dryRun: true });
+            return {
+                agent: item.id,
+                name: item.name,
+                kind: block.kind,
+                gapMs: block.gapMs,
+                lastSeenAt: readSeen(wantWorld, item.id) ?? null,
+                text: block.text,
+            };
+        });
+    return { status: 200, body: { world: wantWorld, now: now.toISOString(), agents } };
+}

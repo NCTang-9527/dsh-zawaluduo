@@ -58,7 +58,7 @@ import { mergeCityLordSection } from './lib/citylord.mjs';
 import { debtLine, mergeRulesSection } from './lib/rules.mjs';
 import { placesForOverview } from './lib/world-places.mjs';
 import { autoRoads } from './lib/map-layout.mjs';
-import { buildConfigPayload, buildHealthPayload, buildModelsPayload } from './routes.mjs';
+import { buildConfigPayload, buildHealthPayload, buildModelsPayload, buildTimeResponse } from './routes.mjs';
 import { externalChannel, primaryAgentOf } from './lib/primary.mjs';
 import {
     SUMMARY_KINDS, buildTurnFacts, packForPrompt, readSummaryForPrompt, renderTurnSummary,
@@ -5226,30 +5226,11 @@ export function apply(ctx) {
                 // T3：她现在会看到什么「时间」。诊断用——不调模型，不花钱，
                 // 所以「雾的措辞对不对」可以在 VM 上直接 curl 出来看，不用真跑一回合。
                 if (path === '/time' && method === 'GET') {
-                    if (!baseRoot()) {
-                        sendJson(res, 409, { error: 'CONFIG_REQUIRED' });
-                        return;
-                    }
-                    const wantWorld = url.searchParams.get('world') || (listWorlds()[0] ?? '');
-                    if (!validId(wantWorld)) {
-                        sendJson(res, 400, { error: 'BAD_WORLD' });
-                        return;
-                    }
-                    const only = url.searchParams.get('agent');
-                    const agents = listAgents(wantWorld)
-                        .filter((item) => !only || item.id === only)
-                        .map((item) => {
-                            const block = timeBlockFor(wantWorld, item.id, new Date(), { dryRun: true });
-                            return {
-                                agent: item.id,
-                                name: item.name,
-                                kind: block.kind,
-                                gapMs: block.gapMs,
-                                lastSeenAt: readSeen(wantWorld, item.id) ?? null,
-                                text: block.text,
-                            };
-                        });
-                    sendJson(res, 200, { world: wantWorld, now: new Date().toISOString(), agents });
+                    // T57：响应逻辑抽到 routes.mjs#buildTimeResponse；这里只注入依赖并发送。
+                    const result = buildTimeResponse({
+                        params: url.searchParams, baseRoot, listWorlds, validId, listAgents, timeBlockFor, readSeen,
+                    });
+                    sendJson(res, result.status, result.body);
                     return;
                 }
                 // 名册：一天里每一拍谁上了、谁没上、为什么。控制台「运行」分区用。
