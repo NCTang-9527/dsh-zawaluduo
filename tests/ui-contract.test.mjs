@@ -21,7 +21,7 @@ test('T52：地图屏 GET /map 带 world 查询参数', () => {
 
 test('T52：地图屏保存 POST /map 也带 world，post 助手支持第三参数查询串', () => {
     assert.match(client, /function post\(path, body, params\)\s*\{\s*return api\(path, params \|\| \{\}, \{/);
-    assert.match(client, /const json = await post\('\/map', \{ places, roads, start: state\.start \|\| \(places\[0\] && places\[0\]\.id\) \}, \{ world \}\);/);
+    assert.match(client, /const json = await post\('\/map', \{ places, roads: auto\.roads, start: state\.start \|\| \(places\[0\] && places\[0\]\.id\) \}, \{ world \}\);/);
 });
 
 test('T52：/map 的 GET 与 POST 在碰 worldPath 之前各自挡一次缺 world → 400', () => {
@@ -59,7 +59,7 @@ test('T55：总览有建筑卡，地点数用真实数组长度，不再恒为 �
 
 test('T55：建筑卡只读——不调用 /map 或写接口，只有一个「返回总览」按钮', () => {
     const start = client.indexOf('function WorldBuildings(');
-    const end = client.indexOf('/** 地图：', start);
+    const end = client.indexOf('T52 第 2–4 步：格子坐标', start);
     assert.ok(start > 0 && end > start);
     const block = client.slice(start, end);
     assert.ok(block.includes('自定义地图开发中'));
@@ -93,4 +93,55 @@ test('T51：Runtime 死信卡每条可一键展开完整记录，空 faults 才�
     const runtime = client.slice(client.indexOf('function WorldRuntime('), client.indexOf('function WorldConfig('));
     assert.ok(runtime.includes('h(RuntimeDeadLetters, { state: ops })'), 'Runtime 页真的挂上了卡片');
     assert.ok(runtime.includes("Promise.allSettled([api('/roster', { world }), api('/health')])"), '两个只读接口容错读取');
+});
+
+test('T52 第 3 步：服务端 POST /map 保存前调用 autoRoads，已有路不覆盖', () => {
+    assert.ok(host.includes("import { autoRoads } from './lib/map-layout.mjs';"));
+    const start = host.indexOf("if (path === '/map' && method === 'POST')");
+    const end = host.indexOf("if (path === '/economy' && method === 'GET')", start);
+    assert.ok(start > 0 && end > start);
+    const block = host.slice(start, end);
+    const auto = block.indexOf('const auto = autoRoads(places, roads);');
+    const write = block.indexOf("writeFileSync(worldPath(world, 'map.json')");
+    assert.ok(auto > 0 && write > auto, '先自动补路再写盘');
+    assert.match(block, /roads: auto\.roads/);
+    assert.match(block, /roadsAdded: auto\.added\.length/);
+});
+
+test('T52 第 2–3 步：前端 save 用同一规则补路，坐标可选且只收非负整数，保留地点额外字段', () => {
+    const start = client.indexOf('function autoMapRoads(');
+    const end = client.indexOf('const MAP_KIND_COLORS', start);
+    assert.ok(start > 0 && end > start);
+    const helper = client.slice(start, end);
+    assert.ok(helper.includes('Math.abs(a.x - b.x) + Math.abs(a.y - b.y)'));
+    assert.ok(helper.includes('distance >= 1 && distance <= 2'));
+    assert.ok(helper.includes('existing.add(pairKey(road.from, road.to))'));
+    const map = client.slice(client.indexOf('function WorldMap('), client.indexOf('function WorldStateLine('));
+    assert.ok(map.includes('const auto = autoMapRoads(places, roads);'));
+    assert.ok(map.includes('roads: auto.roads'));
+    assert.ok(map.includes("placeholder: 'x（可选）'") && map.includes("placeholder: 'y（可选）'"));
+    assert.ok(map.includes('Number.isInteger(value) && value >= 0'));
+    assert.ok(map.includes('const next = { ...place };'), '编辑坐标保留未知字段');
+    assert.ok(map.includes('delete next.x;') && map.includes('delete next.y;'), '留空可以清除可选坐标');
+});
+
+test('T52 第 4 步：列表/格子切换，格子按 x,y 定位并按 kind 着色，可点击选中', () => {
+    const map = client.slice(client.indexOf('function WorldMap('), client.indexOf('function WorldStateLine('));
+    assert.ok(map.includes("setViewMode('grid')") && map.includes("setViewMode('list')"));
+    assert.ok(map.includes('gridTemplateColumns: `repeat(${maxX + 1}, minmax(64px, 1fr))`'));
+    assert.ok(map.includes('gridColumn: place.x + 1') && map.includes('gridRow: place.y + 1'));
+    assert.ok(map.includes('background: MAP_KIND_COLORS[place.kind] || MAP_KIND_COLORS.unknown'));
+    assert.ok(map.includes('onClick: () => setSelectedId(place.id)'));
+    assert.ok(map.includes('已选：${selectedPlace.name}'));
+    assert.ok(client.includes("const MAP_KIND_COLORS = { home: '#b98a2f', shop: '#c96a2b', workplace: '#3b76b8', scenery: '#3e8d6b', unknown: '#777' };"));
+});
+
+test('T52 第 4 步：旧地图缺 x,y 时格子按钮禁用并提示切列表；自动道路有预览', () => {
+    const map = client.slice(client.indexOf('function WorldMap('), client.indexOf('function WorldStateLine('));
+    assert.ok(map.includes('const gridReady = state.places.length > 0 && positioned.length === state.places.length;'));
+    assert.ok(map.includes('disabled: busy || !gridReady'));
+    assert.ok(map.includes('格子视图不可用：还有地点没填 x、y（非负整数）；请切到列表编辑坐标。'));
+    assert.ok(map.includes('自动道路预览'));
+    assert.ok(map.includes('按坐标将自动补 ${autoPreview.length} 对双向路'));
+    assert.ok(map.includes('const autoPreview = autoMapRoads(state.places, state.roads).added;'));
 });

@@ -57,6 +57,7 @@ import {
 import { mergeCityLordSection } from './lib/citylord.mjs';
 import { debtLine, mergeRulesSection } from './lib/rules.mjs';
 import { placesForOverview } from './lib/world-places.mjs';
+import { autoRoads } from './lib/map-layout.mjs';
 import { externalChannel, primaryAgentOf } from './lib/primary.mjs';
 import {
     SUMMARY_KINDS, buildTurnFacts, packForPrompt, readSummaryForPrompt, renderTurnSummary,
@@ -5518,8 +5519,11 @@ export function apply(ctx) {
                         }
                         seen.add(key);
                     }
-                    writeFileSync(worldPath(world, 'map.json'), JSON.stringify({ start: body.start ?? places[0]?.id, places, roads }, null, 2) + '\n', 'utf8');
-                    sendJson(res, 200, { ok: true, places: places.length, roads: roads.length });
+                    // T52 第 3 步：有 x,y 的相邻地点自动补双向路；已有路（任意方向）绝不覆盖。
+                    // 校验只针对调用方提交的路；自动补出来的路由纯函数按合法坐标生成，距离 1–2 必在 1–9 内。
+                    const auto = autoRoads(places, roads);
+                    writeFileSync(worldPath(world, 'map.json'), JSON.stringify({ start: body.start ?? places[0]?.id, places, roads: auto.roads }, null, 2) + '\n', 'utf8');
+                    sendJson(res, 200, { ok: true, places: places.length, roads: auto.roads.length, roadsAdded: auto.added.length });
                     return;
                 }
                 if (path === '/economy' && method === 'GET') {

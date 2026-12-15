@@ -1691,19 +1691,64 @@ animation:none}
                         : h('p', { className: 'zw-meta' }, '还没有地点；第一次有人行动时会自动生成。')));
         }
 
-        /** 地图：地点 + 道路（列表式，不做可视化）。 */
+        /**
+         * T52 第 2–4 步：格子坐标与自动道路（与 plugin/lib/map-layout.mjs 同一规则）。
+         * 坐标只认非负整数；曼哈顿距离 1–2 且原本两方向都没路时，补一对双向路；已有路不覆盖。
+         */
+        function mapCoordValid(place) {
+            return Boolean(place) && Number.isInteger(place.x) && place.x >= 0 && Number.isInteger(place.y) && place.y >= 0;
+        }
+        function autoMapRoads(places, roads) {
+            const base = Array.isArray(roads) ? roads.slice() : [];
+            const list = (Array.isArray(places) ? places : []).filter((p) => p && typeof p.id === 'string' && p.id);
+            const pairKey = (a, b) => (String(a) < String(b) ? `${a}|${b}` : `${b}|${a}`);
+            const existing = new Set();
+            for (const road of base) {
+                if (road && road.from !== undefined && road.to !== undefined)
+                    existing.add(pairKey(road.from, road.to));
+            }
+            const added = [];
+            const next = base.slice();
+            for (let i = 0; i < list.length; i += 1) {
+                for (let j = i + 1; j < list.length; j += 1) {
+                    const a = list[i];
+                    const b = list[j];
+                    if (!mapCoordValid(a) || !mapCoordValid(b))
+                        continue;
+                    const distance = Math.abs(a.x - b.x) + Math.abs(a.y - b.y);
+                    if (!(distance >= 1 && distance <= 2))
+                        continue;
+                    const key = pairKey(a.id, b.id);
+                    if (existing.has(key))
+                        continue;
+                    existing.add(key);
+                    added.push({ from: a.id, to: b.id, ap: distance });
+                    next.push({ from: a.id, to: b.id, ap: distance }, { from: b.id, to: a.id, ap: distance });
+                }
+            }
+            return { roads: next, added };
+        }
+        const MAP_KIND_COLORS = { home: '#b98a2f', shop: '#c96a2b', workplace: '#3b76b8', scenery: '#3e8d6b', unknown: '#777' };
+
+        /** 地图：地点 + 道路 + T52 格子视图。 */
         function WorldMap({ world, onBack, setError }) {
             const [state, setState] = React.useState({ loading: true, places: [], roads: [], start: '' });
-            const [newPlace, setNewPlace] = React.useState({ id: '', name: '', kind: 'scenery', room: '' });
+            const [newPlace, setNewPlace] = React.useState({ id: '', name: '', kind: 'scenery', room: '', x: '', y: '' });
             const [newRoad, setNewRoad] = React.useState({ from: '', to: '', ap: '2' });
             const [busy, setBusy] = React.useState(false);
             const [note, setNote] = React.useState('');
+            const [viewMode, setViewMode] = React.useState('list');
+            const [selectedId, setSelectedId] = React.useState('');
+            const [coordDraft, setCoordDraft] = React.useState({});
 
             const load = async () => {
                 try {
                     const json = await api('/map', { world });
                     const map = json.map || { places: [], roads: [] };
                     setState({ loading: false, places: map.places || [], roads: map.roads || [], start: map.start || '' });
+                    setCoordDraft({});
+                    setSelectedId('');
+                    setViewMode('list');
                 }
                 catch (e) {
                     setState({ loading: false, places: [], roads: [], start: '' });
@@ -1715,15 +1760,67 @@ animation:none}
             const save = async (places, roads) => {
                 setBusy(true); setNote('');
                 try {
-                    const json = await post('/map', { places, roads, start: state.start || (places[0] && places[0].id) }, { world });
-                    setState({ ...state, places, roads });
-                    setNote(`已保存：${json.places} 个地点、${json.roads} 条路`);
+                    const auto = autoMapRoads(places, roads);
+                    const json = await post('/map', { places, roads: auto.roads, start: state.start || (places[0] && places[0].id) }, { world });
+                    setState({ ...state, places, roads: auto.roads });
+                    setNote(`已保存：${json.places} 个地点、${json.roads} 条路${auto.added.length ? `（自动补 ${auto.added.length} 对相邻道路）` : ''}`);
+                    return true;
                 }
                 catch (e) {
                     setNote(String(e.message || e));
+                    return false;
                 }
                 finally {
                     setBusy(false);
+                }
+            };
+
+            const parseCoordText = (raw) => {
+                const text = String(raw ?? '').trim();
+                if (text === '')
+                    return undefined;
+                const value = Number(text);
+                return Number.isInteger(value) && value >= 0 ? value : NaN;
+            };
+            const coordValue = (place, axis) => (coordDraft[place.id] && coordDraft[place.id][axis] !== undefined
+                ? coordDraft[place.id][axis] : String(place[axis] ?? ''));
+            const setCoordValue = (place, axis, value) => setCoordDraft((prev) => ({
+                ...prev,
+                [place.id]: {
+                    x: prev[place.id]?.x ?? String(place.x ?? ''),
+                    y: prev[place.id]?.y ?? String(place.y ?? ''),
+                    [axis]: value,
+                },
+            }));
+            const savePlaceCoords = async (place) => {
+                const xs = coordValue(place, 'x').trim();
+                const ys = coordValue(place, 'y').trim();
+                if ((xs === '') !== (ys === '')) {
+                    setNote('x、y 要么都填，要么都留空');
+                    return;
+                }
+                const next = { ...place };
+                if (xs === '') {
+                    delete next.x;
+                    delete next.y;
+                }
+                else {
+                    const x = Number(xs);
+                    const y = Number(ys);
+                    if (!Number.isInteger(x) || x < 0 || !Number.isInteger(y) || y < 0) {
+                        setNote('x、y 只能填非负整数（格子坐标）');
+                        return;
+                    }
+                    next.x = x;
+                    next.y = y;
+                }
+                const ok = await save(state.places.map((p) => (p.id === place.id ? next : p)), state.roads);
+                if (ok) {
+                    setCoordDraft((prev) => {
+                        const copy = { ...prev };
+                        delete copy[place.id];
+                        return copy;
+                    });
                 }
             };
 
@@ -1738,8 +1835,20 @@ animation:none}
                     setNote('地点要有名字');
                     return;
                 }
-                save([...state.places, { id, name, kind: newPlace.kind, room: newPlace.room.trim() || undefined }], state.roads);
-                setNewPlace({ id: '', name: '', kind: 'scenery', room: '' });
+                const xs = String(newPlace.x ?? '').trim();
+                const ys = String(newPlace.y ?? '').trim();
+                let coords = {};
+                if (xs !== '' || ys !== '') {
+                    const x = parseCoordText(xs);
+                    const y = parseCoordText(ys);
+                    if (!Number.isInteger(x) || x < 0 || !Number.isInteger(y) || y < 0) {
+                        setNote('x、y 要么都填非负整数，要么都留空');
+                        return;
+                    }
+                    coords = { x, y };
+                }
+                save([...state.places, { id, name, kind: newPlace.kind, room: newPlace.room.trim() || undefined, ...coords }], state.roads);
+                setNewPlace({ id: '', name: '', kind: 'scenery', room: '', x: '', y: '' });
             };
 
             const addRoad = () => {
@@ -1776,19 +1885,64 @@ animation:none}
                 pairs.push(road);
             }
             const nameOf = (id) => (state.places.find((p) => p.id === id) || { name: id }).name;
+            const autoPreview = autoMapRoads(state.places, state.roads).added;
+            const positioned = state.places.filter(mapCoordValid);
+            const gridReady = state.places.length > 0 && positioned.length === state.places.length;
+            const maxX = positioned.reduce((max, p) => Math.max(max, p.x), 0);
+            const maxY = positioned.reduce((max, p) => Math.max(max, p.y), 0);
+            const selectedPlace = state.places.find((p) => p.id === selectedId) || null;
+            const kindName = (kind) => ({ home: '家', shop: '商店', workplace: '工作', scenery: '景' }[kind] || kind || '其他');
 
             return h('div', { className: 'zw-pane' },
                 h('div', { className: 'zw-bar' },
                     h('button', { className: 'zw-btn', onClick: onBack }, '← 总览'),
                     h('span', { className: 'zw-spacer' }),
+                    h('button', { className: 'zw-btn' + (viewMode === 'list' ? ' primary' : ''), onClick: () => setViewMode('list'), disabled: busy }, '列表'),
+                    h('button', {
+                        className: 'zw-btn' + (viewMode === 'grid' ? ' primary' : ''),
+                        onClick: () => setViewMode('grid'),
+                        disabled: busy || !gridReady,
+                        title: gridReady ? '按坐标显示格子视图' : '有地点没填 x,y，请切到列表补坐标',
+                    }, '格子'),
                     busy ? h('span', { className: 'zw-meta' }, '保存中…') : null),
-                h('div', { className: 'zw-card' },
+                !gridReady ? h('div', { className: 'zw-meta' }, '格子视图不可用：还有地点没填 x、y（非负整数）；请切到列表编辑坐标。') : null,
+                viewMode === 'grid' && gridReady ? h('div', { className: 'zw-card' },
+                    h('div', { className: 'zw-label' }, '格子视图'),
+                    h('div', { style: { display: 'grid', gridTemplateColumns: `repeat(${maxX + 1}, minmax(64px, 1fr))`, gap: 6, overflowX: 'auto', padding: 4 } },
+                        positioned.map((place) => h('button', {
+                            key: place.id,
+                            type: 'button',
+                            title: `${place.name}（${place.id}）· ${place.kind} · (${place.x},${place.y})`,
+                            onClick: () => setSelectedId(place.id),
+                            style: {
+                                gridColumn: place.x + 1,
+                                gridRow: place.y + 1,
+                                minHeight: 54,
+                                padding: '8px 6px',
+                                border: selectedId === place.id ? '2px solid var(--accent)' : '1px solid transparent',
+                                borderRadius: 10,
+                                background: MAP_KIND_COLORS[place.kind] || MAP_KIND_COLORS.unknown,
+                                color: '#fff',
+                                cursor: 'pointer',
+                                fontWeight: 600,
+                            },
+                        }, place.name))),
+                    h('div', { className: 'zw-meta' }, '颜色按类型：家 / 商店 / 工作 / 景。点格子选中查看。'),
+                    selectedPlace
+                        ? h('div', { className: 'zw-meta' }, `已选：${selectedPlace.name}（${selectedPlace.id}）· ${kindName(selectedPlace.kind)} · 坐标 (${selectedPlace.x}, ${selectedPlace.y})`)
+                        : h('div', { className: 'zw-meta' }, '点一个格子选中。'),
+                    h('div', { className: 'zw-meta' }, '格子只读展示；坐标与道路请在列表里编辑。')) : null,
+                viewMode === 'list' ? h('div', { className: 'zw-card' },
                     h('div', { className: 'zw-label' }, '地点'),
                     state.places.length
                         ? h('div', { className: 'zw-list' }, state.places.map((place) => h('div', { key: place.id, className: 'zw-item plain' },
                             h('div', { className: 'zw-row' },
-                                h('span', null, `${place.name}（${place.id}）`, h('span', { className: 'zw-meta' }, ` · ${place.kind}${place.room ? ' · ' + place.room : ''}`)),
-                                h('button', { className: 'zw-btn danger', onClick: () => removePlace(place.id), disabled: busy }, '删')))))
+                                h('span', null, `${place.name}（${place.id}）`, h('span', { className: 'zw-meta' }, ` · ${place.kind}${place.room ? ' · ' + place.room : ''}${mapCoordValid(place) ? ` · (${place.x},${place.y})` : ' · 未填坐标'}`)),
+                                h('span', { className: 'zw-actions' },
+                                    h('input', { className: 'zw-input', style: { flex: '0 0 66px' }, type: 'number', min: 0, step: 1, placeholder: 'x', 'aria-label': `${place.id} 的 x 坐标`, value: coordValue(place, 'x'), onChange: (e) => setCoordValue(place, 'x', e.target.value), disabled: busy }),
+                                    h('input', { className: 'zw-input', style: { flex: '0 0 66px' }, type: 'number', min: 0, step: 1, placeholder: 'y', 'aria-label': `${place.id} 的 y 坐标`, value: coordValue(place, 'y'), onChange: (e) => setCoordValue(place, 'y', e.target.value), disabled: busy }),
+                                    h('button', { className: 'zw-btn', onClick: () => savePlaceCoords(place), disabled: busy }, '存坐标'),
+                                    h('button', { className: 'zw-btn danger', onClick: () => removePlace(place.id), disabled: busy }, '删'))))))
                         : h('p', { className: 'zw-meta' }, '还没有地点；第一次有人行动时会自动生成。'),
                     h('div', { className: 'zw-bar' },
                         h('input', { className: 'zw-input', style: { flex: '0 0 120px' }, placeholder: 'id', 'aria-label': '新地点 id', value: newPlace.id, onChange: (e) => setNewPlace({ ...newPlace, id: e.target.value }) }),
@@ -1799,10 +1953,20 @@ animation:none}
                             h('option', { value: 'workplace' }, '工作'),
                             h('option', { value: 'home' }, '家')),
                         h('input', { className: 'zw-input', style: { flex: '1 1 120px' }, placeholder: '房间目录（可选）', 'aria-label': '房间目录', value: newPlace.room, onChange: (e) => setNewPlace({ ...newPlace, room: e.target.value }) }),
+                        h('input', { className: 'zw-input', style: { flex: '0 0 82px' }, type: 'number', min: 0, step: 1, placeholder: 'x（可选）', 'aria-label': '新地点 x 坐标', value: newPlace.x, onChange: (e) => setNewPlace({ ...newPlace, x: e.target.value }) }),
+                        h('input', { className: 'zw-input', style: { flex: '0 0 82px' }, type: 'number', min: 0, step: 1, placeholder: 'y（可选）', 'aria-label': '新地点 y 坐标', value: newPlace.y, onChange: (e) => setNewPlace({ ...newPlace, y: e.target.value }) }),
                         h('button', { className: 'zw-btn', onClick: addPlace, disabled: busy }, '＋ 地点')),
-                    note ? h('p', { className: 'zw-meta', role: 'status' }, note) : null),
+                    h('div', { className: 'zw-meta' }, 'x、y 可选，非负整数；两个地点都有坐标且曼哈顿距离 ≤2 时，保存会自动补双向路（已有路不覆盖）。'),
+                    note ? h('p', { className: 'zw-meta', role: 'status' }, note) : null) : null,
                 h('div', { className: 'zw-card' },
                     h('div', { className: 'zw-label' }, '道路'),
+                    autoPreview.length ? h('div', { style: { marginBottom: 10 } },
+                        h('div', { className: 'zw-label' }, '自动道路预览'),
+                        h('div', { className: 'zw-meta' }, `按坐标将自动补 ${autoPreview.length} 对双向路（保存时生效；已有路不覆盖）：`),
+                        h('div', { className: 'zw-list' }, autoPreview.map((road) => h('div', { key: `${road.from}-${road.to}`, className: 'zw-item plain' },
+                            h('div', { className: 'zw-row' },
+                                h('span', null, `${nameOf(road.from)} ↔ ${nameOf(road.to)}`),
+                                h('span', { className: 'zw-meta' }, `自动 · ${road.ap} 行动值`)))))) : null,
                     pairs.length
                         ? h('div', { className: 'zw-list' }, pairs.map((road) => h('div', { key: `${road.from}-${road.to}`, className: 'zw-item plain' },
                             h('div', { className: 'zw-row' },
