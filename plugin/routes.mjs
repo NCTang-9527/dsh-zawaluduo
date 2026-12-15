@@ -405,3 +405,11 @@ export function buildWorldsResponse({ baseRoot, listWorlds, worldMeta, listAgent
     }));
     return { root: baseRoot(), worlds };
 }
+
+/** GET /diary：非法 agent 或无日记 → 404；有正文 → 200 {date,text}。 */
+export function buildDiaryResponse({ date, agent, validId, readDiary, world }) {
+    const text = validId(agent) ? readDiary(world, agent, date) : undefined;
+    if (text === undefined)
+        return { status: 404, body: { error: 'no diary' } };
+    return { status: 200, body: { date, text } };
+}

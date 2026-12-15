@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import { join } from 'node:path';
 
 import {
-    applyAgentModel, applyBrowseMkdir, applyConfigModel, applyRootConfig, buildAgentStatusResponse, buildAgentWorldResponse, buildAuditResponse, buildCheckpointResponse, buildConfigPayload, buildHealthPayload, buildModelsPayload, buildServicesResponse, buildSessionHealthResponse, buildTimeResponse, buildWorldResponse, buildWorldsResponse, handleClockRun,
+    applyAgentModel, applyBrowseMkdir, applyConfigModel, applyRootConfig, buildAgentStatusResponse, buildAgentWorldResponse, buildAuditResponse, buildCheckpointResponse, buildConfigPayload, buildDiaryResponse, buildHealthPayload, buildModelsPayload, buildServicesResponse, buildSessionHealthResponse, buildTimeResponse, buildWorldResponse, buildWorldsResponse, handleClockRun,
 } from '../plugin/routes.mjs';
 
 const NOW = Date.parse('2026-12-15T12:00:00Z');
@@ -561,4 +561,22 @@ test('T57 GET /worlds：根目录 + 每世界元信息与成员数（数组长�
             { id: 'w2', name: '世界w2', state: 'stopped', agents: 0 },
         ],
     });
+});
+
+test('T57 GET /diary：非法 agent 不读日记 → 404；无正文 → 404 no diary', () => {
+    let reads = 0;
+    const deps = { date: '2026-12-15', world: 'w1', validId: (v) => /^[\w.-]+$/.test(v), readDiary: () => { reads += 1; return '正文'; } };
+    assert.deepEqual(buildDiaryResponse({ ...deps, agent: '../bad' }), { status: 404, body: { error: 'no diary' } });
+    assert.equal(reads, 0);
+    assert.deepEqual(buildDiaryResponse({ ...deps, agent: 'alice', readDiary: () => undefined }), { status: 404, body: { error: 'no diary' } });
+});
+
+test('T57 GET /diary：合法 agent 读到正文 → 200 {date,text}', () => {
+    const seen = [];
+    const result = buildDiaryResponse({
+        date: '2026-12-15', agent: 'alice', world: 'w1', validId: () => true,
+        readDiary: (...args) => { seen.push(args); return '# 日记\n今天很安静。'; },
+    });
+    assert.deepEqual(result, { status: 200, body: { date: '2026-12-15', text: '# 日记\n今天很安静。' } });
+    assert.deepEqual(seen, [['w1', 'alice', '2026-12-15']]);
 });

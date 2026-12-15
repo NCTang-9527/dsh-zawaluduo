@@ -58,7 +58,7 @@ import { mergeCityLordSection } from './lib/citylord.mjs';
 import { debtLine, mergeRulesSection } from './lib/rules.mjs';
 import { placesForOverview } from './lib/world-places.mjs';
 import { autoRoads } from './lib/map-layout.mjs';
-import { applyAgentModel, applyBrowseMkdir, applyConfigModel, applyRootConfig, buildAgentStatusResponse, buildAgentWorldResponse, buildAuditResponse, buildCheckpointResponse, buildConfigPayload, buildHealthPayload, buildModelsPayload, buildServicesResponse, buildSessionHealthResponse, buildTimeResponse, buildWorldResponse, buildWorldsResponse, handleClockRun } from './routes.mjs';
+import { applyAgentModel, applyBrowseMkdir, applyConfigModel, applyRootConfig, buildAgentStatusResponse, buildAgentWorldResponse, buildAuditResponse, buildCheckpointResponse, buildConfigPayload, buildDiaryResponse, buildHealthPayload, buildModelsPayload, buildServicesResponse, buildSessionHealthResponse, buildTimeResponse, buildWorldResponse, buildWorldsResponse, handleClockRun } from './routes.mjs';
 import { externalChannel, primaryAgentOf } from './lib/primary.mjs';
 import {
     SUMMARY_KINDS, buildTurnFacts, packForPrompt, readSummaryForPrompt, renderTurnSummary,
@@ -6548,13 +6548,8 @@ export function apply(ctx) {
                     return;
                 }
                 if (path === '/diary' && method === 'GET') {
-                    const date = url.searchParams.get('date') ?? '';
-                    const text = validId(agent) ? readDiary(world, agent, date) : undefined;
-                    if (text === undefined) {
-                        sendJson(res, 404, { error: 'no diary' });
-                        return;
-                    }
-                    sendJson(res, 200, { date, text });
+                    const result = buildDiaryResponse({ date: url.searchParams.get('date') ?? '', agent, validId, readDiary, world });
+                    sendJson(res, result.status, result.body);
                     return;
                 }
                 if (path === '/photo' && method === 'GET') {
