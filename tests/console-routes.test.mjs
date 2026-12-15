@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import { join } from 'node:path';
 
 import {
-    applyAgentModel, applyBrowseMkdir, applyConfigModel, applyRootConfig, buildAgentStatusResponse, buildAgentWorldResponse, buildConfigPayload, buildHealthPayload, buildModelsPayload, buildTimeResponse,
+    applyAgentModel, applyBrowseMkdir, applyConfigModel, applyRootConfig, buildAgentStatusResponse, buildAgentWorldResponse, buildConfigPayload, buildHealthPayload, buildModelsPayload, buildTimeResponse, buildWorldResponse,
 } from '../plugin/routes.mjs';
 
 const NOW = Date.parse('2026-12-15T12:00:00Z');
@@ -408,4 +408,35 @@ test('T57 POST /agent-model：会话无效或 selectModel 抛错 → 配置仍�
     const r2 = await applyAgentModel(throwing.deps);
     assert.equal(r2.body.applied, false);
     assert.equal(throwing.writes.length, 1);
+});
+
+test('T57 GET /world：聚合元信息/成员/lore/roomDocs/worldDoc/places，places 来自只读投影', () => {
+    const projected = [];
+    const body = buildWorldResponse({
+        world: 'w1',
+        listAgents: () => [{ id: 'alice', name: '阿狸' }],
+        worldFileList: () => ({ lore: ['a.md'], roomDocs: ['b.md'] }),
+        placesForOverview: (map) => { projected.push(map); return [{ id: 'shop', name: '粮店', kind: 'shop' }]; },
+        readJsonSafe: () => ({ places: [{ id: 'shop', name: '粮店', kind: 'shop', secret: 1 }] }),
+        worldPath: (world, name) => `/${world}/${name}`,
+        worldMeta: () => ({ id: 'w1', name: '测试世界', state: 'running' }),
+        worldDocInfo: () => ({ title: '设定', words: 10 }),
+    });
+    assert.deepEqual(body, {
+        id: 'w1', name: '测试世界', state: 'running',
+        agents: [{ id: 'alice', name: '阿狸' }],
+        lore: ['a.md'], roomDocs: ['b.md'], worldDoc: { title: '设定', words: 10 },
+        places: [{ id: 'shop', name: '粮店', kind: 'shop' }],
+    });
+    assert.deepEqual(projected, [{ places: [{ id: 'shop', name: '粮店', kind: 'shop', secret: 1 }] }]);
+    assert.ok(!JSON.stringify(body).includes('secret'));
+});
+
+test('T57 GET /world：map.json 缺失时 placesForOverview(undefined) 仍返回空数组，不抛', () => {
+    const body = buildWorldResponse({
+        world: 'w1', listAgents: () => [], worldFileList: () => ({ lore: [], roomDocs: [] }),
+        placesForOverview: (map) => (map?.places ?? []), readJsonSafe: () => undefined,
+        worldPath: () => '', worldMeta: () => ({ id: 'w1' }), worldDocInfo: () => ({ title: '', words: 0 }),
+    });
+    assert.deepEqual(body.places, []);
 });

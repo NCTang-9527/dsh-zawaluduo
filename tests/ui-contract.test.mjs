@@ -13,6 +13,7 @@ import { join } from 'node:path';
 const ROOT = join(import.meta.dirname, '..');
 const client = readFileSync(join(ROOT, 'plugin', 'client.js'), 'utf8');
 const host = readFileSync(join(ROOT, 'plugin', 'index.js'), 'utf8');
+const routes = readFileSync(join(ROOT, 'plugin', 'routes.mjs'), 'utf8');
 
 test('T52：地图屏 GET /map 带 world 查询参数', () => {
     assert.ok(client.includes("const json = await api('/map', { world });"));
@@ -46,8 +47,11 @@ test('T55：GET /world 带只读 places 投影，且投影来自 map.json', () =
     const end = host.indexOf("if (path === '/services' && method === 'GET')", start);
     assert.ok(start > 0 && end > start);
     const block = host.slice(start, end);
-    assert.match(block, /placesForOverview\(readJsonSafe\(worldPath\(world, 'map\.json'\)\)\)/);
-    assert.match(block, /worldDoc: worldDocInfo\(world\),\s+places,/);
+    // T57：GET /world 的聚合已抽到 routes.mjs#buildWorldResponse；index 只注入依赖并发送。
+    assert.match(block, /buildWorldResponse\(\{/);
+    assert.match(block, /world, listAgents, worldFileList, placesForOverview, readJsonSafe, worldPath, worldMeta, worldDocInfo/);
+    assert.match(routes, /placesForOverview\(readJsonSafe\(worldPath\(world, 'map\.json'\)\)\)/);
+    assert.match(routes, /worldDoc: worldDocInfo\(world\),\s+places,/);
 });
 
 test('T55：总览有建筑卡，地点数用真实数组长度，不再恒为 —', () => {

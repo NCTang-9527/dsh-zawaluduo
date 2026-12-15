@@ -58,7 +58,7 @@ import { mergeCityLordSection } from './lib/citylord.mjs';
 import { debtLine, mergeRulesSection } from './lib/rules.mjs';
 import { placesForOverview } from './lib/world-places.mjs';
 import { autoRoads } from './lib/map-layout.mjs';
-import { applyAgentModel, applyBrowseMkdir, applyConfigModel, applyRootConfig, buildAgentStatusResponse, buildAgentWorldResponse, buildConfigPayload, buildHealthPayload, buildModelsPayload, buildTimeResponse } from './routes.mjs';
+import { applyAgentModel, applyBrowseMkdir, applyConfigModel, applyRootConfig, buildAgentStatusResponse, buildAgentWorldResponse, buildConfigPayload, buildHealthPayload, buildModelsPayload, buildTimeResponse, buildWorldResponse } from './routes.mjs';
 import { externalChannel, primaryAgentOf } from './lib/primary.mjs';
 import {
     SUMMARY_KINDS, buildTurnFacts, packForPrompt, readSummaryForPrompt, renderTurnSummary,
@@ -6256,18 +6256,10 @@ export function apply(ctx) {
                 if (path === '/world' && method === 'GET') {
                     // 世界层只回世界内容：元信息、成员、设定、房间、主文件。
                     // 服务走 /services，相册走 /album，模型走 /config。
-                    const agents = listAgents(world);
-                    const files = worldFileList(world);
-                    // T55：总览建筑卡只读 id/name/kind，不依赖可能坏掉的 /map 编辑路由。
-                    const places = placesForOverview(readJsonSafe(worldPath(world, 'map.json')));
-                    sendJson(res, 200, {
-                        ...worldMeta(world),
-                        agents,
-                        lore: files.lore,
-                        roomDocs: files.roomDocs,
-                        worldDoc: worldDocInfo(world),
-                        places,
-                    });
+                    // T57：世界总览聚合抽到 routes.mjs#buildWorldResponse。
+                    sendJson(res, 200, buildWorldResponse({
+                        world, listAgents, worldFileList, placesForOverview, readJsonSafe, worldPath, worldMeta, worldDocInfo,
+                    }));
                     return;
                 }
                 if (path === '/services' && method === 'GET') {

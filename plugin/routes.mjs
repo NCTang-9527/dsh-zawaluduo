@@ -316,3 +316,20 @@ export async function applyAgentModel({
     catch { /* 会话不在就只存配置 */ }
     return { status: 200, body: { ok: true, model: selection, applied } };
 }
+
+/** GET /world：世界元信息 + 成员 + 设定/房间文档 + 建筑只读投影（全部注入）。 */
+export function buildWorldResponse({
+    world, listAgents, worldFileList, placesForOverview, readJsonSafe, worldPath, worldMeta, worldDocInfo,
+}) {
+    const agents = listAgents(world);
+    const files = worldFileList(world);
+    const places = placesForOverview(readJsonSafe(worldPath(world, 'map.json')));
+    return {
+        ...worldMeta(world),
+        agents,
+        lore: files.lore,
+        roomDocs: files.roomDocs,
+        worldDoc: worldDocInfo(world),
+        places,
+    };
+}
