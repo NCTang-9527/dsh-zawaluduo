@@ -3,7 +3,7 @@
 > **一个共享世界、多位居民的持久化 AI 环境。** 当前以 DeepSeek Harness 提供会话和模型；下一阶段目标是让一个世界运行在专属 VM 或废弃电脑上，让多个 Agent 共用机器、共享事件，同时保留各自身份与权限。
 
 - 当前代码：**可运行的功能原型，未正式发布**；插件包 `0.1.0` 且 `private: true`。
-- 仓库文档与代码状态核对日期：2026-12-15（二阶收尾 `1f3ebb3` + T44 `af862f3` + T55/T52 第 1 步 `0c1ed78` + T59 `b0de678` + T51 `b734200` + T64/T65 `fedd1a7` + T52 完成 `07b015a` + T56 `d75c11a`；本地 **539/539 单测**，报告 36 记录二阶时 VM **650 条断言全绿**，本轮新增尚未上 VM）。
+- 仓库文档与代码状态核对日期：2026-12-15（二阶收尾 `1f3ebb3` + T44 `af862f3` + T55/T52 第 1 步 `0c1ed78` + T59 `b0de678` + T51 `b734200` + T64/T65 `fedd1a7` + T52 完成 `07b015a` + T56 `d75c11a` + T57 第 1 步 `71e056a`；本地 **545/545 单测**，报告 36 记录二阶时 VM **650 条断言全绿**，本轮新增尚未上 VM）。
 - 当前已实现：DSH 控制台、多世界/多角色文件结构、能力网关、**16 个居民 Agent 工具**与独立观察者的 3 个工具、基础回合制世界引擎、只读网页、朋友圈 M1、世界内核的幂等与崩溃恢复、**调度层 T2 全套**（总结回合、名册与死信、检查点、房租、城主小钟、token 阈值、创世审计、会话续接）、**T3 两层时间/雾/会话轮换**、**T4 摘要、关系投影、信息差、承诺与尾声**。
 - **2026-12-13 二阶落地（可排期 20 项）：** 米钱按回合可对账（`closeTurnOnDisk`、按回合吃米与日结拆分、`settings.economy` 八项与补货、`city.json` 城主钱包、邮资、`give`、`to-lord`、未读提示、自留提醒）；跨会话记忆（抄本、记忆块、`memory_find`/`memory_read` 检索、记忆设置与 `/health.faults`）；独立观察者与增量编年史（证据 ref 校验、阅读/证据跳转/升格）；控制台经济、记忆、观察者、编年史卡。T09c 意图通道不排期。
 - **2026-12-15 三阶开工（T44 规则后果）：** 插件启动与建世界时生成/升级 `shared/rules.md`（版本块管理，块外用户文本保留，幂等）；`turnPrompt` 在余额为负时显示「你欠城主 N 元」；失信者的关系行多出半句「你答应过他的事没做」。只补文案，不改判据、不加罚息、不新增惩罚。
@@ -13,6 +13,7 @@
 - **2026-12-15 历史文档重核（T64/T65）：** `docs/01` §4.2/§5/§6 加节级「未实现」标注；`docs/02` 首屏归档横幅指向当前文档并标明 `/opt/worldhost` 已过期；`docs/03` 首屏补 2026-11 检索的价格区间与日期；`docs/00` 加 T65 归档口径与附录 A「历史形态登记」（feature-server、Matrix/官方 QQ Bot、外网窗户鉴权、worldhost.toml 四条，各有状态与证据）；`docs/README` 对应标为早期/已重核。`tests/docs-history.test.mjs` 5 条文档契约。
 - **2026-12-15 T52 完成（地图坐标/自动道路/格子视图）：** `plugin/lib/map-layout.mjs` 定义可选非负整数 `x,y`、曼哈顿距离 1–2 的相邻对自动补双向路（已有路任一方向都不覆盖，返回 `added` 供预览）；`POST /map` 保存前调用并返回 `roadsAdded`。地图屏可给新地点或已有地点填/清坐标（保留未知字段）、显示「自动道路预览」、保存自动补路；新增「列表 / 格子」切换，格子按 `x,y` 定位、按 `kind` 着色、点击选中显示详情；旧地图缺坐标时格子按钮禁用并提示切列表。`tests/map-layout.test.mjs` 10 例 + `ui-contract` +4 例。
 - **2026-12-15 MCP 补齐（T56）：** `gateway/mcp.mjs` 新增 `world`、`promise`、`moments`，`tools/list` 为 **14 个工具**；`world`/`promise` 走网关 `/v1/world`、`/v1/promise`，字段与原生同构，409 错误码/hint 透传；`moments` 走第二个 base `ZAWALUDUO_MOMENTS`（默认 `:8790`），支持 whoami/post/feed/get/comment/reply/like/unlike/delete，feed 返回 compactPost；朋友圈未启动时返回明确「朋友圈服务不可达」错误并标 `isError`，不崩 stdio 进程。MCP 暂未包含 `memory_find`/`memory_read` 与观察者工具。`tests/mcp.test.mjs` 7 例；同步 gateway README、docs 10/11/13、examples/dsh-mcp.patch.yml。
+- **2026-12-15 T57 第 1 步（路由探针清理与自测）：** `scripts/route-probe.mjs` 删除只读清单里 0 命中的 `/settings`、`/spend`、`/usage`（也移出「千万别打」的 `/settings` 死名），导出 `READ_ROUTES/READ_POSTS/NEVER_PROBE/staticCheck/fillParams` 供测试；`staticCheck` 可注入源码。`scripts/check-local.mjs` 的路由数从探针输出解析，不再硬编码；真实源码声明 **48 个路由**（此前标签写的 43 已漂移）。新增 `tests/route-probe.test.mjs` 6 例。**T57 仍未完成**：routes.mjs handler 抽取、控制台路由行为测试、网关路由单测、审计扩面与 E2E 尚未做。
 - **尚未实现：** 三阶其余事项——多居民 Broker（T35–T39）、投诉/仲裁（T45–T46）、交易与雇佣（T47–T50，等 G1–G5）；VM/实体机自动接入、OS 居民账号、面向机器事件的定向投递。双 Agent 同机方案见 [25](docs/25-双Agent同机共存设计.md)。
 - Node ≥ 22.5 用于网关、服务和脚本（`moments/` 用 `node:sqlite`，实测 v24.18.0）；DSH bundle 的具体兼容版本应以实际测试与包清单为准。
 - 许可：[MIT](LICENSE)
@@ -54,11 +55,12 @@ DSH 是当前适配器，不是世界本身。长期方向是**一个世界绑�
 | 死信与故障面板（T51） | 已实现（本地，待浏览器/VM 点验） | `plugin/lib/roster.mjs` 的 `buildRosterView` 加 `deadLettersRecent`/`deadLettersTotal`（`now` 可注入；24h 边界含、未来/坏时间不算）；`client.js` 的 `RuntimeDeadLetters` 挂在「运行」页，读 `/roster` 与 `/health`，每条死信可展开，`/health.faults` 为空显示「正常」；`tests/roster.test.mjs` +2 聚合测试、`ui-contract.test.mjs` +2 源码契约；提交 `b734200` |
 | 历史文档重核与形态登记（T64/T65） | 已完成（2026-12-15） | `docs/01` 节级未实现标注、`docs/02` 归档横幅 + `/opt/worldhost` 过期、`docs/03` 价格区间/日期、`docs/00` 附录 A 历史形态登记（4 条）；`tests/docs-history.test.mjs` 5 条契约；提交 `fedd1a7` |
 | MCP 适配补齐（T56） | 已实现（本地模拟验证） | `gateway/mcp.mjs` 14 工具；world/promise 映射网关、moments 走第二 base；明确上游不可达错误；`tests/mcp.test.mjs` 7 条本地假 HTTP 服务行为测试；提交 `d75c11a` |
+| 路由探针自测（T57 第 1 步） | 部分完成 | 删除 `/settings` `/spend` `/usage` 三条死探针；route-probe 导出纯函数/清单；check-local 动态解析真实 **48** 个路由；`tests/route-probe.test.mjs` 6 例；提交 `71e056a`；T57 其余（handler 抽取/行为测试/审计/E2E）未做 |
 | Moments 朋友圈 | 部分实现 | M1 Agent 发布与只读展示；访客账号互动、RSS 和通知桥待做 |
 | 独立只读网页 | 已实现鉴权 | v2 `homes/` 聚合 + Basic 鉴权 + 按居民筛选 + 游标分页；默认只绑回环，非回环无认证拒绝启动（T04/D-42） |
 | VM/整机共用环境 | 设计阶段 | 机器 Broker、OS 隔离、机器事件和预算唤醒尚未实现 |
 | 记忆检索 / 观察者 | 已实现，待运行观察 | T28–T34：有聊天抄本、记忆块注入与核验正文 hash 的检索；独立观察者能带证据写编年史，控制台可看证据原文/升格。00:10 自动写、00:30 清理尚未自然触发，观察者花费折算待跑几天对照（报告 36 §6） |
-| 自动化测试与发布 | 部分完成 | `npm run check` 本地一条命令：语法 **96 个文件** + **539/539 单测**（`npm test` 列出 36 个文件；T44 +19，T52/T55 +24，T59 +3，T51 +4，T64/T65 +5，T56 +7）+ 路径字面量 + 路由对账（43 条）+ `git diff --check` + T4 尾声演示，零网络零花费；报告 36 记录二阶时 VM 七步共 **650 条断言全绿**（477 单测/28 冒烟/41 一阶验收/49 二阶验收/36 路由/19 安全面）。`scripts/smoke-test.mjs` 验部署是否活着（四层断言，可选 `--turn`；T59 负例模式见上）。**尚未发布 npm 包**；本轮新增与界面手工点验、自然定时器等仍待 VM/真实运行补证 |
+| 自动化测试与发布 | 部分完成 | `npm run check` 本地一条命令：语法 **97 个文件** + **545/545 单测**（`npm test` 列出 37 个文件；T44 +19，T52/T55 +24，T59 +3，T51 +4，T64/T65 +5，T56 +7，T57 第 1 步 +6）+ 路径字面量 + 路由对账（**48 条**，动态解析）+ `git diff --check` + T4 尾声演示，零网络零花费；报告 36 记录二阶时 VM 七步共 **650 条断言全绿**（477 单测/28 冒烟/41 一阶验收/49 二阶验收/36 路由/19 安全面）。`scripts/smoke-test.mjs` 验部署是否活着（四层断言，可选 `--turn`；T59 负例模式见上）。**尚未发布 npm 包**；本轮新增与界面手工点验、自然定时器等仍待 VM/真实运行补证 |
 
 ## 快速开始：当前 DSH 原型
 
