@@ -58,6 +58,7 @@ import { mergeCityLordSection } from './lib/citylord.mjs';
 import { debtLine, mergeRulesSection } from './lib/rules.mjs';
 import { placesForOverview } from './lib/world-places.mjs';
 import { autoRoads } from './lib/map-layout.mjs';
+import { buildConfigPayload, buildHealthPayload, buildModelsPayload } from './routes.mjs';
 import { externalChannel, primaryAgentOf } from './lib/primary.mjs';
 import {
     SUMMARY_KINDS, buildTurnFacts, packForPrompt, readSummaryForPrompt, renderTurnSummary,
@@ -4902,34 +4903,10 @@ export function apply(ctx) {
                     // 但没有它就没法在外部发现「居民其实看得见 shell」这种降级。
                     // T31 / D-19：再加 `faults`。`ok` 现在等于「没有任何故障」，
                     // 旧字段（toolIsolation）原样保留，老调用方不会断。
-                    let toolIsolation = 'unknown';
-                    let faults = [];
-                    let checkedAt = new Date().toISOString();
-                    try {
-                        const root = baseRoot();
-                        if (root) {
-                            const status = readJson(join(layoutDataDir(root), 'tool-isolation.json'));
-                            if (status && typeof status.mode === 'string')
-                                toolIsolation = status.mode;
-                            const report = healthFaults(root);
-                            faults = report.faults;
-                            checkedAt = report.checkedAt;
-                            /**
-                             * T17 / T31：如果故障里挂着 `city:reconcile`，**就地复核一次**。
-                             *
-                             * `/health` 不该报一个它自己能证伪的故障。以前这条只能等启动后 30 秒
-                             * 的那次对账去清，于是「已经修好了」和「还坏着」在头半分钟里长得一模一样
-                             * （VM 上就是这么假红了一次）。
-                             * 只在有这条故障时才复核：正常情况下这里零成本。
-                             */
-                            if (faults.some((item) => item.key === 'city:reconcile')) {
-                                reconcileAllCities();
-                                faults = healthFaults(root).faults;
-                            }
-                        }
-                    }
-                    catch { /* 没有根目录就是 unknown */ }
-                    sendJson(res, 200, { ok: faults.length === 0, checkedAt, toolIsolation, faults });
+                    // T57：payload 逻辑已抽到 routes.mjs#buildHealthPayload，便于直接单测；这里只注入依赖并发送。
+                    sendJson(res, 200, buildHealthPayload({
+                        baseRoot, readJson, layoutDataDir, healthFaults, reconcileAllCities,
+                    }));
                     return;
                 }
                 // 除 /health 外一律要 DSH 会话（浏览器 cookie 或 API cookie）
@@ -4998,35 +4975,14 @@ export function apply(ctx) {
                 }
                 if (path === '/models' && method === 'GET') {
                     const llm = ctx.get('llm');
-                    const models = [];
-                    try {
-                        const providers = llm?.listProviders?.() ?? [];
-                        for (const provider of providers) {
-                            let list = [];
-                            try {
-                                list = await llm.listModels(provider.id);
-                            }
-                            catch {
-                                list = [];
-                            }
-                            for (const m of list) {
-                                models.push({ provider: provider.id, model: m.id, name: m.name || m.id });
-                            }
-                        }
-                    }
-                    catch { /* 拿不到目录就返回空 */ }
-                    const config = loadRootConfig();
-                    sendJson(res, 200, { models, current: config?.model ?? null });
+                    // T57：目录聚合抽到 routes.mjs#buildModelsPayload；llm/配置注入，失败仍回空目录。
+                    sendJson(res, 200, await buildModelsPayload({ llm, loadRootConfig }));
                     return;
                 }
                 if (path === '/config' && method === 'GET') {
                     const config = loadRootConfig();
-                    sendJson(res, 200, {
-                        configured: Boolean(config),
-                        root: config?.root ?? null,
-                        allowedRoots: config?.allowedRoots ?? [],
-                        suggestion: join(homeDir(), 'zawaluduo'),
-                    });
+                    // T57：payload 抽到 routes.mjs#buildConfigPayload；不泄露白名单以外的字段。
+                    sendJson(res, 200, buildConfigPayload({ config, homeDir }));
                     return;
                 }
                 if (path === '/config' && method === 'POST') {

@@ -5,6 +5,8 @@
  * handler 仍内联在 plugin/index.js（routes.mjs 尚未承担 handler 映射，T57 仍为部分完成）。
  * 新增路由时必须同时登记这里与 scripts/route-probe.mjs，否则静态对账会失败。
  */
+import { join } from 'node:path';
+
 export const ROUTE_PREFIX = '/dsh-zawaluduo';
 
 /** 不需要 DSH 会话 cookie 的唯一路由（/health 只报活，不含路径或身份）。 */
@@ -95,4 +97,65 @@ export function routeAllows(path, method) {
     if (!methods)
         return false;
     return methods.includes('*') || methods.includes(String(method).toUpperCase());
+}
+
+// ---------- 已抽出的 handler 纯逻辑（T57 进行中：先做 /health、GET /models、GET /config） ----------
+
+/**
+ * GET /health 的 payload。依赖全部注入，便于单测；index.js 只负责把结果 sendJson。
+ * 行为与抽取前一致：无根目录 → ok:true/faults:[]；有 city:reconcile → 就地复核一次并重读 faults。
+ */
+export function buildHealthPayload({ baseRoot, readJson, layoutDataDir, healthFaults, reconcileAllCities, now = Date.now() }) {
+    let toolIsolation = 'unknown';
+    let faults = [];
+    let checkedAt = new Date(now).toISOString();
+    try {
+        const root = baseRoot();
+        if (root) {
+            const status = readJson(join(layoutDataDir(root), 'tool-isolation.json'));
+            if (status && typeof status.mode === 'string')
+                toolIsolation = status.mode;
+            const report = healthFaults(root);
+            faults = report.faults;
+            checkedAt = report.checkedAt;
+            if (faults.some((item) => item.key === 'city:reconcile')) {
+                reconcileAllCities();
+                faults = healthFaults(root).faults;
+            }
+        }
+    }
+    catch { /* 没有根目录就是 unknown */ }
+    return { ok: faults.length === 0, checkedAt, toolIsolation, faults };
+}
+
+/** GET /models 的 payload：把 llm 的 provider/model 目录压成 {provider,model,name}，取不到就空。 */
+export async function buildModelsPayload({ llm, loadRootConfig }) {
+    const models = [];
+    try {
+        const providers = llm?.listProviders?.() ?? [];
+        for (const provider of providers) {
+            let list = [];
+            try {
+                list = await llm.listModels(provider.id);
+            }
+            catch {
+                list = [];
+            }
+            for (const m of list)
+                models.push({ provider: provider.id, model: m.id, name: m.name || m.id });
+        }
+    }
+    catch { /* 拿不到目录就返回空 */ }
+    const config = loadRootConfig();
+    return { models, current: config?.model ?? null };
+}
+
+/** GET /config 的 payload：只回配置是否就绪与白名单，不泄露其他。 */
+export function buildConfigPayload({ config, homeDir }) {
+    return {
+        configured: Boolean(config),
+        root: config?.root ?? null,
+        allowedRoots: config?.allowedRoots ?? [],
+        suggestion: join(homeDir(), 'zawaluduo'),
+    };
 }
