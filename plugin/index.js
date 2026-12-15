@@ -58,7 +58,7 @@ import { mergeCityLordSection } from './lib/citylord.mjs';
 import { debtLine, mergeRulesSection } from './lib/rules.mjs';
 import { placesForOverview } from './lib/world-places.mjs';
 import { autoRoads } from './lib/map-layout.mjs';
-import { applyConfigModel, buildConfigPayload, buildHealthPayload, buildModelsPayload, buildTimeResponse } from './routes.mjs';
+import { applyConfigModel, applyRootConfig, buildConfigPayload, buildHealthPayload, buildModelsPayload, buildTimeResponse } from './routes.mjs';
 import { externalChannel, primaryAgentOf } from './lib/primary.mjs';
 import {
     SUMMARY_KINDS, buildTurnFacts, packForPrompt, readSummaryForPrompt, renderTurnSummary,
@@ -4994,28 +4994,9 @@ export function apply(ctx) {
                         sendJson(res, 400, { error: 'BAD_JSON' });
                         return;
                     }
-                    const raw = String(body.root ?? '').trim();
-                    if (!raw || !(raw.startsWith('/') || /^[A-Za-z]:[\\/]/.test(raw))) {
-                        sendJson(res, 400, { error: 'BAD_ROOT', message: '请填一个绝对路径' });
-                        return;
-                    }
-                    const root = resolve(raw);
-                    try {
-                        mkdirSync(root, { recursive: true });
-                    }
-                    catch {
-                        sendJson(res, 400, { error: 'ROOT_UNWRITABLE', message: '这个路径建不了目录' });
-                        return;
-                    }
-                    const previous = loadRootConfig();
-                    const wanted = body.model;
-                    const model = wanted && typeof wanted.provider === 'string' && typeof wanted.model === 'string'
-                        ? { provider: wanted.provider, model: wanted.model, ...(typeof wanted.reasoningEffort === 'string' ? { reasoningEffort: wanted.reasoningEffort } : {}) }
-                        : previous?.model;
-                    // T01（D-39）：allowedRoots 已不是安全面，但用户手写过的值不主动清掉——
-                    // 换根只改 root/model，其余原样保留。
-                    saveRootConfig({ root, allowedRoots: previous?.allowedRoots ?? [], model });
-                    sendJson(res, 200, { ok: true, root, model });
+                    // T57：校验/落盘抽到 routes.mjs#applyRootConfig（依赖注入）。
+                    const result = applyRootConfig({ body, resolve, mkdirSync, loadRootConfig, saveRootConfig });
+                    sendJson(res, result.status, result.body);
                     return;
                 }
                 if (path === '/config/model' && method === 'POST') {

@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import { join } from 'node:path';
 
 import {
-    applyConfigModel, buildConfigPayload, buildHealthPayload, buildModelsPayload, buildTimeResponse,
+    applyConfigModel, applyRootConfig, buildConfigPayload, buildHealthPayload, buildModelsPayload, buildTimeResponse,
 } from '../plugin/routes.mjs';
 
 const NOW = Date.parse('2026-12-15T12:00:00Z');
@@ -198,4 +198,57 @@ test('T57 POST /config/model：不带 reasoningEffort 时不凭空写入该字�
         saveRootConfig: (next) => saved.push(next),
     });
     assert.deepEqual(saved[0].model, { provider: 'p2', model: 'm2' });
+});
+
+function rootDeps(overrides = {}) {
+    const state = { made: [], saved: [] };
+    return {
+        state,
+        deps: {
+            body: { root: '/new-root' },
+            resolve: (raw) => `RESOLVED:${raw}`,
+            mkdirSync: (dir) => state.made.push(dir),
+            loadRootConfig: () => ({ root: '/old-root', allowedRoots: ['/old-root', '/backup'], model: { provider: 'old', model: 'm' } }),
+            saveRootConfig: (next) => state.saved.push(next),
+            ...overrides,
+        },
+    };
+}
+
+test('T57 POST /config：相对路径/空 root → 400 BAD_ROOT，不建目录不保存', () => {
+    for (const root of ['', '   ', 'relative/path', './x']) {
+        const { deps, state } = rootDeps({ body: { root } });
+        assert.deepEqual(applyRootConfig(deps), { status: 400, body: { error: 'BAD_ROOT', message: '请填一个绝对路径' } });
+        assert.equal(state.made.length, 0);
+        assert.equal(state.saved.length, 0);
+    }
+});
+
+test('T57 POST /config：mkdir 失败 → 400 ROOT_UNWRITABLE，不保存', () => {
+    const { deps, state } = rootDeps({ mkdirSync: () => { throw new Error('EACCES'); } });
+    assert.deepEqual(applyRootConfig(deps), { status: 400, body: { error: 'ROOT_UNWRITABLE', message: '这个路径建不了目录' } });
+    assert.equal(state.saved.length, 0);
+});
+
+test('T57 POST /config：合法 root 保存并保留 allowedRoots；无新 model 时沿用 previous.model', () => {
+    const { deps, state } = rootDeps();
+    const result = applyRootConfig(deps);
+    assert.deepEqual(result, {
+        status: 200,
+        body: { ok: true, root: 'RESOLVED:/new-root', model: { provider: 'old', model: 'm' } },
+    });
+    assert.deepEqual(state.made, ['RESOLVED:/new-root']);
+    assert.deepEqual(state.saved, [{
+        root: 'RESOLVED:/new-root', allowedRoots: ['/old-root', '/backup'], model: { provider: 'old', model: 'm' },
+    }]);
+});
+
+test('T57 POST /config：新 model 形状合法才覆盖，可带 reasoningEffort；非法形状回退 previous', () => {
+    const valid = rootDeps({ body: { root: 'D:\\Worlds\\x', model: { provider: 'p', model: 'm', reasoningEffort: 'high' } } });
+    const result = applyRootConfig(valid.deps);
+    assert.deepEqual(result.body.model, { provider: 'p', model: 'm', reasoningEffort: 'high' });
+    assert.deepEqual(valid.state.saved[0].model, { provider: 'p', model: 'm', reasoningEffort: 'high' });
+    assert.deepEqual(valid.state.saved[0].allowedRoots, ['/old-root', '/backup']);
+    const invalid = rootDeps({ body: { root: '/new-root', model: { provider: 'p' } } });
+    assert.deepEqual(applyRootConfig(invalid.deps).body.model, { provider: 'old', model: 'm' });
 });

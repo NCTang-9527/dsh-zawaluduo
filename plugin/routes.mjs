@@ -206,3 +206,27 @@ export function applyConfigModel({ config, body, saveRootConfig }) {
     });
     return { status: 200, body: { ok: true, model: { provider, model } } };
 }
+
+/**
+ * POST /config 的校验/落盘（resolve、mkdirSync、load/saveRootConfig 注入）。
+ * 只改 root/model，保留手写 allowedRoots；新 model 形状不合法时沿用 previous.model。
+ */
+export function applyRootConfig({ body, resolve, mkdirSync, loadRootConfig, saveRootConfig }) {
+    const raw = String(body.root ?? '').trim();
+    if (!raw || !(raw.startsWith('/') || /^[A-Za-z]:[\\/]/.test(raw)))
+        return { status: 400, body: { error: 'BAD_ROOT', message: '请填一个绝对路径' } };
+    const root = resolve(raw);
+    try {
+        mkdirSync(root, { recursive: true });
+    }
+    catch {
+        return { status: 400, body: { error: 'ROOT_UNWRITABLE', message: '这个路径建不了目录' } };
+    }
+    const previous = loadRootConfig();
+    const wanted = body.model;
+    const model = wanted && typeof wanted.provider === 'string' && typeof wanted.model === 'string'
+        ? { provider: wanted.provider, model: wanted.model, ...(typeof wanted.reasoningEffort === 'string' ? { reasoningEffort: wanted.reasoningEffort } : {}) }
+        : previous?.model;
+    saveRootConfig({ root, allowedRoots: previous?.allowedRoots ?? [], model });
+    return { status: 200, body: { ok: true, root, model } };
+}
