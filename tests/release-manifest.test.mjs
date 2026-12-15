@@ -68,3 +68,15 @@ test('T58 文档：配置/部署示例已用 dsh-zawaluduo-console，不再让�
     const guide = readFileSync(join(REPO, 'docs/13-开发指南.md'), 'utf8');
     assert.match(guide, /T58 已改名 `dsh-zawaluduo-console`/);
 });
+
+test('T58 发布清单：docs/13 §9 八项全部勾选，不再残留旧 195/562 例数字', () => {
+    const guide = readFileSync(join(REPO, 'docs/13-开发指南.md'), 'utf8');
+    const section = guide.slice(guide.indexOf('## 9. 发布清单'), guide.indexOf('## 10. 提交信息'));
+    const items = section.split('\n').filter((line) => /^- \[[ x]\]/.test(line));
+    assert.equal(items.length, 8);
+    assert.ok(items.every((line) => line.startsWith('- [x]')), '八项应全部勾选');
+    assert.match(section, /568 例/);
+    assert.match(section, /46 个 Markdown、281 条相对链接/);
+    assert.match(section, /v0\.1\.0/);
+    assert.ok(!/195 例）/.test(section.replace('旧清单「195 例」已过时', '')), '不能再用旧数字当当前基线');
+});
