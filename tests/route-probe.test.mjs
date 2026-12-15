@@ -10,7 +10,9 @@ import assert from 'node:assert/strict';
 import {
     NEVER_PROBE, READ_POSTS, READ_ROUTES, fillParams, staticCheck,
 } from '../scripts/route-probe.mjs';
-import { PUBLIC_ROUTES, ROUTE_PATHS, ROUTE_PREFIX, routeKnown } from '../plugin/routes.mjs';
+import {
+    PUBLIC_ROUTES, ROUTE_METHODS, ROUTE_PATHS, ROUTE_PREFIX, methodsForRoute, routeAllows, routeKnown,
+} from '../plugin/routes.mjs';
 
 test('T57 死路由清理：READ_ROUTES 不再列 /settings、/spend、/usage', () => {
     const probed = new Set([...READ_ROUTES.map((r) => r.path), ...READ_POSTS.map((r) => r.path)]);
@@ -49,7 +51,7 @@ test('T57 fillParams：WORLD / FIRST_ID 替换并 URL 编码，其他原样', ()
 
 test('T57 路由清单：只读探针不含写 POST，READ_POSTS 当前为空', () => {
     assert.deepEqual(READ_POSTS, []);
-    assert.equal(READ_ROUTES.length, 26);
+    assert.equal(READ_ROUTES.length, 25);
     assert.ok(READ_ROUTES.every((route) => typeof route.path === 'string' && route.path.startsWith('/')));
 });
 
@@ -70,4 +72,41 @@ test('T57 staticCheck：源码出现未登记 routes.mjs 的新路径会报 unre
     const result = staticCheck("if (path === '/health') {}\nif (path === '/brand-new') {}\n");
     assert.deepEqual(result.unregistered, ['/brand-new']);
     assert.ok(result.stale.length > 0, '源码里没有的已登记路径会报 stale');
+});
+
+test('T57 routes.mjs 方法契约：48 条路径每条都有非空大写方法，清单与路径一一对应', () => {
+    assert.equal(Object.keys(ROUTE_METHODS).length, 48);
+    assert.deepEqual(Object.keys(ROUTE_METHODS).sort(), [...ROUTE_PATHS].sort());
+    for (const path of ROUTE_PATHS) {
+        const methods = ROUTE_METHODS[path];
+        assert.ok(Array.isArray(methods) && methods.length > 0, `${path} 应有方法`);
+        assert.equal(new Set(methods).size, methods.length, `${path} 方法不应重复`);
+        for (const method of methods)
+            assert.match(method, /^(\*|[A-Z]+)$/, `${path} 方法必须大写或 *`);
+    }
+    assert.deepEqual(methodsForRoute('/map'), ['GET', 'POST']);
+    assert.deepEqual(methodsForRoute('/file'), ['GET', 'PUT']);
+    assert.deepEqual(methodsForRoute('/agent'), ['DELETE', 'GET']);
+    assert.deepEqual(methodsForRoute('/worlds'), ['GET', 'POST']);
+    assert.deepEqual(methodsForRoute('/health'), ['*']);
+    assert.deepEqual(methodsForRoute('/not-a-route'), []);
+});
+
+test('T57 routeAllows：路径+方法判定，GET/POST/PUT/DELETE 与未知/错误方法', () => {
+    assert.equal(routeAllows('/map', 'GET'), true);
+    assert.equal(routeAllows('/map', 'post'), true, '方法大小写归一');
+    assert.equal(routeAllows('/map', 'DELETE'), false);
+    assert.equal(routeAllows('/file', 'PUT'), true);
+    assert.equal(routeAllows('/file', 'POST'), false);
+    assert.equal(routeAllows('/health', 'PATCH'), true, '* 表示 handler 不检查 method');
+    assert.equal(routeAllows('/not-a-route', 'GET'), false);
+});
+
+test('T57 方法契约：只读探针 25 条全是 GET，未把写 POST 误列为只读（已移除无 GET 的 /agents）', () => {
+    for (const route of READ_ROUTES)
+        assert.equal(routeAllows(route.path, 'GET'), true, `${route.path} 应允许 GET`);
+    for (const path of ['/agents', '/world-start', '/world-stop', '/schedule/run', '/clock/run', '/browse/mkdir'])
+        assert.equal(routeAllows(path, 'GET'), false, `${path} 不应被 GET 探针误打`);
+    for (const route of READ_POSTS)
+        assert.equal(routeAllows(route.path, 'POST'), true);
 });

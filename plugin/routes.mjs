@@ -24,7 +24,75 @@ export const ROUTE_PATHS = Object.freeze([
 
 const ROUTE_SET = new Set(ROUTE_PATHS);
 
+/**
+ * 每条路径的 HTTP 方法（T57 第二步：路由契约从「路径」扩到「路径+方法」）。
+ * `'*'` 表示该 handler 不检查 method（当前只有 /health）。handler 仍内联，故这里只是声明，不是可执行映射。
+ */
+export const ROUTE_METHODS = Object.freeze({
+    '/agent': ['DELETE', 'GET'],
+    '/agent-model': ['POST'],
+    '/agent-say': ['POST'],
+    '/agent-session': ['POST'],
+    '/agent-status': ['GET'],
+    '/agent-stop': ['POST'],
+    '/agent-wake': ['POST'],
+    '/agent-world': ['GET'],
+    '/agents': ['POST'],
+    '/album': ['GET'],
+    '/audit': ['GET'],
+    '/browse': ['GET'],
+    '/browse/mkdir': ['POST'],
+    '/checkpoint': ['GET'],
+    '/chronicle': ['GET', 'POST'],
+    '/chronicle/promote': ['POST'],
+    '/chronicle/ref': ['GET'],
+    '/chronicle/run': ['POST'],
+    '/clock': ['GET', 'POST'],
+    '/clock/run': ['POST'],
+    '/config': ['GET', 'POST'],
+    '/config/model': ['POST'],
+    '/diary': ['GET'],
+    '/economy': ['GET', 'POST'],
+    '/file': ['GET', 'PUT'],
+    '/health': ['*'],
+    '/map': ['GET', 'POST'],
+    '/models': ['GET'],
+    '/persona': ['GET', 'POST'],
+    '/photo': ['GET'],
+    '/posts': ['POST'],
+    '/prompt': ['GET'],
+    '/prompt/turn': ['GET'],
+    '/roster': ['GET'],
+    '/schedule': ['GET', 'POST'],
+    '/schedule/run': ['POST'],
+    '/service-start': ['POST'],
+    '/service-stop': ['POST'],
+    '/services': ['GET'],
+    '/session-health': ['GET'],
+    '/settings/memory': ['GET', 'POST'],
+    '/time': ['GET'],
+    '/watch': ['GET', 'POST'],
+    '/watch/wake': ['POST'],
+    '/world': ['GET'],
+    '/world-start': ['POST'],
+    '/world-stop': ['POST'],
+    '/worlds': ['GET', 'POST'],
+});
+
 /** 路径是否已登记为控制台路由。 */
 export function routeKnown(path) {
     return ROUTE_SET.has(path);
+}
+
+/** 该路径声明的方法；未知路径返回空数组，'*' 表示 handler 不检查 method。 */
+export function methodsForRoute(path) {
+    return ROUTE_METHODS[path] ? [...ROUTE_METHODS[path]] : [];
+}
+
+/** 路径+方法是否在契约内（'*' 匹配任意大写方法）。 */
+export function routeAllows(path, method) {
+    const methods = ROUTE_METHODS[path];
+    if (!methods)
+        return false;
+    return methods.includes('*') || methods.includes(String(method).toUpperCase());
 }

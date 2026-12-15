@@ -54,7 +54,6 @@ export const READ_ROUTES = [
     { path: '/health' },
     { path: '/worlds' },
     { path: '/world', params: undefined },
-    { path: '/agents', params: 'world={WORLD}' },
     { path: '/roster', params: 'world={WORLD}' },
     { path: '/checkpoint', params: 'world={WORLD}' },
     { path: '/chronicle', params: 'world={WORLD}' },
