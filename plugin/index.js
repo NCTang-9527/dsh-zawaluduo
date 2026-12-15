@@ -58,7 +58,7 @@ import { mergeCityLordSection } from './lib/citylord.mjs';
 import { debtLine, mergeRulesSection } from './lib/rules.mjs';
 import { placesForOverview } from './lib/world-places.mjs';
 import { autoRoads } from './lib/map-layout.mjs';
-import { applyAgentModel, applyBrowseMkdir, applyConfigModel, applyPostCreate, applyRootConfig, buildAgentStatusResponse, buildAgentWorldResponse, buildAuditResponse, buildCheckpointResponse, buildConfigPayload, buildDiaryResponse, buildHealthPayload, buildModelsPayload, buildServicesResponse, buildSessionHealthResponse, buildTimeResponse, buildWorldResponse, buildWorldsResponse, handleClockRun } from './routes.mjs';
+import { applyAgentModel, applyBrowseMkdir, applyConfigModel, applyPostCreate, applyPostDelete, applyRootConfig, buildAgentStatusResponse, buildAgentWorldResponse, buildAuditResponse, buildCheckpointResponse, buildConfigPayload, buildDiaryResponse, buildHealthPayload, buildModelsPayload, buildServicesResponse, buildSessionHealthResponse, buildTimeResponse, buildWorldResponse, buildWorldsResponse, handleClockRun } from './routes.mjs';
 import { externalChannel, primaryAgentOf } from './lib/primary.mjs';
 import {
     SUMMARY_KINDS, buildTurnFacts, packForPrompt, readSummaryForPrompt, renderTurnSummary,
@@ -6575,11 +6575,8 @@ export function apply(ctx) {
                 }
                 if (path.startsWith('/posts/') && method === 'DELETE') {
                     const index = Number(path.slice('/posts/'.length));
-                    if (!validId(agent) || !Number.isInteger(index) || !deletePost(world, agent, index)) {
-                        sendJson(res, 404, { error: 'no such post' });
-                        return;
-                    }
-                    sendJson(res, 200, { ok: true, posts: readPosts(world, agent) });
+                    const result = applyPostDelete({ agent, index, validId, deletePost, readPosts, world });
+                    sendJson(res, result.status, result.body);
                     return;
                 }
                 sendJson(res, 404, { error: 'not found' });

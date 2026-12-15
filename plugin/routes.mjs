@@ -424,3 +424,10 @@ export function applyPostCreate({ agent, body, validId, appendPost, readPosts, w
     appendPost(world, agent, text, typeof body.source === 'string' ? body.source : 'guest');
     return { status: 201, body: { ok: true, posts: readPosts(world, agent) } };
 }
+
+/** DELETE /posts/<index>：agent/index 校验并删除，失败 404，成功回最新列表。 */
+export function applyPostDelete({ agent, index, validId, deletePost, readPosts, world }) {
+    if (!validId(agent) || !Number.isInteger(index) || !deletePost(world, agent, index))
+        return { status: 404, body: { error: 'no such post' } };
+    return { status: 200, body: { ok: true, posts: readPosts(world, agent) } };
+}

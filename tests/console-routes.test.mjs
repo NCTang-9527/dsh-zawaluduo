@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import { join } from 'node:path';
 
 import {
-    applyAgentModel, applyBrowseMkdir, applyConfigModel, applyPostCreate, applyRootConfig, buildAgentStatusResponse, buildAgentWorldResponse, buildAuditResponse, buildCheckpointResponse, buildConfigPayload, buildDiaryResponse, buildHealthPayload, buildModelsPayload, buildServicesResponse, buildSessionHealthResponse, buildTimeResponse, buildWorldResponse, buildWorldsResponse, handleClockRun,
+    applyAgentModel, applyBrowseMkdir, applyConfigModel, applyPostCreate, applyPostDelete, applyRootConfig, buildAgentStatusResponse, buildAgentWorldResponse, buildAuditResponse, buildCheckpointResponse, buildConfigPayload, buildDiaryResponse, buildHealthPayload, buildModelsPayload, buildServicesResponse, buildSessionHealthResponse, buildTimeResponse, buildWorldResponse, buildWorldsResponse, handleClockRun,
 } from '../plugin/routes.mjs';
 
 const NOW = Date.parse('2026-12-15T12:00:00Z');
@@ -614,4 +614,25 @@ test('T57 POST /posts：trim 正文、默认 source guest、显式 source 透传
     const guest = postDeps({ body: { text: '嗨' } });
     applyPostCreate(guest.deps);
     assert.deepEqual(guest.appended, [['w1', 'alice', '嗨', 'guest']]);
+});
+
+test('T57 DELETE /posts/<index>：非法 agent / 非整数 index / 删除失败 → 404 no such post，不读列表', () => {
+    let reads = 0;
+    const base = { validId: (v) => /^[\w.-]+$/.test(v), world: 'w1', deletePost: () => true, readPosts: () => { reads += 1; return []; } };
+    for (const args of [{ agent: '../bad', index: 0 }, { agent: 'alice', index: 1.5 }, { agent: 'alice', index: -1, deletePost: () => false }]) {
+        const result = applyPostDelete({ ...base, ...args });
+        assert.deepEqual(result, { status: 404, body: { error: 'no such post' } });
+    }
+    assert.equal(reads, 0);
+});
+
+test('T57 DELETE /posts/<index>：删除成功 → 200 + 最新列表，参数原样传给 deletePost', () => {
+    const calls = [];
+    const result = applyPostDelete({
+        agent: 'alice', index: 2, validId: () => true, world: 'w1',
+        deletePost: (...args) => { calls.push(args); return true; },
+        readPosts: (world, agent) => [{ index: 0, text: `${world}/${agent}` }],
+    });
+    assert.deepEqual(calls, [['w1', 'alice', 2]]);
+    assert.deepEqual(result, { status: 200, body: { ok: true, posts: [{ index: 0, text: 'w1/alice' }] } });
 });
