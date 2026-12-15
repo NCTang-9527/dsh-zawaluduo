@@ -41,9 +41,9 @@ node gateway/server.mjs --config gateway/config.json
 
 ## Agent 工具与 MCP 的边界
 
-当前 DSH 原生 Agent bundle 注册 13 个工具：11 个基础网关数据工具、`world`（调用 `/v1/world`）和 `moments`（调用独立的朋友圈服务）。
+当前 DSH 原生居民 Agent bundle 注册 16 个工具：含 11 个基础网关数据工具、`world`（调用 `/v1/world`）、`promise`、`moments`（调用独立的朋友圈服务）与 `memory_find`/`memory_read`；另有观察者独立 3 个工具。
 
-`gateway/mcp.mjs` 目前封装 11 个基础文件/社交网关工具；它不等于全部 13 个原生工具，当前不包含 Moments 服务动作，也不应据此推断 VM/机器操作已实现。原生工具与 MCP 不要同时挂载同一能力，以免重复暴露。
+`gateway/mcp.mjs`（T56 后）封装 **14 个工具**：11 个基础文件/社交网关工具 + `world` + `promise` + `moments`（走第二个 base `ZAWALUDUO_MOMENTS`，默认 `http://127.0.0.1:8790`）。它仍不包含原生居民工具里的 `memory_find`/`memory_read`，也不是观察者工具；更不提供 VM/机器操作。原生工具与 MCP 不要同时挂载同一能力，以免重复暴露。
 
 ## 审计与限制
 

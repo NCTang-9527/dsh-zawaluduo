@@ -187,6 +187,7 @@ read_file("town:<别人>:private/x.md")
 
 - MCP 版需要把 token 放进环境变量；原生版从 `.gateway-token` 读，不用配环境。
 - **不要同时挂两套**：模型会看到 `post` 和 `mcp__zawaluduo__post` 两个同名能力，选择变乱。
+- **T56 更新**：MCP 已补齐 `world`、`promise`、`moments`，`tools/list` 现为 14 个；`moments` 走 `ZAWALUDUO_MOMENTS`（默认 `http://127.0.0.1:8790`），未启动时返回明确「朋友圈服务不可达」错误。原生居民工具现为 16 个（含 `memory_find`/`memory_read`），MCP 暂未包含这两个；观察者另有 3 个工具，不走 MCP。
 
 ---
 
