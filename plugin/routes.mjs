@@ -379,3 +379,20 @@ export function buildAuditResponse({ wanted, baseRoot, auditDays, readAudit, nee
     const genesis = rows.filter((row) => row && needsAudit(row.action));
     return { status: 200, body: { days, day, total: rows.length, genesis } };
 }
+
+/** GET /checkpoint：world/day 校验 + 检查点列表/选日/读取（全部注入）。 */
+export function buildCheckpointResponse({
+    wantedWorld, wantedDay, baseRoot, listWorlds, validId, worldDir, checkpointDays, dayPattern, readDayCheckpoint,
+}) {
+    if (!baseRoot())
+        return { status: 409, body: { error: 'CONFIG_REQUIRED' } };
+    const targetWorld = wantedWorld || (listWorlds()[0] ?? '');
+    if (!validId(targetWorld))
+        return { status: 400, body: { error: 'BAD_WORLD' } };
+    const days = checkpointDays(worldDir(targetWorld));
+    if (wantedDay && !dayPattern.test(wantedDay))
+        return { status: 400, body: { error: 'BAD_DAY', message: 'day 要写成 YYYY-MM-DD' } };
+    const day = wantedDay || days[0] || null;
+    const point = day ? readDayCheckpoint(targetWorld, day) : undefined;
+    return { status: 200, body: { world: targetWorld, days, day, checkpoint: point ?? null } };
+}

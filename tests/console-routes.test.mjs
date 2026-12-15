@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import { join } from 'node:path';
 
 import {
-    applyAgentModel, applyBrowseMkdir, applyConfigModel, applyRootConfig, buildAgentStatusResponse, buildAgentWorldResponse, buildAuditResponse, buildConfigPayload, buildHealthPayload, buildModelsPayload, buildServicesResponse, buildSessionHealthResponse, buildTimeResponse, buildWorldResponse, handleClockRun,
+    applyAgentModel, applyBrowseMkdir, applyConfigModel, applyRootConfig, buildAgentStatusResponse, buildAgentWorldResponse, buildAuditResponse, buildCheckpointResponse, buildConfigPayload, buildHealthPayload, buildModelsPayload, buildServicesResponse, buildSessionHealthResponse, buildTimeResponse, buildWorldResponse, handleClockRun,
 } from '../plugin/routes.mjs';
 
 const NOW = Date.parse('2026-12-15T12:00:00Z');
@@ -519,4 +519,30 @@ test('T57 GET /audit：day 优先→最近一天→今天；total 计全部非�
     const explicit = buildAuditResponse(auditDeps({ wanted: '2026-12-15' }));
     assert.equal(explicit.body.day, '2026-12-15');
     assert.equal(explicit.body.genesis[0].day, '2026-12-15');
+});
+
+function checkpointDeps(overrides = {}) {
+    return {
+        wantedWorld: '', wantedDay: '', baseRoot: () => '/root', listWorlds: () => ['w1'], validId: (v) => /^[\w.-]+$/.test(v),
+        worldDir: (w) => `/worlds/${w}`, checkpointDays: () => ['2026-12-15', '2026-12-14'], dayPattern: /^\d{4}-\d{2}-\d{2}$/,
+        readDayCheckpoint: (world, day) => ({ world, day, facts: ['a'] }), ...overrides,
+    };
+}
+
+test('T57 GET /checkpoint：无根409 / world非法400 / day非法400', () => {
+    assert.deepEqual(buildCheckpointResponse(checkpointDeps({ baseRoot: () => '' })), { status: 409, body: { error: 'CONFIG_REQUIRED' } });
+    assert.deepEqual(buildCheckpointResponse(checkpointDeps({ wantedWorld: '../bad' })), { status: 400, body: { error: 'BAD_WORLD' } });
+    assert.deepEqual(buildCheckpointResponse(checkpointDeps({ wantedDay: '2026/12/15' })), { status: 400, body: { error: 'BAD_DAY', message: 'day 要写成 YYYY-MM-DD' } });
+});
+
+test('T57 GET /checkpoint：默认首个世界/最近一天，读取结果原样；无天时 checkpoint:null 不读', () => {
+    const r = buildCheckpointResponse(checkpointDeps());
+    assert.deepEqual(r, { status: 200, body: { world: 'w1', days: ['2026-12-15', '2026-12-14'], day: '2026-12-15', checkpoint: { world: 'w1', day: '2026-12-15', facts: ['a'] } } });
+    let reads = 0;
+    const empty = buildCheckpointResponse(checkpointDeps({ checkpointDays: () => [], readDayCheckpoint: () => { reads += 1; } }));
+    assert.deepEqual(empty.body, { world: 'w1', days: [], day: null, checkpoint: null });
+    assert.equal(reads, 0);
+    const explicit = buildCheckpointResponse(checkpointDeps({ wantedWorld: 'w2', wantedDay: '2026-12-14' }));
+    assert.equal(explicit.body.world, 'w2');
+    assert.equal(explicit.body.day, '2026-12-14');
 });

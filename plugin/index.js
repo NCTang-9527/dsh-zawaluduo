@@ -58,7 +58,7 @@ import { mergeCityLordSection } from './lib/citylord.mjs';
 import { debtLine, mergeRulesSection } from './lib/rules.mjs';
 import { placesForOverview } from './lib/world-places.mjs';
 import { autoRoads } from './lib/map-layout.mjs';
-import { applyAgentModel, applyBrowseMkdir, applyConfigModel, applyRootConfig, buildAgentStatusResponse, buildAgentWorldResponse, buildAuditResponse, buildConfigPayload, buildHealthPayload, buildModelsPayload, buildServicesResponse, buildSessionHealthResponse, buildTimeResponse, buildWorldResponse, handleClockRun } from './routes.mjs';
+import { applyAgentModel, applyBrowseMkdir, applyConfigModel, applyRootConfig, buildAgentStatusResponse, buildAgentWorldResponse, buildAuditResponse, buildCheckpointResponse, buildConfigPayload, buildHealthPayload, buildModelsPayload, buildServicesResponse, buildSessionHealthResponse, buildTimeResponse, buildWorldResponse, handleClockRun } from './routes.mjs';
 import { externalChannel, primaryAgentOf } from './lib/primary.mjs';
 import {
     SUMMARY_KINDS, buildTurnFacts, packForPrompt, readSummaryForPrompt, renderTurnSummary,
@@ -5144,24 +5144,12 @@ export function apply(ctx) {
                 }
                 // 检查点：一天的事实摘要 + 她当天写的日记（T2.3）
                 if (path === '/checkpoint' && method === 'GET') {
-                    if (!baseRoot()) {
-                        sendJson(res, 409, { error: 'CONFIG_REQUIRED' });
-                        return;
-                    }
-                    const wantWorld = url.searchParams.get('world') || (listWorlds()[0] ?? '');
-                    if (!validId(wantWorld)) {
-                        sendJson(res, 400, { error: 'BAD_WORLD' });
-                        return;
-                    }
-                    const days = checkpointDays(worldDir(wantWorld));
-                    const wanted = url.searchParams.get('day');
-                    if (wanted && !CHRONICLE_DAY.test(wanted)) {
-                        sendJson(res, 400, { error: 'BAD_DAY', message: 'day 要写成 YYYY-MM-DD' });
-                        return;
-                    }
-                    const day = wanted || days[0] || null;
-                    const point = day ? readDayCheckpoint(wantWorld, day) : undefined;
-                    sendJson(res, 200, { world: wantWorld, days, day, checkpoint: point ?? null });
+                    // T57：校验/选日/读取抽到 routes.mjs#buildCheckpointResponse。
+                    const result = buildCheckpointResponse({
+                        wantedWorld: url.searchParams.get('world'), wantedDay: url.searchParams.get('day'),
+                        baseRoot, listWorlds, validId, worldDir, checkpointDays, dayPattern: CHRONICLE_DAY, readDayCheckpoint,
+                    });
+                    sendJson(res, result.status, result.body);
                     return;
                 }
                 // T3：她现在会看到什么「时间」。诊断用——不调模型，不花钱，
