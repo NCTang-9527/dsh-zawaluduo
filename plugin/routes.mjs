@@ -230,3 +230,19 @@ export function applyRootConfig({ body, resolve, mkdirSync, loadRootConfig, save
     saveRootConfig({ root, allowedRoots: previous?.allowedRoots ?? [], model });
     return { status: 200, body: { ok: true, root, model } };
 }
+
+/** POST /browse/mkdir：文件夹名校验 + 建目录（join/resolve/mkdirSync 注入）。 */
+export function applyBrowseMkdir({ body, join, resolve, mkdirSync }) {
+    const base = String(body.path ?? '').trim();
+    const name = String(body.name ?? '').trim();
+    if (!base || !name || !/^[^\\/:*?"<>|.][^\\/:*?"<>|]*$/.test(name) || name === '..' || name === '.')
+        return { status: 400, body: { error: 'BAD_NAME', message: '文件夹名不合法' } };
+    const target = join(resolve(base), name);
+    try {
+        mkdirSync(target, { recursive: true });
+    }
+    catch {
+        return { status: 400, body: { error: 'MKDIR_FAILED', message: '建不了这个文件夹' } };
+    }
+    return { status: 201, body: { ok: true, path: target } };
+}

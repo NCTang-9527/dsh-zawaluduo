@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import { join } from 'node:path';
 
 import {
-    applyConfigModel, applyRootConfig, buildConfigPayload, buildHealthPayload, buildModelsPayload, buildTimeResponse,
+    applyBrowseMkdir, applyConfigModel, applyRootConfig, buildConfigPayload, buildHealthPayload, buildModelsPayload, buildTimeResponse,
 } from '../plugin/routes.mjs';
 
 const NOW = Date.parse('2026-12-15T12:00:00Z');
@@ -251,4 +251,40 @@ test('T57 POST /config：新 model 形状合法才覆盖，可带 reasoningEffor
     assert.deepEqual(valid.state.saved[0].allowedRoots, ['/old-root', '/backup']);
     const invalid = rootDeps({ body: { root: '/new-root', model: { provider: 'p' } } });
     assert.deepEqual(applyRootConfig(invalid.deps).body.model, { provider: 'old', model: 'm' });
+});
+
+function browseDeps(overrides = {}) {
+    const made = [];
+    return {
+        made,
+        deps: {
+            body: { path: '/base', name: '新目录' },
+            join: (...parts) => parts.join('/'),
+            resolve: (p) => p,
+            mkdirSync: (dir, opts) => made.push({ dir, opts }),
+            ...overrides,
+        },
+    };
+}
+
+test('T57 POST /browse/mkdir：空/相对段/点/非法字符的文件夹名 → 400 BAD_NAME，不建目录', () => {
+    for (const name of ['', '.', '..', 'a/b', 'a:b', 'a*b', 'a?b', 'a<b', 'a|b', '"x']) {
+        const { deps, made } = browseDeps({ body: { path: '/base', name } });
+        assert.deepEqual(applyBrowseMkdir(deps), { status: 400, body: { error: 'BAD_NAME', message: '文件夹名不合法' } });
+        assert.equal(made.length, 0, `name=${JSON.stringify(name)} 不应建目录`);
+    }
+    const { deps, made } = browseDeps({ body: { path: '', name: 'ok' } });
+    assert.equal(applyBrowseMkdir(deps).status, 400);
+    assert.equal(made.length, 0);
+});
+
+test('T57 POST /browse/mkdir：mkdir 失败 → 400 MKDIR_FAILED', () => {
+    const { deps } = browseDeps({ mkdirSync: () => { throw new Error('EACCES'); } });
+    assert.deepEqual(applyBrowseMkdir(deps), { status: 400, body: { error: 'MKDIR_FAILED', message: '建不了这个文件夹' } });
+});
+
+test('T57 POST /browse/mkdir：合法名递归建目录并回 201+路径', () => {
+    const { deps, made } = browseDeps({ body: { path: ' /base ', name: ' 新目录 ' } });
+    assert.deepEqual(applyBrowseMkdir(deps), { status: 201, body: { ok: true, path: '/base/新目录' } });
+    assert.deepEqual(made, [{ dir: '/base/新目录', opts: { recursive: true } }]);
 });

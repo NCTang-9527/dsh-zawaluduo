@@ -58,7 +58,7 @@ import { mergeCityLordSection } from './lib/citylord.mjs';
 import { debtLine, mergeRulesSection } from './lib/rules.mjs';
 import { placesForOverview } from './lib/world-places.mjs';
 import { autoRoads } from './lib/map-layout.mjs';
-import { applyConfigModel, applyRootConfig, buildConfigPayload, buildHealthPayload, buildModelsPayload, buildTimeResponse } from './routes.mjs';
+import { applyBrowseMkdir, applyConfigModel, applyRootConfig, buildConfigPayload, buildHealthPayload, buildModelsPayload, buildTimeResponse } from './routes.mjs';
 import { externalChannel, primaryAgentOf } from './lib/primary.mjs';
 import {
     SUMMARY_KINDS, buildTurnFacts, packForPrompt, readSummaryForPrompt, renderTurnSummary,
@@ -4921,21 +4921,9 @@ export function apply(ctx) {
                         sendJson(res, 400, { error: 'BAD_JSON' });
                         return;
                     }
-                    const base = String(body.path ?? '').trim();
-                    const name = String(body.name ?? '').trim();
-                    if (!base || !name || !/^[^\\/:*?"<>|.][^\\/:*?"<>|]*$/.test(name) || name === '..' || name === '.') {
-                        sendJson(res, 400, { error: 'BAD_NAME', message: '文件夹名不合法' });
-                        return;
-                    }
-                    const target = join(resolve(base), name);
-                    try {
-                        mkdirSync(target, { recursive: true });
-                    }
-                    catch {
-                        sendJson(res, 400, { error: 'MKDIR_FAILED', message: '建不了这个文件夹' });
-                        return;
-                    }
-                    sendJson(res, 201, { ok: true, path: target });
+                    // T57：校验/建目录抽到 routes.mjs#applyBrowseMkdir。
+                    const result = applyBrowseMkdir({ body, join, resolve, mkdirSync });
+                    sendJson(res, result.status, result.body);
                     return;
                 }
                 if (path === '/browse' && method === 'GET') {
