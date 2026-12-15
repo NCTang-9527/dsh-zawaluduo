@@ -188,3 +188,21 @@ export function buildTimeResponse({
         });
     return { status: 200, body: { world: wantWorld, now: now.toISOString(), agents } };
 }
+
+/**
+ * POST /config/model 的校验与保存（副作用 saveRootConfig 注入）。
+ * 返回 { status, body }，与抽取前一致：无配置409、缺 provider/model 400、成功保存并只回 provider/model。
+ */
+export function applyConfigModel({ config, body, saveRootConfig }) {
+    if (!config)
+        return { status: 409, body: { error: 'CONFIG_REQUIRED' } };
+    const provider = String(body.provider ?? '').trim();
+    const model = String(body.model ?? '').trim();
+    if (!provider || !model)
+        return { status: 400, body: { error: 'BAD_MODEL' } };
+    saveRootConfig({
+        ...config,
+        model: { provider, model, ...(body.reasoningEffort ? { reasoningEffort: String(body.reasoningEffort) } : {}) },
+    });
+    return { status: 200, body: { ok: true, model: { provider, model } } };
+}

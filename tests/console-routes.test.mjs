@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import { join } from 'node:path';
 
 import {
-    buildConfigPayload, buildHealthPayload, buildModelsPayload, buildTimeResponse,
+    applyConfigModel, buildConfigPayload, buildHealthPayload, buildModelsPayload, buildTimeResponse,
 } from '../plugin/routes.mjs';
 
 const NOW = Date.parse('2026-12-15T12:00:00Z');
@@ -158,4 +158,44 @@ test('T57 GET /time 响应：不传 agent 列全员，未见过的 lastSeenAt �
     assert.equal(result.body.agents[0].lastSeenAt, '2026-12-15T08:00:00Z');
     assert.equal(result.body.agents[1].lastSeenAt, null);
     assert.equal(result.body.agents[1].text, 'bob 的时段');
+});
+
+test('T57 POST /config/model：无配置 → 409 CONFIG_REQUIRED，不保存', () => {
+    let saved = 0;
+    const result = applyConfigModel({ config: null, body: { provider: 'p', model: 'm' }, saveRootConfig: () => { saved += 1; } });
+    assert.deepEqual(result, { status: 409, body: { error: 'CONFIG_REQUIRED' } });
+    assert.equal(saved, 0);
+});
+
+test('T57 POST /config/model：缺 provider 或 model → 400 BAD_MODEL，不保存', () => {
+    for (const body of [{}, { provider: 'p' }, { model: 'm' }, { provider: '  ', model: 'm' }]) {
+        let saved = 0;
+        const result = applyConfigModel({ config: { root: '/r' }, body, saveRootConfig: () => { saved += 1; } });
+        assert.deepEqual(result, { status: 400, body: { error: 'BAD_MODEL' } });
+        assert.equal(saved, 0);
+    }
+});
+
+test('T57 POST /config/model：trim 后保存，保留其他配置；带 reasoningEffort 时写进模型但响应只回 provider/model', () => {
+    const saved = [];
+    const result = applyConfigModel({
+        config: { root: '/r', allowedRoots: ['/r'], model: 'old' },
+        body: { provider: ' p1 ', model: ' m1 ', reasoningEffort: 'high' },
+        saveRootConfig: (next) => saved.push(next),
+    });
+    assert.deepEqual(result, { status: 200, body: { ok: true, model: { provider: 'p1', model: 'm1' } } });
+    assert.equal(saved.length, 1);
+    assert.deepEqual(saved[0], {
+        root: '/r', allowedRoots: ['/r'], model: { provider: 'p1', model: 'm1', reasoningEffort: 'high' },
+    });
+});
+
+test('T57 POST /config/model：不带 reasoningEffort 时不凭空写入该字段', () => {
+    const saved = [];
+    applyConfigModel({
+        config: { root: '/r', model: { provider: 'old', model: 'old', reasoningEffort: 'low' } },
+        body: { provider: 'p2', model: 'm2' },
+        saveRootConfig: (next) => saved.push(next),
+    });
+    assert.deepEqual(saved[0].model, { provider: 'p2', model: 'm2' });
 });

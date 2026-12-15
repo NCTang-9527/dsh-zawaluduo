@@ -58,7 +58,7 @@ import { mergeCityLordSection } from './lib/citylord.mjs';
 import { debtLine, mergeRulesSection } from './lib/rules.mjs';
 import { placesForOverview } from './lib/world-places.mjs';
 import { autoRoads } from './lib/map-layout.mjs';
-import { buildConfigPayload, buildHealthPayload, buildModelsPayload, buildTimeResponse } from './routes.mjs';
+import { applyConfigModel, buildConfigPayload, buildHealthPayload, buildModelsPayload, buildTimeResponse } from './routes.mjs';
 import { externalChannel, primaryAgentOf } from './lib/primary.mjs';
 import {
     SUMMARY_KINDS, buildTurnFacts, packForPrompt, readSummaryForPrompt, renderTurnSummary,
@@ -5032,14 +5032,9 @@ export function apply(ctx) {
                         sendJson(res, 400, { error: 'BAD_JSON' });
                         return;
                     }
-                    const provider = String(body.provider ?? '').trim();
-                    const model = String(body.model ?? '').trim();
-                    if (!provider || !model) {
-                        sendJson(res, 400, { error: 'BAD_MODEL' });
-                        return;
-                    }
-                    saveRootConfig({ ...config, model: { provider, model, ...(body.reasoningEffort ? { reasoningEffort: String(body.reasoningEffort) } : {}) } });
-                    sendJson(res, 200, { ok: true, model: { provider, model } });
+                    // T57：校验/保存抽到 routes.mjs#applyConfigModel（saveRootConfig 注入）。
+                    const result = applyConfigModel({ config, body, saveRootConfig });
+                    sendJson(res, result.status, result.body);
                     return;
                 }
                 if (path === '/clock' && method === 'GET') {
