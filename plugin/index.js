@@ -58,7 +58,7 @@ import { mergeCityLordSection } from './lib/citylord.mjs';
 import { debtLine, mergeRulesSection } from './lib/rules.mjs';
 import { placesForOverview } from './lib/world-places.mjs';
 import { autoRoads } from './lib/map-layout.mjs';
-import { applyAgentModel, applyBrowseMkdir, applyConfigModel, applyRootConfig, buildAgentStatusResponse, buildAgentWorldResponse, buildConfigPayload, buildHealthPayload, buildModelsPayload, buildTimeResponse, buildWorldResponse } from './routes.mjs';
+import { applyAgentModel, applyBrowseMkdir, applyConfigModel, applyRootConfig, buildAgentStatusResponse, buildAgentWorldResponse, buildConfigPayload, buildHealthPayload, buildModelsPayload, buildServicesResponse, buildTimeResponse, buildWorldResponse } from './routes.mjs';
 import { externalChannel, primaryAgentOf } from './lib/primary.mjs';
 import {
     SUMMARY_KINDS, buildTurnFacts, packForPrompt, readSummaryForPrompt, renderTurnSummary,
@@ -6263,7 +6263,8 @@ export function apply(ctx) {
                     return;
                 }
                 if (path === '/services' && method === 'GET') {
-                    sendJson(res, 200, { services: await serviceStates(world) });
+                    const result = await buildServicesResponse({ world, serviceStates });
+                    sendJson(res, result.status, result.body);
                     return;
                 }
                 if (path === '/album' && method === 'GET') {

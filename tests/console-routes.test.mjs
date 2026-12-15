@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import { join } from 'node:path';
 
 import {
-    applyAgentModel, applyBrowseMkdir, applyConfigModel, applyRootConfig, buildAgentStatusResponse, buildAgentWorldResponse, buildConfigPayload, buildHealthPayload, buildModelsPayload, buildTimeResponse, buildWorldResponse,
+    applyAgentModel, applyBrowseMkdir, applyConfigModel, applyRootConfig, buildAgentStatusResponse, buildAgentWorldResponse, buildConfigPayload, buildHealthPayload, buildModelsPayload, buildServicesResponse, buildTimeResponse, buildWorldResponse,
 } from '../plugin/routes.mjs';
 
 const NOW = Date.parse('2026-12-15T12:00:00Z');
@@ -439,4 +439,14 @@ test('T57 GET /world：map.json 缺失时 placesForOverview(undefined) 仍返回
         worldPath: () => '', worldMeta: () => ({ id: 'w1' }), worldDocInfo: () => ({ title: '', words: 0 }),
     });
     assert.deepEqual(body.places, []);
+});
+
+test('T57 GET /services：异步 serviceStates 原样包进 services，world 正确传入', async () => {
+    const seen = [];
+    const result = await buildServicesResponse({
+        world: 'w1',
+        serviceStates: async (world) => { seen.push(world); return [{ id: 'gateway', status: 'running' }]; },
+    });
+    assert.deepEqual(result, { status: 200, body: { services: [{ id: 'gateway', status: 'running' }] } });
+    assert.deepEqual(seen, ['w1']);
 });

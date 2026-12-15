@@ -333,3 +333,8 @@ export function buildWorldResponse({
         places,
     };
 }
+
+/** GET /services：服务状态聚合（serviceStates 注入，可异步）。 */
+export async function buildServicesResponse({ world, serviceStates }) {
+    return { status: 200, body: { services: await serviceStates(world) } };
+}
