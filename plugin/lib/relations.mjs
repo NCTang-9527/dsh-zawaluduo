@@ -11,6 +11,7 @@
  *   - `talk`   `{from, to, place}`       说过话
  *   - `letter` `{from, to}`              寄过信
  *   - `arrive` `{agent, place, witnesses}` 到了某地，当时谁在——**这就是「见过」**
+ *   - `broken-promise` `{agent, to}`      T44：答应了这个人却没做到——只进失信者自己的关系行
  *
  * T4.5a：`arrive` 顺手按地点计数（`places`），只用于多说半句「你见到他时大多在码头」。
  * 只算她**目击到**的那几次（她到场时他在，或他到场时她在），不从世界级 `moves` 里取——
@@ -33,7 +34,7 @@ function timeOf(at) {
  * @param {Array} input.events     事件（调用方已按时间窗过滤也行，这里会再过滤一次）
  * @param {string} input.agent     看谁的视角
  * @param {number} [input.since]   只看这个时刻之后的（毫秒）
- * @returns {Array<{agent: string, met: number, talked: number, letters: number, places: Record<string, number>, lastAt?: string, lastPlace?: string}>}
+ * @returns {Array<{agent: string, met: number, talked: number, letters: number, brokenPromises: number, places: Record<string, number>, lastAt?: string, lastPlace?: string}>}
  */
 export function buildRelations({ events = [], agent, since } = {}) {
     if (!agent)
@@ -42,7 +43,7 @@ export function buildRelations({ events = [], agent, since } = {}) {
     const touch = (other, { met = 0, talked = 0, letters = 0, at, place } = {}) => {
         if (!other || other === agent)
             return undefined;
-        const row = table.get(other) ?? { agent: other, met: 0, talked: 0, letters: 0, places: {} };
+        const row = table.get(other) ?? { agent: other, met: 0, talked: 0, letters: 0, brokenPromises: 0, places: {} };
         row.met += met;
         row.talked += talked;
         row.letters += letters;
@@ -94,12 +95,21 @@ export function buildRelations({ events = [], agent, since } = {}) {
                 bumpPlace(row, event.place);
             }
         }
+        else if (event.kind === 'broken-promise') {
+            // T44：只进失信者自己的关系行。被失信的一方不凭这条世界事件得知；
+            // to:'me' 是自留便条，sweepPromises 已跳过，这里再防一手脏数据。
+            if (event.agent === agent && event.to && event.to !== agent && event.to !== 'me') {
+                const row = touch(event.to, {});
+                if (row)
+                    row.brokenPromises += 1;
+            }
+        }
         // T4.5c：`encounter` 是「先在场者次日才知道」的告知载体，**不参与关系投影**——
         // 同一次到达已经在 `arrive` 里算过一次「见过」，再算就双计。
     }
 
     return [...table.values()].sort((a, b) => {
-        const score = (row) => row.talked * 2 + row.letters * 2 + row.met;
+        const score = (row) => row.talked * 2 + row.letters * 2 + row.met + (row.brokenPromises ? 1 : 0);
         const diff = score(b) - score(a);
         if (diff)
             return diff;
@@ -137,7 +147,8 @@ export function describeRelation(row, { placeName, moment } = {}) {
         parts.push(`见过 ${row.met} 次`);
     if (row.letters)
         parts.push(row.letters === 1 ? '通过一封信' : `通过 ${row.letters} 封信`);
-    if (!parts.length)
+    const broken = Number(row.brokenPromises) > 0;
+    if (!parts.length && !broken)
         return '';
     // 「大多在哪儿」：只说地名，不给比例；门槛见 PLACE_HABIT_MIN 与函数注释。
     const habit = habitPlace(row, where);
@@ -156,7 +167,9 @@ export function describeRelation(row, { placeName, moment } = {}) {
         else if (place)
             last += `，最近一次在${place}`;
     }
-    return `你和 ${row.agent} ${parts.join('、')}${last}。`;
+    if (!parts.length)
+        return `你和 ${row.agent}：你答应过他的事没做。`;
+    return `你和 ${row.agent} ${parts.join('、')}${last}${broken ? '，你答应过他的事没做' : ''}。`;
 }
 
 /**

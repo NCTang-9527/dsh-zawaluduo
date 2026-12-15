@@ -220,3 +220,61 @@ test('describeRelation：老数据没有 places，就只保留原句', () => {
     const text = describeRelation({ agent: OTHER, met: 2, lastPlace: 'dock' }, { placeName: () => '码头' });
     assert.equal(text, '你和 probeagent 见过 2 次，最近一次在码头。');
 });
+
+// ---------- T44：失信进入关系行 ----------
+
+test('T44 buildRelations：失信只进失信者自己的关系行', () => {
+    const events = [{ kind: 'broken-promise', agent: ME, to: OTHER, what: '把书还回去', due: '2026-12-05', at: AT(5) }];
+    const mine = buildRelations({ agent: ME, events });
+    assert.equal(mine.length, 1);
+    assert.equal(mine[0].agent, OTHER);
+    assert.equal(mine[0].brokenPromises, 1);
+    assert.equal(mine[0].talked, 0);
+    assert.deepEqual(buildRelations({ agent: OTHER, events }), [], '被失信的一方不凭世界事件得知');
+});
+
+test('T44 buildRelations：同一人的多次失信仍只记在那一行，自留便条不算', () => {
+    const rows = buildRelations({
+        agent: ME,
+        events: [
+            { kind: 'broken-promise', agent: ME, to: OTHER, at: AT(1) },
+            { kind: 'broken-promise', agent: ME, to: OTHER, at: AT(2) },
+            { kind: 'broken-promise', agent: ME, to: 'me', at: AT(3) },
+            { kind: 'broken-promise', agent: 'someone-else', to: ME, at: AT(4) },
+        ],
+    });
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0].agent, OTHER);
+    assert.equal(rows[0].brokenPromises, 2);
+});
+
+test('T44 buildRelations：关系窗口之外的旧失信不进来', () => {
+    const rows = buildRelations({
+        agent: ME,
+        since: Date.parse(AT(4)),
+        events: [
+            { kind: 'broken-promise', agent: ME, to: OTHER, at: AT(1) },
+            { kind: 'broken-promise', agent: ME, to: OTHER, at: AT(6) },
+        ],
+    });
+    assert.equal(rows[0].brokenPromises, 1);
+});
+
+test('T44 describeRelation：有来往时在关系行末加半句', () => {
+    const text = describeRelation({ agent: OTHER, talked: 2, brokenPromises: 1 });
+    assert.equal(text, '你和 probeagent 说过 2 次话，你答应过他的事没做。');
+});
+
+test('T44 describeRelation：只有失信记录也要说这半句，且不暴露次数', () => {
+    const text = describeRelation({ agent: OTHER, brokenPromises: 3 });
+    assert.equal(text, '你和 probeagent：你答应过他的事没做。');
+    assert.ok(!/\d/.test(text), '不说失信次数，不给她第二个可优化的数字');
+});
+
+test('T44 renderRelations：失信者仍按人成行，普通关系原句不变', () => {
+    const text = renderRelations([
+        { agent: 'a', talked: 1, brokenPromises: 1 },
+        { agent: 'b', talked: 1 },
+    ]);
+    assert.equal(text, '【镇上的人】你和 a 说过 1 次话，你答应过他的事没做。你和 b 说过 1 次话。');
+});

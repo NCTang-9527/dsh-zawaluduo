@@ -56,19 +56,61 @@ export const CITY_LORD_SECTION = [
     CITY_LORD_END,
 ].join('\n');
 
+/** 转义正则里的普通文本，供通用块管理按 name 查找版本标记。 */
+function escapeRegExp(value) {
+    return String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+/**
+ * 通用「插件管理的注释块」版本读取（T44 起供 rules.mjs 复用）。
+ *
+ * 只认 `<!-- zawaluduo:<name>:vN -->`；没有标记（手写或更早版本）返回 0。
+ * begin/end 必须同时出现且顺序正确，否则视作没有块。
+ */
+export function managedSectionVersion(text, { name, begin, end } = {}) {
+    if (typeof text !== 'string' || !name || !begin || !end)
+        return 0;
+    const start = text.indexOf(begin);
+    const stop = text.indexOf(end);
+    if (start < 0 || stop < 0 || stop < start)
+        return 0;
+    const block = text.slice(start, stop);
+    const match = block.match(new RegExp(`<!--\\s*zawaluduo:${escapeRegExp(name)}:v(\\d+)\\s*-->`));
+    return match ? Number(match[1]) : 0;
+}
+
+/**
+ * 把一个由插件管理的块并进用户可编辑的 Markdown（T44 把 citylord 的规则推广）。
+ *
+ * 三种情况与 mergeCityLordSection 相同：
+ *   1. 没有块 → 追加；空文件先用 `emptyHeading` 起标题；
+ *   2. 版本相同或更新 → 原样返回；
+ *   3. 旧版本 → 只替换 begin/end 之间，块外用户文本原样保留。
+ *
+ * @returns {{ text: string, changed: boolean, from: number, to: number }}
+ */
+export function mergeManagedSection(text, { name, version, begin, end, section, emptyHeading = '# 世界' } = {}) {
+    const current = typeof text === 'string' ? text : '';
+    const hasBlock = Boolean(begin && end && current.includes(begin) && current.includes(end));
+    if (!hasBlock) {
+        const body = current.trim();
+        const head = body ? `${body}\n\n` : `${emptyHeading}\n\n`;
+        return { text: `${head}${section}\n`, changed: true, from: 0, to: version };
+    }
+    const from = managedSectionVersion(current, { name, begin, end });
+    if (from >= version)
+        return { text: current, changed: false, from, to: from };
+    const start = current.indexOf(begin);
+    const stop = current.indexOf(end) + end.length;
+    const next = `${current.slice(0, start)}${section}${current.slice(stop)}`;
+    return { text: next, changed: true, from, to: version };
+}
+
 /**
  * 这段设定在文件里的版本；没有标记（v1 或手写的）返回 0。
  */
 export function cityLordVersion(text) {
-    if (typeof text !== 'string')
-        return 0;
-    const begin = text.indexOf(CITY_LORD_BEGIN);
-    const end = text.indexOf(CITY_LORD_END);
-    if (begin < 0 || end < 0 || end < begin)
-        return 0;
-    const block = text.slice(begin, end);
-    const match = block.match(/<!--\s*zawaluduo:city-lord:v(\d+)\s*-->/);
-    return match ? Number(match[1]) : 0;
+    return managedSectionVersion(text, { name: 'city-lord', begin: CITY_LORD_BEGIN, end: CITY_LORD_END });
 }
 
 /** 已经有这一段了吗（认标记，不认内容——用户可能自己改过措辞）。 */
@@ -90,17 +132,12 @@ export function hasCityLordSection(text) {
  * @returns {{ text: string, changed: boolean, from: number, to: number }}
  */
 export function mergeCityLordSection(text) {
-    const current = typeof text === 'string' ? text : '';
-    if (!hasCityLordSection(current)) {
-        const body = current.trim();
-        const head = body ? `${body}\n\n` : '# 世界\n\n';
-        return { text: `${head}${CITY_LORD_SECTION}\n`, changed: true, from: 0, to: CITY_LORD_VERSION };
-    }
-    const from = cityLordVersion(current);
-    if (from >= CITY_LORD_VERSION)
-        return { text: current, changed: false, from, to: from };
-    const begin = current.indexOf(CITY_LORD_BEGIN);
-    const end = current.indexOf(CITY_LORD_END) + CITY_LORD_END.length;
-    const next = `${current.slice(0, begin)}${CITY_LORD_SECTION}${current.slice(end)}`;
-    return { text: next, changed: true, from, to: CITY_LORD_VERSION };
+    return mergeManagedSection(text, {
+        name: 'city-lord',
+        version: CITY_LORD_VERSION,
+        begin: CITY_LORD_BEGIN,
+        end: CITY_LORD_END,
+        section: CITY_LORD_SECTION,
+        emptyHeading: '# 世界',
+    });
 }

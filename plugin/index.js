@@ -55,6 +55,7 @@ import {
     describeGap, describeMoment, humanizeGap, renderTimeBlock,
 } from './lib/clockface.mjs';
 import { mergeCityLordSection } from './lib/citylord.mjs';
+import { debtLine, mergeRulesSection } from './lib/rules.mjs';
 import { externalChannel, primaryAgentOf } from './lib/primary.mjs';
 import {
     SUMMARY_KINDS, buildTurnFacts, packForPrompt, readSummaryForPrompt, renderTurnSummary,
@@ -3394,6 +3395,28 @@ function ensureCityLord(world) {
     }
 }
 
+/**
+ * 确保世界规则文件里有插件管理的那一块（T44）。
+ *
+ * 与 ensureCityLord 同样的时机：只在启动时和建世界时调，不在渲染提示词时写盘。
+ * 块外是用户自己的规则文本，原样保留；块内版本旧才替换，重复调用幂等。
+ */
+function ensureWorldRules(world) {
+    try {
+        const file = layoutSharedFile(baseRoot(), world, 'rules.md');
+        const current = readTextSafe(file);
+        const merged = mergeRulesSection(current);
+        if (!merged.changed)
+            return false;
+        mkdirSync(dirname(file), { recursive: true });
+        writeFileAtomic(file, merged.text);
+        return merged.from ? `v${merged.from}→v${merged.to}` : `v${merged.to}`;
+    }
+    catch {
+        return false;
+    }
+}
+
 // ─── T4.1 · 回合摘要：让「上一轮」跟着她走 ───────────────────────────────────
 
 /** 读一个 jsonl，坏行跳过。 */
@@ -3626,6 +3649,10 @@ function dayFactsBlock(world, agent, { includeEncounters = true } = {}) {
     const hunger = hungerLine(status, resolveEconomy(baseRoot()));
     if (hunger)
         lines.push(hunger);
+    // T44：余额为负就是欠城主钱（目前只由欠租产生）。只陈述事实，不加罚息、不自动扣款。
+    const debt = debtLine(status);
+    if (debt)
+        lines.push(debt);
     // T27：她留给自己的便条。只在这里**渲染**，不在渲染时消费——
     // 消费在唤醒成功之后（见 runSlotLocked），否则控制台的预览会把提醒吃掉。
     // 调用方（真正叫醒的那条路）会把算好的数组传进来，省一次读盘。
@@ -4780,6 +4807,25 @@ export function apply(ctx) {
             catch (error) {
                 try {
                     ctx.logger?.warn?.(`dsh-zawaluduo: 城主设定没写成：${String(error && error.message || error)}`);
+                }
+                catch { /* 没日志就算了 */ }
+            }
+        });
+    }
+    catch { /* 没有 effect 就算了 */ }
+    // T44：老世界也要有规则文件。与城主设定同一套块管理：块内带版本可升级，块外用户文本不动。
+    try {
+        ctx.effect(() => {
+            try {
+                const patched = listWorlds()
+                    .map((world) => [world, ensureWorldRules(world)])
+                    .filter(([, result]) => result);
+                if (patched.length)
+                    ctx.logger?.info?.(`dsh-zawaluduo: 世界规则已更新 —— ${patched.map(([world, version]) => `${world}（${version}）`).join('、')}`);
+            }
+            catch (error) {
+                try {
+                    ctx.logger?.warn?.(`dsh-zawaluduo: 世界规则没写成：${String(error && error.message || error)}`);
                 }
                 catch { /* 没日志就算了 */ }
             }
@@ -6252,6 +6298,8 @@ export function apply(ctx) {
                     writeFileSync(layoutWorldMetaFile(baseRoot(), id), JSON.stringify({ schemaVersion: 2, id, name: name || id, createdAt: new Date().toISOString() }, null, 2) + '\n');
                     // T3.4：建世界就把城主那一段写进 shared/world.md，居民一入住就有世界观。
                     ensureCityLord(id);
+                    // T44：建世界同时生成 shared/rules.md；之后升级走块内版本替换。
+                    ensureWorldRules(id);
                     let createdAgent;
                     if (agentId) {
                         try {
