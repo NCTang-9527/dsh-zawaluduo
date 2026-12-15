@@ -58,7 +58,7 @@ import { mergeCityLordSection } from './lib/citylord.mjs';
 import { debtLine, mergeRulesSection } from './lib/rules.mjs';
 import { placesForOverview } from './lib/world-places.mjs';
 import { autoRoads } from './lib/map-layout.mjs';
-import { applyBrowseMkdir, applyConfigModel, applyRootConfig, buildAgentStatusResponse, buildAgentWorldResponse, buildConfigPayload, buildHealthPayload, buildModelsPayload, buildTimeResponse } from './routes.mjs';
+import { applyAgentModel, applyBrowseMkdir, applyConfigModel, applyRootConfig, buildAgentStatusResponse, buildAgentWorldResponse, buildConfigPayload, buildHealthPayload, buildModelsPayload, buildTimeResponse } from './routes.mjs';
 import { externalChannel, primaryAgentOf } from './lib/primary.mjs';
 import {
     SUMMARY_KINDS, buildTurnFacts, packForPrompt, readSummaryForPrompt, renderTurnSummary,
@@ -5745,34 +5745,11 @@ export function apply(ctx) {
                         sendJson(res, 400, { error: 'BAD_JSON' });
                         return;
                     }
-                    const targetWorld = String(body.world ?? 'default').trim();
-                    const targetAgent = String(body.agent ?? '').trim();
-                    const provider = String(body.provider ?? '').trim();
-                    const model = String(body.model ?? '').trim();
-                    if (!validId(targetWorld) || !validId(targetAgent) || !provider || !model) {
-                        sendJson(res, 400, { error: 'BAD_MODEL' });
-                        return;
-                    }
-                    const home = agentDir(targetWorld, targetAgent);
-                    const metaFile = layoutHomeFile(baseRoot(), targetWorld, targetAgent, 'agent.json');
-                    if (!existsSync(metaFile)) {
-                        sendJson(res, 404, { error: 'NOT_FOUND' });
-                        return;
-                    }
-                    const meta = readJson(metaFile) ?? { id: targetAgent };
-                    const selection = { provider, model, ...(body.reasoningEffort ? { reasoningEffort: String(body.reasoningEffort) } : {}) };
-                    writeFileSync(metaFile, JSON.stringify({ ...meta, model: selection }, null, 2) + '\n');
-                    let applied = false;
-                    try {
-                        const status = await sessionStatus(ctx, home, meta);
-                        const sessions = ctx.get('sessionController');
-                        if (status.valid && typeof sessions?.selectModel === 'function') {
-                            await sessions.selectModel({ sessionId: status.id, ...selection });
-                            applied = true;
-                        }
-                    }
-                    catch { /* 会话不在就只存配置 */ }
-                    sendJson(res, 200, { ok: true, model: selection, applied });
+                    // T57：校验/写盘/切会话抽到 routes.mjs#applyAgentModel。
+                    const result = await applyAgentModel({
+                        body, baseRoot, validId, agentDir, layoutHomeFile, existsSync, readJson, writeFileSync, sessionStatus, ctx,
+                    });
+                    sendJson(res, result.status, result.body);
                     return;
                 }
                 if (path === '/world-start' && method === 'POST') {

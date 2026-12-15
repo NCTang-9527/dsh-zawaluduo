@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import { join } from 'node:path';
 
 import {
-    applyBrowseMkdir, applyConfigModel, applyRootConfig, buildAgentStatusResponse, buildAgentWorldResponse, buildConfigPayload, buildHealthPayload, buildModelsPayload, buildTimeResponse,
+    applyAgentModel, applyBrowseMkdir, applyConfigModel, applyRootConfig, buildAgentStatusResponse, buildAgentWorldResponse, buildConfigPayload, buildHealthPayload, buildModelsPayload, buildTimeResponse,
 } from '../plugin/routes.mjs';
 
 const NOW = Date.parse('2026-12-15T12:00:00Z');
@@ -354,4 +354,58 @@ test('T57 GET /agent-status：有 agent.json 用元信息，缺失回退 {id,nam
     const noMeta = await buildAgentStatusResponse({ ...base, readJson: () => undefined });
     assert.deepEqual(noMeta.body.meta, { id: 'alice', name: 'alice' });
     assert.deepEqual(seen[0], { ctx: { marker: 1 }, home: '/homes/w1/alice', meta: { id: 'alice', name: '阿狸' } });
+});
+
+function agentModelDeps(overrides = {}) {
+    const writes = [];
+    return {
+        writes,
+        deps: {
+            body: { world: 'w1', agent: 'alice', provider: 'p', model: 'm', reasoningEffort: 'high' },
+            baseRoot: () => '/root', validId: (v) => /^[\w.-]+$/.test(v), agentDir: () => '/homes/w1/alice',
+            layoutHomeFile: () => '/root/w1/homes/alice/agent.json', existsSync: () => true,
+            readJson: () => ({ id: 'alice', name: '阿狸', model: 'old' }),
+            writeFileSync: (file, text) => writes.push({ file, text }),
+            sessionStatus: async () => ({ valid: true, id: 's1' }),
+            ctx: { get: (name) => (name === 'sessionController' ? { selectModel: async () => {} } : undefined) },
+            ...overrides,
+        },
+    };
+}
+
+test('T57 POST /agent-model：无根409 / 非法模型400 / agent.json 不存在404，均不写盘', async () => {
+    for (const [override, status, error] of [
+        [{ baseRoot: () => '' }, 409, 'CONFIG_REQUIRED'],
+        [{ body: { world: 'w1', agent: 'alice', provider: 'p' } }, 400, 'BAD_MODEL'],
+        [{ existsSync: () => false }, 404, 'NOT_FOUND'],
+    ]) {
+        const { deps, writes } = agentModelDeps(override);
+        const result = await applyAgentModel(deps);
+        assert.equal(result.status, status);
+        assert.equal(result.body.error, error);
+        assert.equal(writes.length, 0);
+    }
+});
+
+test('T57 POST /agent-model：写入 meta.model（保留其他字段），会话有效则切换并 applied:true', async () => {
+    const switched = [];
+    const { deps, writes } = agentModelDeps({ ctx: { get: () => ({ selectModel: async (arg) => switched.push(arg) }) } });
+    const result = await applyAgentModel(deps);
+    assert.deepEqual(result, { status: 200, body: { ok: true, model: { provider: 'p', model: 'm', reasoningEffort: 'high' }, applied: true } });
+    assert.equal(writes.length, 1);
+    assert.equal(writes[0].file, '/root/w1/homes/alice/agent.json');
+    assert.deepEqual(JSON.parse(writes[0].text), { id: 'alice', name: '阿狸', model: { provider: 'p', model: 'm', reasoningEffort: 'high' } });
+    assert.deepEqual(switched, [{ sessionId: 's1', provider: 'p', model: 'm', reasoningEffort: 'high' }]);
+});
+
+test('T57 POST /agent-model：会话无效或 selectModel 抛错 → 配置仍已写，applied:false 不抛', async () => {
+    const invalid = agentModelDeps({ sessionStatus: async () => ({ valid: false }) });
+    const r1 = await applyAgentModel(invalid.deps);
+    assert.equal(r1.status, 200);
+    assert.equal(r1.body.applied, false);
+    assert.equal(invalid.writes.length, 1);
+    const throwing = agentModelDeps({ ctx: { get: () => ({ selectModel: async () => { throw new Error('no session'); } }) } });
+    const r2 = await applyAgentModel(throwing.deps);
+    assert.equal(r2.body.applied, false);
+    assert.equal(throwing.writes.length, 1);
 });

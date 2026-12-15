@@ -284,3 +284,35 @@ export async function buildAgentStatusResponse({ world, agent, validId, agentDir
     const meta = readJson(join(home, 'agent.json')) ?? { id: agent, name: agent };
     return { status: 200, body: { id: agent, meta, session: await sessionStatus(ctx, home, meta) } };
 }
+
+/** POST /agent-model：写 agent.json 的 model，并尽量把模型切到现有会话（依赖全部注入）。 */
+export async function applyAgentModel({
+    body, baseRoot, validId, agentDir, layoutHomeFile, existsSync, readJson, writeFileSync, sessionStatus, ctx,
+}) {
+    if (!baseRoot())
+        return { status: 409, body: { error: 'CONFIG_REQUIRED' } };
+    const targetWorld = String(body.world ?? 'default').trim();
+    const targetAgent = String(body.agent ?? '').trim();
+    const provider = String(body.provider ?? '').trim();
+    const model = String(body.model ?? '').trim();
+    if (!validId(targetWorld) || !validId(targetAgent) || !provider || !model)
+        return { status: 400, body: { error: 'BAD_MODEL' } };
+    const home = agentDir(targetWorld, targetAgent);
+    const metaFile = layoutHomeFile(baseRoot(), targetWorld, targetAgent, 'agent.json');
+    if (!existsSync(metaFile))
+        return { status: 404, body: { error: 'NOT_FOUND' } };
+    const meta = readJson(metaFile) ?? { id: targetAgent };
+    const selection = { provider, model, ...(body.reasoningEffort ? { reasoningEffort: String(body.reasoningEffort) } : {}) };
+    writeFileSync(metaFile, JSON.stringify({ ...meta, model: selection }, null, 2) + '\n');
+    let applied = false;
+    try {
+        const status = await sessionStatus(ctx, home, meta);
+        const sessions = ctx.get('sessionController');
+        if (status.valid && typeof sessions?.selectModel === 'function') {
+            await sessions.selectModel({ sessionId: status.id, ...selection });
+            applied = true;
+        }
+    }
+    catch { /* 会话不在就只存配置 */ }
+    return { status: 200, body: { ok: true, model: selection, applied } };
+}
