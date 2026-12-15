@@ -246,3 +246,32 @@ export function applyBrowseMkdir({ body, join, resolve, mkdirSync }) {
     }
     return { status: 201, body: { ok: true, path: target } };
 }
+
+/** GET /agent-world：按 agent 聚合位置/AP/回合开关/米钱邮票（文件读取全部注入）。 */
+export function buildAgentWorldResponse({
+    params, validId, agentDir, readJsonSafe, layoutTurnFile, baseRoot, worldPath, join,
+}) {
+    const target = String(params.get('agent') ?? '');
+    if (!validId(target))
+        return { status: 400, body: { error: 'agent required' } };
+    const world = String(params.get('world') ?? 'default');
+    const home = agentDir(world, target);
+    const turn = readJsonSafe(layoutTurnFile(baseRoot(), world, target)) ?? {};
+    const presence = readJsonSafe(worldPath(world, 'presence.json')) ?? {};
+    const map = readJsonSafe(worldPath(world, 'map.json')) ?? { places: [] };
+    const status = readJsonSafe(join(home, 'status.json')) ?? {};
+    const placeId = presence[target]?.place ?? turn.place;
+    const place = (map.places ?? []).find((p) => p.id === placeId);
+    return {
+        status: 200,
+        body: {
+            agent: target,
+            place: place ? { id: place.id, name: place.name } : null,
+            ap: typeof turn.ap === 'number' ? turn.ap : null,
+            turnOpen: Boolean(turn.openedAt && !turn.closedAt),
+            rice: status.rice ?? null,
+            money: status.money ?? null,
+            stamps: status.stamps ?? null,
+        },
+    };
+}

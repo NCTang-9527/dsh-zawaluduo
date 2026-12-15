@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import { join } from 'node:path';
 
 import {
-    applyBrowseMkdir, applyConfigModel, applyRootConfig, buildConfigPayload, buildHealthPayload, buildModelsPayload, buildTimeResponse,
+    applyBrowseMkdir, applyConfigModel, applyRootConfig, buildAgentWorldResponse, buildConfigPayload, buildHealthPayload, buildModelsPayload, buildTimeResponse,
 } from '../plugin/routes.mjs';
 
 const NOW = Date.parse('2026-12-15T12:00:00Z');
@@ -287,4 +287,50 @@ test('T57 POST /browse/mkdir：合法名递归建目录并回 201+路径', () =>
     const { deps, made } = browseDeps({ body: { path: ' /base ', name: ' 新目录 ' } });
     assert.deepEqual(applyBrowseMkdir(deps), { status: 201, body: { ok: true, path: '/base/新目录' } });
     assert.deepEqual(made, [{ dir: '/base/新目录', opts: { recursive: true } }]);
+});
+
+function agentWorldDeps(overrides = {}) {
+    const files = {
+        '/root/w1/turn-alice.json': { ap: 7, openedAt: 't0', closedAt: null, place: 'dock' },
+        '/root/w1/presence.json': { alice: { place: 'shop' } },
+        '/root/w1/map.json': { places: [{ id: 'shop', name: '粮店' }, { id: 'dock', name: '码头' }] },
+        '/homes/w1/alice/status.json': { rice: 3, money: 20, stamps: 2 },
+    };
+    return {
+        deps: {
+            params: new URLSearchParams('world=w1&agent=alice'),
+            validId: (v) => /^[\w.-]+$/.test(v),
+            agentDir: (world, id) => `/homes/${world}/${id}`,
+            readJsonSafe: (file) => files[file],
+            layoutTurnFile: (root, world, id) => `${root}/${world}/turn-${id}.json`,
+            baseRoot: () => '/root',
+            worldPath: (world, name) => `/root/${world}/${name}`,
+            join: (...parts) => parts.join('/'),
+            ...overrides,
+        },
+    };
+}
+
+test('T57 GET /agent-world：缺/非法 agent → 400 agent required', () => {
+    const { deps } = agentWorldDeps({ params: new URLSearchParams('world=w1') });
+    assert.deepEqual(buildAgentWorldResponse(deps), { status: 400, body: { error: 'agent required' } });
+});
+
+test('T57 GET /agent-world：presence 优先于 turn.place，聚合 AP/开关/米钱邮票', () => {
+    const { deps } = agentWorldDeps();
+    assert.deepEqual(buildAgentWorldResponse(deps), {
+        status: 200,
+        body: { agent: 'alice', place: { id: 'shop', name: '粮店' }, ap: 7, turnOpen: true, rice: 3, money: 20, stamps: 2 },
+    });
+});
+
+test('T57 GET /agent-world：无 presence 回退 turn.place；未知地点/缺状态字段为 null', () => {
+    const { deps } = agentWorldDeps({
+        params: new URLSearchParams('world=w1&agent=alice'),
+        readJsonSafe: (file) => (file.endsWith('presence.json') ? {} : file.endsWith('status.json') ? {} : file.endsWith('map.json') ? { places: [{ id: 'dock', name: '码头' }] } : file.endsWith('turn-alice.json') ? { ap: 'bad', openedAt: 't0', closedAt: 't1', place: 'dock' } : undefined),
+    });
+    assert.deepEqual(buildAgentWorldResponse(deps), {
+        status: 200,
+        body: { agent: 'alice', place: { id: 'dock', name: '码头' }, ap: null, turnOpen: false, rice: null, money: null, stamps: null },
+    });
 });

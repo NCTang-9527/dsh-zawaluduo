@@ -58,7 +58,7 @@ import { mergeCityLordSection } from './lib/citylord.mjs';
 import { debtLine, mergeRulesSection } from './lib/rules.mjs';
 import { placesForOverview } from './lib/world-places.mjs';
 import { autoRoads } from './lib/map-layout.mjs';
-import { applyBrowseMkdir, applyConfigModel, applyRootConfig, buildConfigPayload, buildHealthPayload, buildModelsPayload, buildTimeResponse } from './routes.mjs';
+import { applyBrowseMkdir, applyConfigModel, applyRootConfig, buildAgentWorldResponse, buildConfigPayload, buildHealthPayload, buildModelsPayload, buildTimeResponse } from './routes.mjs';
 import { externalChannel, primaryAgentOf } from './lib/primary.mjs';
 import {
     SUMMARY_KINDS, buildTurnFacts, packForPrompt, readSummaryForPrompt, renderTurnSummary,
@@ -5339,28 +5339,11 @@ export function apply(ctx) {
                     return;
                 }
                 if (path === '/agent-world' && method === 'GET') {
-                    const target = String(url.searchParams.get('agent') ?? '');
-                    if (!validId(target)) {
-                        sendJson(res, 400, { error: 'agent required' });
-                        return;
-                    }
-                    const world = String(url.searchParams.get('world') ?? 'default');
-                    const home = agentDir(world, target);
-                    const turn = readJsonSafe(layoutTurnFile(baseRoot(), world, target)) ?? {};
-                    const presence = readJsonSafe(worldPath(world, 'presence.json')) ?? {};
-                    const map = readJsonSafe(worldPath(world, 'map.json')) ?? { places: [] };
-                    const status = readJsonSafe(join(home, 'status.json')) ?? {};
-                    const placeId = presence[target]?.place ?? turn.place;
-                    const place = (map.places ?? []).find((p) => p.id === placeId);
-                    sendJson(res, 200, {
-                        agent: target,
-                        place: place ? { id: place.id, name: place.name } : null,
-                        ap: typeof turn.ap === 'number' ? turn.ap : null,
-                        turnOpen: Boolean(turn.openedAt && !turn.closedAt),
-                        rice: status.rice ?? null,
-                        money: status.money ?? null,
-                        stamps: status.stamps ?? null,
+                    // T57：聚合逻辑抽到 routes.mjs#buildAgentWorldResponse。
+                    const result = buildAgentWorldResponse({
+                        params: url.searchParams, validId, agentDir, readJsonSafe, layoutTurnFile, baseRoot, worldPath, join,
                     });
+                    sendJson(res, result.status, result.body);
                     return;
                 }
                 if (path === '/map' && method === 'GET') {
