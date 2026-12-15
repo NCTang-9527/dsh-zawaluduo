@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import { join } from 'node:path';
 
 import {
-    applyBrowseMkdir, applyConfigModel, applyRootConfig, buildAgentWorldResponse, buildConfigPayload, buildHealthPayload, buildModelsPayload, buildTimeResponse,
+    applyBrowseMkdir, applyConfigModel, applyRootConfig, buildAgentStatusResponse, buildAgentWorldResponse, buildConfigPayload, buildHealthPayload, buildModelsPayload, buildTimeResponse,
 } from '../plugin/routes.mjs';
 
 const NOW = Date.parse('2026-12-15T12:00:00Z');
@@ -333,4 +333,25 @@ test('T57 GET /agent-world：无 presence 回退 turn.place；未知地点/缺�
         status: 200,
         body: { agent: 'alice', place: { id: 'dock', name: '码头' }, ap: null, turnOpen: false, rice: null, money: null, stamps: null },
     });
+});
+
+test('T57 GET /agent-status：非法 agent → 400 agent required', async () => {
+    const result = await buildAgentStatusResponse({
+        world: 'w1', agent: '../bad', validId: (v) => /^[\w.-]+$/.test(v), agentDir: () => '', readJson: () => undefined,
+        join: (...p) => p.join('/'), sessionStatus: async () => ({}), ctx: {},
+    });
+    assert.deepEqual(result, { status: 400, body: { error: 'agent required' } });
+});
+
+test('T57 GET /agent-status：有 agent.json 用元信息，缺失回退 {id,name=id}，session 异步结果原样返回', async () => {
+    const seen = [];
+    const base = {
+        world: 'w1', agent: 'alice', validId: () => true, agentDir: () => '/homes/w1/alice',
+        join: (...p) => p.join('/'), sessionStatus: async (ctx, home, meta) => { seen.push({ ctx, home, meta }); return { state: 'idle' }; }, ctx: { marker: 1 },
+    };
+    const withMeta = await buildAgentStatusResponse({ ...base, readJson: () => ({ id: 'alice', name: '阿狸' }) });
+    assert.deepEqual(withMeta, { status: 200, body: { id: 'alice', meta: { id: 'alice', name: '阿狸' }, session: { state: 'idle' } } });
+    const noMeta = await buildAgentStatusResponse({ ...base, readJson: () => undefined });
+    assert.deepEqual(noMeta.body.meta, { id: 'alice', name: 'alice' });
+    assert.deepEqual(seen[0], { ctx: { marker: 1 }, home: '/homes/w1/alice', meta: { id: 'alice', name: '阿狸' } });
 });

@@ -58,7 +58,7 @@ import { mergeCityLordSection } from './lib/citylord.mjs';
 import { debtLine, mergeRulesSection } from './lib/rules.mjs';
 import { placesForOverview } from './lib/world-places.mjs';
 import { autoRoads } from './lib/map-layout.mjs';
-import { applyBrowseMkdir, applyConfigModel, applyRootConfig, buildAgentWorldResponse, buildConfigPayload, buildHealthPayload, buildModelsPayload, buildTimeResponse } from './routes.mjs';
+import { applyBrowseMkdir, applyConfigModel, applyRootConfig, buildAgentStatusResponse, buildAgentWorldResponse, buildConfigPayload, buildHealthPayload, buildModelsPayload, buildTimeResponse } from './routes.mjs';
 import { externalChannel, primaryAgentOf } from './lib/primary.mjs';
 import {
     SUMMARY_KINDS, buildTurnFacts, packForPrompt, readSummaryForPrompt, renderTurnSummary,
@@ -6436,13 +6436,9 @@ export function apply(ctx) {
                 }
                 // 轻量轮询用：只回会话状态和 agent.json，不读日记/说说/相册
                 if (path === '/agent-status' && method === 'GET') {
-                    if (!validId(agent)) {
-                        sendJson(res, 400, { error: 'agent required' });
-                        return;
-                    }
-                    const home = agentDir(world, agent);
-                    const meta = readJson(join(home, 'agent.json')) ?? { id: agent, name: agent };
-                    sendJson(res, 200, { id: agent, meta, session: await sessionStatus(ctx, home, meta) });
+                    // T57：元信息/会话聚合抽到 routes.mjs#buildAgentStatusResponse。
+                    const result = await buildAgentStatusResponse({ world, agent, validId, agentDir, readJson, join, sessionStatus, ctx });
+                    sendJson(res, result.status, result.body);
                     return;
                 }
                 /**

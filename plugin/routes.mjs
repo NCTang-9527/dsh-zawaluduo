@@ -275,3 +275,12 @@ export function buildAgentWorldResponse({
         },
     };
 }
+
+/** GET /agent-status：居民元信息 + 会话状态（sessionStatus 注入，可异步）。 */
+export async function buildAgentStatusResponse({ world, agent, validId, agentDir, readJson, join, sessionStatus, ctx }) {
+    if (!validId(agent))
+        return { status: 400, body: { error: 'agent required' } };
+    const home = agentDir(world, agent);
+    const meta = readJson(join(home, 'agent.json')) ?? { id: agent, name: agent };
+    return { status: 200, body: { id: agent, meta, session: await sessionStatus(ctx, home, meta) } };
+}
