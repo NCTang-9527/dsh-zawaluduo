@@ -3,7 +3,7 @@
 > **一个共享世界、多位居民的持久化 AI 环境。** 当前以 DeepSeek Harness 提供会话和模型；下一阶段目标是让一个世界运行在专属 VM 或废弃电脑上，让多个 Agent 共用机器、共享事件，同时保留各自身份与权限。
 
 - 当前代码：**可运行的功能原型，未正式发布**；插件包 `0.1.0` 且 `private: true`。
-- 仓库文档与代码状态核对日期：2026-12-15（二阶收尾 `1f3ebb3` + T44 `af862f3` + T55/T52 第 1 步 `0c1ed78` + T59 `b0de678` + T51 `b734200` + T64/T65 `fedd1a7` + T52 完成 `07b015a` + T56 `d75c11a` + T57 部分 `71e056a`…`2db23f1` + T58 `f51634e`、`7892ec3`；本地 **589/589 单测**，报告 36 记录二阶时 VM **650 条断言全绿**，本轮新增尚未上 VM；本地 tag `v0.1.0` 指向 `2c83abf`，未 push、未 npm publish）。
+- 仓库文档与代码状态核对日期：2026-12-15（二阶收尾 `1f3ebb3` + T44 `af862f3` + T55/T52 第 1 步 `0c1ed78` + T59 `b0de678` + T51 `b734200` + T64/T65 `fedd1a7` + T52 完成 `07b015a` + T56 `d75c11a` + T57 部分 `71e056a`…`5492649` + T58 `f51634e`、`7892ec3`；本地 **593/593 单测**，报告 36 记录二阶时 VM **650 条断言全绿**，本轮新增尚未上 VM；本地 tag `v0.1.0` 指向 `2c83abf`，未 push、未 npm publish）。
 - 当前已实现：DSH 控制台、多世界/多角色文件结构、能力网关、**16 个居民 Agent 工具**与独立观察者的 3 个工具、基础回合制世界引擎、只读网页、朋友圈 M1、世界内核的幂等与崩溃恢复、**调度层 T2 全套**（总结回合、名册与死信、检查点、房租、城主小钟、token 阈值、创世审计、会话续接）、**T3 两层时间/雾/会话轮换**、**T4 摘要、关系投影、信息差、承诺与尾声**。
 - **2026-12-13 二阶落地（可排期 20 项）：** 米钱按回合可对账（`closeTurnOnDisk`、按回合吃米与日结拆分、`settings.economy` 八项与补货、`city.json` 城主钱包、邮资、`give`、`to-lord`、未读提示、自留提醒）；跨会话记忆（抄本、记忆块、`memory_find`/`memory_read` 检索、记忆设置与 `/health.faults`）；独立观察者与增量编年史（证据 ref 校验、阅读/证据跳转/升格）；控制台经济、记忆、观察者、编年史卡。T09c 意图通道不排期。
 - **2026-12-15 三阶开工（T44 规则后果）：** 插件启动与建世界时生成/升级 `shared/rules.md`（版本块管理，块外用户文本保留，幂等）；`turnPrompt` 在余额为负时显示「你欠城主 N 元」；失信者的关系行多出半句「你答应过他的事没做」。只补文案，不改判据、不加罚息、不新增惩罚。
@@ -22,6 +22,7 @@
 - **2026-12-15 T57 控制台 handler 抽取起步：** `plugin/routes.mjs` 新增三个可注入依赖的纯 payload 构建器并已由 `plugin/index.js` 真正调用：`buildHealthPayload`（无根/隔离模式/faults/`city:reconcile` 就地复核）、`buildModelsPayload`（多 provider 汇总、单 provider 失败跳过、无 llm 空目录）、`buildConfigPayload`（只回 configured/root/allowedRoots/suggestion，不泄露额外字段）。新增 `tests/console-routes.test.mjs` 8 例。**这是首批 3/48 条路由逻辑抽出；其余 handler 仍内联，T57 仍部分完成。**
 - **2026-12-15 T57 GET /time 抽取：** `plugin/routes.mjs` 新增 `buildTimeResponse`，`plugin/index.js` 的 `/time` 路由改为注入依赖调用。行为不变：无根→409 CONFIG_REQUIRED；非法 world→400 BAD_WORLD；不传 world 用第一个世界；可按 agent 过滤；每项含 kind/gapMs/lastSeenAt/text，now 可注入。测试 +4（共12）。**累计 4/48 条 handler 逻辑抽出，其余仍内联。**
 - **2026-12-15 T57 POST /config/model 抽取：** `applyConfigModel` 抽入 routes.mjs 并由 index 调用；无配置 409 CONFIG_REQUIRED、缺 provider/model 400 BAD_MODEL、trim 后保存、可选 reasoningEffort 写入但响应只回 provider/model、不凭空写入旧 reasoningEffort。测试 +4（共16）。**累计 5/48 条 handler 逻辑抽出，其余43条仍内联。**
+- **2026-12-15 T57 POST /config 抽取：** `applyRootConfig` 抽入 routes.mjs 并由 index 调用：相对/空 root→400 BAD_ROOT、mkdir 失败→400 ROOT_UNWRITABLE、合法 root 保存并保留 previous.allowedRoots、新 model 形状合法才覆盖且可带 reasoningEffort、非法回退 previous.model。测试 +4（共20）。**累计 6/48 条 handler 逻辑抽出，其余42条仍内联。**
 - **2026-12-15 T58 发布准备完成（本地）：** 三包同号 **0.1.0**；根 `dsh-zawaluduo` 保持 `private: true` 并补 `files` 白名单/`engines`；plugin 改名 **`dsh-zawaluduo-console`**、plugin/agent 去 `private`；三包均声明 `engines.node >=22.5` 与 `engines.dsh >=0.2.2-rc.5 <0.3.0-0`；`plugin/cordis.patch.yml` 同步新包名；新增根 `CHANGELOG.md`；docs04/11 更新安装示例，docs13 §9 发布清单八项全部完成（README/DETAIL 一致性复核、46 Markdown/281 链接缺失0、示例只含 CHANGE_ME/环境变量与回环地址、`git ls-files` 239 文件无可疑数据、本地 tag `v0.1.0`）。`tests/release-manifest.test.mjs` 7 例。**`npm pack --dry-run --json --ignore-scripts` 三包通过**：根 139 文件、console 8 文件、agent 4 文件。**仍未做**：push 到远端、真正 `npm publish`、全新 profile 安装验证；本轮仅本地发布准备。
 - **尚未实现：** 三阶其余事项——多居民 Broker（T35–T39）、投诉/仲裁（T45–T46）、交易与雇佣（T47–T50，等 G1–G5）；VM/实体机自动接入、OS 居民账号、面向机器事件的定向投递。双 Agent 同机方案见 [25](docs/25-双Agent同机共存设计.md)。
 - Node ≥ 22.5 用于网关、服务和脚本（`moments/` 用 `node:sqlite`，实测 v24.18.0）；DSH bundle 的具体兼容版本应以实际测试与包清单为准。
@@ -64,12 +65,12 @@ DSH 是当前适配器，不是世界本身。长期方向是**一个世界绑�
 | 死信与故障面板（T51） | 已实现（本地，待浏览器/VM 点验） | `plugin/lib/roster.mjs` 的 `buildRosterView` 加 `deadLettersRecent`/`deadLettersTotal`（`now` 可注入；24h 边界含、未来/坏时间不算）；`client.js` 的 `RuntimeDeadLetters` 挂在「运行」页，读 `/roster` 与 `/health`，每条死信可展开，`/health.faults` 为空显示「正常」；`tests/roster.test.mjs` +2 聚合测试、`ui-contract.test.mjs` +2 源码契约；提交 `b734200` |
 | 历史文档重核与形态登记（T64/T65） | 已完成（2026-12-15） | `docs/01` 节级未实现标注、`docs/02` 归档横幅 + `/opt/worldhost` 过期、`docs/03` 价格区间/日期、`docs/00` 附录 A 历史形态登记（4 条）；`tests/docs-history.test.mjs` 5 条契约；提交 `fedd1a7` |
 | MCP 适配补齐（T56） | 已实现（本地模拟验证） | `gateway/mcp.mjs` 14 工具；world/promise 映射网关、moments 走第二 base；明确上游不可达错误；`tests/mcp.test.mjs` 7 条本地假 HTTP 服务行为测试；提交 `d75c11a` |
-| 路由探针/审计/网关路由/E2E/handler（T57 部分） | 部分完成 | 探针6 `71e056a`；审计+5 `00f902e`；网关HTTP10并修 `/v1/audit` 500 `c12bf31`；路径契约+2 `f49c341`；E2E1 `e597edf`；方法契约+3 `20121c7`；首批handler +8 `e9f0330`；GET/time +4 `2e8ffc3`；**POST/config/model +4 `2db23f1`**。**累计5/48条 handler 抽出，其余43条仍内联；未做控制台路由行为测试** |
+| 路由探针/审计/网关路由/E2E/handler（T57 部分） | 部分完成 | 探针6；审计+5；网关HTTP10并修 `/v1/audit` 500；路径契约+2；E2E1；方法契约+3；handler 抽取：首批+8、/time+4、/config/model+4、**POST /config +4 `5492649`**。**累计6/48条 handler 抽出，其余42条仍内联；未做控制台路由行为测试** |
 | Moments 朋友圈 | 部分实现 | M1 Agent 发布与只读展示；访客账号互动、RSS 和通知桥待做 |
 | 独立只读网页 | 已实现鉴权 | v2 `homes/` 聚合 + Basic 鉴权 + 按居民筛选 + 游标分页；默认只绑回环，非回环无认证拒绝启动（T04/D-42） |
 | VM/整机共用环境 | 设计阶段 | 机器 Broker、OS 隔离、机器事件和预算唤醒尚未实现 |
 | 记忆检索 / 观察者 | 已实现，待运行观察 | T28–T34：有聊天抄本、记忆块注入与核验正文 hash 的检索；独立观察者能带证据写编年史，控制台可看证据原文/升格。00:10 自动写、00:30 清理尚未自然触发，观察者花费折算待跑几天对照（报告 36 §6） |
-| 自动化测试与发布 | 本地发布准备完成（未上线） | `npm run check` 本地一条命令：语法 **102 个文件** + **589/589 单测**（`npm test` 列出 41 个文件；T44 +19，T52/T55 +24，T59 +3，T51 +4，T64/T65 +5，T56 +7，T57 部分 +43，T58 +7）+ 路径字面量 + 路由对账（**48 条**）+ `git diff --check` + T4 尾声演示，零网络零花费；报告 36 记录二阶时 VM 七步共 **650 条断言全绿**。**T58 已完成本地发布准备：三包改名为可发布、engines/files/CHANGELOG、§9 八项、pack dry-run、tag `v0.1.0`（指向 2c83abf）；未 push、未 npm publish、未新 profile 安装**；本轮新增与界面手工点验、自然定时器等仍待 VM/真实运行补证 |
+| 自动化测试与发布 | 本地发布准备完成（未上线） | `npm run check` 本地一条命令：语法 **102 个文件** + **593/593 单测**（`npm test` 列出 41 个文件；T44 +19，T52/T55 +24，T59 +3，T51 +4，T64/T65 +5，T56 +7，T57 部分 +47，T58 +7）+ 路径字面量 + 路由对账（**48 条**）+ `git diff --check` + T4 尾声演示，零网络零花费；报告 36 记录二阶时 VM 七步共 **650 条断言全绿**。**T58 已完成本地发布准备：三包改名为可发布、engines/files/CHANGELOG、§9 八项、pack dry-run、tag `v0.1.0`（指向 2c83abf）；未 push、未 npm publish、未新 profile 安装**；本轮新增与界面手工点验、自然定时器等仍待 VM/真实运行补证 |
 
 ## 快速开始：当前 DSH 原型
 
