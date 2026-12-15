@@ -366,3 +366,16 @@ export async function buildSessionHealthResponse({
         },
     };
 }
+
+/** GET /audit：日校验 + 选日（wanted → 最近有记录的天 → 今天）+ 只保留创世动作。 */
+export function buildAuditResponse({ wanted, baseRoot, auditDays, readAudit, needsAudit, localDay }) {
+    if (!baseRoot())
+        return { status: 409, body: { error: 'CONFIG_REQUIRED' } };
+    if (wanted && !/^\d{4}-\d{2}-\d{2}$/.test(wanted))
+        return { status: 400, body: { error: 'BAD_DAY', message: 'day 要写成 YYYY-MM-DD' } };
+    const days = auditDays(baseRoot());
+    const day = wanted || days[0] || localDay();
+    const rows = readAudit(baseRoot(), day);
+    const genesis = rows.filter((row) => row && needsAudit(row.action));
+    return { status: 200, body: { days, day, total: rows.length, genesis } };
+}

@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import { join } from 'node:path';
 
 import {
-    applyAgentModel, applyBrowseMkdir, applyConfigModel, applyRootConfig, buildAgentStatusResponse, buildAgentWorldResponse, buildConfigPayload, buildHealthPayload, buildModelsPayload, buildServicesResponse, buildSessionHealthResponse, buildTimeResponse, buildWorldResponse, handleClockRun,
+    applyAgentModel, applyBrowseMkdir, applyConfigModel, applyRootConfig, buildAgentStatusResponse, buildAgentWorldResponse, buildAuditResponse, buildConfigPayload, buildHealthPayload, buildModelsPayload, buildServicesResponse, buildSessionHealthResponse, buildTimeResponse, buildWorldResponse, handleClockRun,
 } from '../plugin/routes.mjs';
 
 const NOW = Date.parse('2026-12-15T12:00:00Z');
@@ -493,4 +493,30 @@ test('T57 GET /session-health：query 优先，否则全局 world，再否则首
     assert.equal(r2.body.world, 'w3');
     const r3 = await buildSessionHealthResponse(sessionHealthDeps({ requestedWorld: null, world: '' }));
     assert.equal(r3.body.world, 'w1');
+});
+
+function auditDeps(overrides = {}) {
+    return {
+        wanted: '', baseRoot: () => '/root', auditDays: () => ['2026-12-14', '2026-12-15'], localDay: () => '2026-12-16',
+        readAudit: (root, day) => [{ action: 'world.create', day }, { action: 'read_file', day }, null, { action: 'agent.create', day }],
+        needsAudit: (action) => action === 'world.create' || action === 'agent.create', ...overrides,
+    };
+}
+
+test('T57 GET /audit：无根409 / day 非法400', () => {
+    assert.deepEqual(buildAuditResponse(auditDeps({ baseRoot: () => '' })), { status: 409, body: { error: 'CONFIG_REQUIRED' } });
+    assert.deepEqual(buildAuditResponse(auditDeps({ wanted: '2026/12/15' })), { status: 400, body: { error: 'BAD_DAY', message: 'day 要写成 YYYY-MM-DD' } });
+});
+
+test('T57 GET /audit：day 优先→最近一天→今天；total 计全部非空行，genesis 只留创世动作', () => {
+    const r = buildAuditResponse(auditDeps());
+    assert.equal(r.status, 200);
+    assert.equal(r.body.day, '2026-12-14');
+    assert.equal(r.body.total, 4);
+    assert.deepEqual(r.body.genesis.map((x) => x.action), ['world.create', 'agent.create']);
+    const fallback = buildAuditResponse(auditDeps({ auditDays: () => [] }));
+    assert.equal(fallback.body.day, '2026-12-16');
+    const explicit = buildAuditResponse(auditDeps({ wanted: '2026-12-15' }));
+    assert.equal(explicit.body.day, '2026-12-15');
+    assert.equal(explicit.body.genesis[0].day, '2026-12-15');
 });

@@ -58,7 +58,7 @@ import { mergeCityLordSection } from './lib/citylord.mjs';
 import { debtLine, mergeRulesSection } from './lib/rules.mjs';
 import { placesForOverview } from './lib/world-places.mjs';
 import { autoRoads } from './lib/map-layout.mjs';
-import { applyAgentModel, applyBrowseMkdir, applyConfigModel, applyRootConfig, buildAgentStatusResponse, buildAgentWorldResponse, buildConfigPayload, buildHealthPayload, buildModelsPayload, buildServicesResponse, buildSessionHealthResponse, buildTimeResponse, buildWorldResponse, handleClockRun } from './routes.mjs';
+import { applyAgentModel, applyBrowseMkdir, applyConfigModel, applyRootConfig, buildAgentStatusResponse, buildAgentWorldResponse, buildAuditResponse, buildConfigPayload, buildHealthPayload, buildModelsPayload, buildServicesResponse, buildSessionHealthResponse, buildTimeResponse, buildWorldResponse, handleClockRun } from './routes.mjs';
 import { externalChannel, primaryAgentOf } from './lib/primary.mjs';
 import {
     SUMMARY_KINDS, buildTurnFacts, packForPrompt, readSummaryForPrompt, renderTurnSummary,
@@ -5135,21 +5135,11 @@ export function apply(ctx) {
                 }
                 // T2.8：审计。创世动作（建删世界/角色、改额度、手动开钟…）都在这里。
                 if (path === '/audit' && method === 'GET') {
-                    if (!baseRoot()) {
-                        sendJson(res, 409, { error: 'CONFIG_REQUIRED' });
-                        return;
-                    }
-                    const wanted = url.searchParams.get('day');
-                    if (wanted && !/^\d{4}-\d{2}-\d{2}$/.test(wanted)) {
-                        sendJson(res, 400, { error: 'BAD_DAY', message: 'day 要写成 YYYY-MM-DD' });
-                        return;
-                    }
-                    const days = auditDays(baseRoot());
-                    const day = wanted || days[0] || localDay();
-                    const rows = readAudit(baseRoot(), day);
-                    // 只看创世动作：审计文件里也可能有别的写入者（网关），别混着返回
-                    const genesis = rows.filter((row) => row && needsAudit(row.action));
-                    sendJson(res, 200, { days, day, total: rows.length, genesis });
+                    // T57：日校验/选日/创世过滤抽到 routes.mjs#buildAuditResponse。
+                    const result = buildAuditResponse({
+                        wanted: url.searchParams.get('day'), baseRoot, auditDays, readAudit, needsAudit, localDay,
+                    });
+                    sendJson(res, result.status, result.body);
                     return;
                 }
                 // 检查点：一天的事实摘要 + 她当天写的日记（T2.3）
