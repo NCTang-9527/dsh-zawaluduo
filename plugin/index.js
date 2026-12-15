@@ -58,7 +58,7 @@ import { mergeCityLordSection } from './lib/citylord.mjs';
 import { debtLine, mergeRulesSection } from './lib/rules.mjs';
 import { placesForOverview } from './lib/world-places.mjs';
 import { autoRoads } from './lib/map-layout.mjs';
-import { applyAgentModel, applyBrowseMkdir, applyConfigModel, applyPostCreate, applyPostDelete, applyRootConfig, buildAgentStatusResponse, buildAgentWorldResponse, buildAuditResponse, buildCheckpointResponse, buildConfigPayload, buildDiaryResponse, buildHealthPayload, buildModelsPayload, buildServicesResponse, buildSessionHealthResponse, buildTimeResponse, buildWorldResponse, buildWorldsResponse, handleClockRun } from './routes.mjs';
+import { applyAgentModel, applyBrowseMkdir, applyConfigModel, applyPostCreate, applyPostDelete, applyRootConfig, buildAgentStatusResponse, buildAgentWorldResponse, buildAuditResponse, buildCheckpointResponse, buildConfigPayload, buildDiaryResponse, buildHealthPayload, buildModelsPayload, buildScheduleResponse, buildServicesResponse, buildSessionHealthResponse, buildTimeResponse, buildWorldResponse, buildWorldsResponse, handleClockRun } from './routes.mjs';
 import { externalChannel, primaryAgentOf } from './lib/primary.mjs';
 import {
     SUMMARY_KINDS, buildTurnFacts, packForPrompt, readSummaryForPrompt, renderTurnSummary,
@@ -5185,19 +5185,8 @@ export function apply(ctx) {
                     return;
                 }
                 if (path === '/schedule' && method === 'GET') {
-                    const schedule = loadSchedule();
-                    const day = localDay();
-                    const runs = slotRuns();
-                    const spend = readSpend();
-                    sendJson(res, 200, {
-                        enabled: schedule.enabled,
-                        times: schedule.times,
-                        dailyBudget: schedule.dailyBudget ?? null,
-                        today: day,
-                        spend: spend.day === day ? spend.yuan : 0,
-                        runs: Object.fromEntries(schedule.times.map((time) => [time, runs[`${day}@${time}`] ?? []])),
-                        nextRunAt: schedule.times.map((time) => nextClockAt(time)).sort()[0],
-                    });
+                    // T57：节奏读盘/聚合成响应抽到 routes.mjs#buildScheduleResponse。
+                    sendJson(res, 200, buildScheduleResponse({ loadSchedule, localDay, slotRuns, readSpend, nextClockAt }));
                     return;
                 }
                 if (path === '/schedule' && method === 'POST') {

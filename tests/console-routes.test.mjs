@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import { join } from 'node:path';
 
 import {
-    applyAgentModel, applyBrowseMkdir, applyConfigModel, applyPostCreate, applyPostDelete, applyRootConfig, buildAgentStatusResponse, buildAgentWorldResponse, buildAuditResponse, buildCheckpointResponse, buildConfigPayload, buildDiaryResponse, buildHealthPayload, buildModelsPayload, buildServicesResponse, buildSessionHealthResponse, buildTimeResponse, buildWorldResponse, buildWorldsResponse, handleClockRun,
+    applyAgentModel, applyBrowseMkdir, applyConfigModel, applyPostCreate, applyPostDelete, applyRootConfig, buildAgentStatusResponse, buildAgentWorldResponse, buildAuditResponse, buildCheckpointResponse, buildConfigPayload, buildDiaryResponse, buildHealthPayload, buildModelsPayload, buildScheduleResponse, buildServicesResponse, buildSessionHealthResponse, buildTimeResponse, buildWorldResponse, buildWorldsResponse, handleClockRun,
 } from '../plugin/routes.mjs';
 
 const NOW = Date.parse('2026-12-15T12:00:00Z');
@@ -635,4 +635,34 @@ test('T57 DELETE /posts/<index>：删除成功 → 200 + 最新列表，参数�
     });
     assert.deepEqual(calls, [['w1', 'alice', 2]]);
     assert.deepEqual(result, { status: 200, body: { ok: true, posts: [{ index: 0, text: 'w1/alice' }] } });
+});
+
+function scheduleDeps(overrides = {}) {
+    return {
+        loadSchedule: () => ({ enabled: true, times: ['08:00', '20:00'], dailyBudget: 2 }),
+        localDay: () => '2026-12-15',
+        slotRuns: () => ({ '2026-12-15@08:00': [{ ok: true }] }),
+        readSpend: () => ({ day: '2026-12-15', yuan: 0.5 }),
+        nextClockAt: (time) => (time === '08:00' ? '2026-12-16T08:00:00' : '2026-12-15T20:00:00'), ...overrides,
+    };
+}
+
+test('T57 GET /schedule：配置/今日花费/各时段运行结果/最早下次时间', () => {
+    const body = buildScheduleResponse(scheduleDeps());
+    assert.deepEqual(body, {
+        enabled: true, times: ['08:00', '20:00'], dailyBudget: 2, today: '2026-12-15', spend: 0.5,
+        runs: { '08:00': [{ ok: true }], '20:00': [] },
+        nextRunAt: '2026-12-15T20:00:00',
+    });
+});
+
+test('T57 GET /schedule：花费非今日归零；dailyBudget 缺省 null；无时段 nextRunAt undefined', () => {
+    const body = buildScheduleResponse(scheduleDeps({
+        loadSchedule: () => ({ enabled: false, times: [] }),
+        readSpend: () => ({ day: '2026-12-14', yuan: 9 }),
+    }));
+    assert.equal(body.spend, 0);
+    assert.equal(body.dailyBudget, null);
+    assert.deepEqual(body.runs, {});
+    assert.equal(body.nextRunAt, undefined);
 });

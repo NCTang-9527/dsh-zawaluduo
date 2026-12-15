@@ -431,3 +431,20 @@ export function applyPostDelete({ agent, index, validId, deletePost, readPosts, 
         return { status: 404, body: { error: 'no such post' } };
     return { status: 200, body: { ok: true, posts: readPosts(world, agent) } };
 }
+
+/** GET /schedule：节奏配置 + 今日花费/各时段运行结果 + 下次运行时间（依赖注入）。 */
+export function buildScheduleResponse({ loadSchedule, localDay, slotRuns, readSpend, nextClockAt }) {
+    const schedule = loadSchedule();
+    const day = localDay();
+    const runs = slotRuns();
+    const spend = readSpend();
+    return {
+        enabled: schedule.enabled,
+        times: schedule.times,
+        dailyBudget: schedule.dailyBudget ?? null,
+        today: day,
+        spend: spend.day === day ? spend.yuan : 0,
+        runs: Object.fromEntries(schedule.times.map((time) => [time, runs[`${day}@${time}`] ?? []])),
+        nextRunAt: schedule.times.map((time) => nextClockAt(time)).sort()[0],
+    };
+}
