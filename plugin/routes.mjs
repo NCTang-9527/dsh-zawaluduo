@@ -1467,6 +1467,76 @@ export async function handleAgentSession({
     };
 }
 
+/**
+ * POST /agents：建角色数据→建 DSH 会话（失败记 agent:session 故障）→可选唤醒并写回 meta→审计→201。
+ * 行为保持一致；now 可注入用于 wokeAt。
+ */
+export async function handleAgentCreate({
+    body, baseRoot, validId, createAgentLayout, readJson, join, createAgentSession, ctx, recordFault, wakeAgent, WAKE_TEXT,
+    writeFileSync, auditGenesis, now = Date.now(),
+}) {
+    const id = String(body?.id ?? '').trim();
+    const name = String(body?.name ?? '').trim();
+    const targetWorld = String(body?.world ?? 'default').trim();
+    const wantedModel = body?.model && typeof body.model.provider === 'string' && typeof body.model.model === 'string'
+        ? { provider: body.model.provider, model: body.model.model, ...(body.model.reasoningEffort ? { reasoningEffort: String(body.model.reasoningEffort) } : {}) }
+        : undefined;
+    if (!validId(id) || !validId(targetWorld))
+        return { status: 400, body: { error: 'BAD_ID', message: 'id 只能用小写字母、数字、-、_' } };
+    let created;
+    try {
+        created = createAgentLayout(targetWorld, id, name, wantedModel);
+    }
+    catch (error) {
+        return { status: 500, body: { error: 'CREATE_FAILED', message: String(error?.message || error) } };
+    }
+    let workspaceId;
+    let sessionId;
+    let sessionError;
+    try {
+        const agentMeta = readJson(join(created.home, 'agent.json')) ?? {};
+        const createdSession = await createAgentSession(ctx, created.home, created.name, 'zawaluduo', agentMeta.model);
+        workspaceId = createdSession.workspaceId;
+        sessionId = createdSession.sessionId;
+    }
+    catch (error) {
+        sessionError = String(error && error.message || error);
+        try {
+            recordFault(baseRoot(), { key: 'agent:session', text: `${targetWorld}/${id}: ${sessionError}` });
+        }
+        catch { /* 记不下就算了，别把建角色也拖垮 */ }
+    }
+    let woke = false;
+    let wakeError;
+    let wakeEvents;
+    if (sessionId) {
+        const wake = await wakeAgent(ctx, sessionId, WAKE_TEXT);
+        woke = wake.ok;
+        wakeError = wake.ok ? undefined : wake.error;
+        wakeEvents = wake.events;
+        const metaFile = join(created.home, 'agent.json');
+        const meta = readJson(metaFile) ?? {};
+        writeFileSync(metaFile, JSON.stringify({ ...meta, workspaceId, sessionId, woke, wokeAt: woke ? new Date(now).toISOString() : undefined, wakeError, wakeEvents }, null, 2) + '\n');
+    }
+    auditGenesis(ctx, { action: 'agent.create', world: targetWorld, agent: created.id, name: created.name });
+    return {
+        status: 201,
+        body: {
+            ok: true,
+            agent: { id: created.id, name: created.name },
+            token: created.token,
+            home: created.home,
+            workspace: created.workspace,
+            workspaceId,
+            sessionId,
+            woke,
+            wakeEvents,
+            wakeError,
+            sessionError,
+        },
+    };
+}
+
 /** GET /photo：二进制/图片由 servePhoto 直接写响应；抽出仅为记录调用并便于单测路由参数。 */
 export function invokePhotoGet({ req, res, world, scope, agent, filePath, servePhoto }) {
     servePhoto(req, res, world, scope, agent, filePath);

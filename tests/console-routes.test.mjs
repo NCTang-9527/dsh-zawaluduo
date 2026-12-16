@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import { join } from 'node:path';
 
 import {
-    applyAgentDelete, applyAgentModel, applyBrowseMkdir, applyChroniclePromote, applyClockPost, applyConfigModel, applyEconomyPost, applyFilePut, applyMapPost, applyMemorySettingsPost, applyPostCreate, applyPostDelete, applyRootConfig, applySchedulePost, buildAgentDetailResponse, buildAgentStatusResponse, buildAgentWorldResponse, buildAlbumResponse, buildAuditResponse, buildBrowseResponse, buildCheckpointResponse, buildChroniclePostResponse, buildChronicleRefResponse, buildChronicleResponse, buildClockGetResponse, buildConfigPayload, buildDiaryResponse, buildEconomyResponse, buildFileGetResponse, buildHealthPayload, buildMapGetResponse, buildMemorySettingsResponse, buildModelsPayload, buildPromptResponse, buildPromptTurnResponse, buildRosterRouteResponse, buildScheduleResponse, buildServicesResponse, buildSessionHealthResponse, buildTimeResponse, buildWatchResponse, buildWorldResponse, buildWorldsResponse, handleAgentSay, handleAgentSession, handleAgentStop, handleAgentWake, handleChronicleRun, handleClockRun, handlePersona, handleScheduleRun, handleServiceToggle, handleWatchPost, handleWatchWake, handleWorldStart, handleWorldStop, invokePhotoGet,
+    applyAgentDelete, applyAgentModel, applyBrowseMkdir, applyChroniclePromote, applyClockPost, applyConfigModel, applyEconomyPost, applyFilePut, applyMapPost, applyMemorySettingsPost, applyPostCreate, applyPostDelete, applyRootConfig, applySchedulePost, buildAgentDetailResponse, buildAgentStatusResponse, buildAgentWorldResponse, buildAlbumResponse, buildAuditResponse, buildBrowseResponse, buildCheckpointResponse, buildChroniclePostResponse, buildChronicleRefResponse, buildChronicleResponse, buildClockGetResponse, buildConfigPayload, buildDiaryResponse, buildEconomyResponse, buildFileGetResponse, buildHealthPayload, buildMapGetResponse, buildMemorySettingsResponse, buildModelsPayload, buildPromptResponse, buildPromptTurnResponse, buildRosterRouteResponse, buildScheduleResponse, buildServicesResponse, buildSessionHealthResponse, buildTimeResponse, buildWatchResponse, buildWorldResponse, buildWorldsResponse, handleAgentCreate, handleAgentSay, handleAgentSession, handleAgentStop, handleAgentWake, handleChronicleRun, handleClockRun, handlePersona, handleScheduleRun, handleServiceToggle, handleWatchPost, handleWatchWake, handleWorldStart, handleWorldStop, invokePhotoGet,
 } from '../plugin/routes.mjs';
 
 const NOW = Date.parse('2026-12-15T12:00:00Z');
@@ -1780,4 +1780,68 @@ test('T57 POST /agent-session：创建抛错→500 error 文本不写盘；新�
     assert.equal(r.body.ok, true); assert.equal(r.body.woke, false); assert.deepEqual(r.body.wakeEvents, ['ev-fail']);
     const meta = JSON.parse(state.writes[0].text);
     assert.equal(meta.wakeError, 'BUSY'); assert.equal(meta.woke, undefined); assert.equal(meta.wokeAt, undefined);
+});
+
+function agentCreateDeps(overrides = {}) {
+    const state = { layouts: [], sessions: [], wakes: [], writes: [], audits: [], faults: [] };
+    return {
+        state,
+        deps: {
+            body: { world: 'w1', id: 'alice', name: ' 阿狸 ', model: { provider: 'p', model: 'm', reasoningEffort: 'high' } },
+            baseRoot: () => '/root', validId: (v) => /^[\w.-]+$/.test(v),
+            createAgentLayout: (...args) => { state.layouts.push(args); return { id: 'alice', name: '阿狸', home: '/root/w1/alice', workspace: '/root/ws/w1/alice', token: 'tok-1' }; },
+            readJson: () => ({ id: 'alice', model: { provider: 'p', model: 'm' } }), join: (...p) => p.join('/'),
+            createAgentSession: async (...args) => { state.sessions.push(args); return { sessionId: 's1', workspaceId: 'wk1' }; }, ctx: { marker: 1 },
+            recordFault: (root, f) => state.faults.push({ root, f }),
+            wakeAgent: async (...args) => { state.wakes.push(args); return { ok: true, events: ['ev1'] }; }, WAKE_TEXT: '醒醒',
+            writeFileSync: (file, text) => state.writes.push({ file, text }),
+            auditGenesis: (ctx, entry) => state.audits.push({ ctx, entry }), now: Date.parse('2026-12-16T03:00:00Z'), ...overrides,
+        },
+    };
+}
+
+test('T57 POST /agents：非法 id/world →400 BAD_ID，不建数据；createAgentLayout 抛错→500 CREATE_FAILED', async () => {
+    for (const body of [{ world: 'w1', id: '../bad', name: 'x' }, { world: '../bad', id: 'alice', name: 'x' }]) {
+        const { deps, state } = agentCreateDeps({ body });
+        const r = await handleAgentCreate(deps);
+        assert.equal(r.status, 400); assert.equal(r.body.error, 'BAD_ID'); assert.equal(state.layouts.length, 0);
+    }
+    const { deps, state } = agentCreateDeps({ createAgentLayout: () => { throw new Error('disk full'); } });
+    const r = await handleAgentCreate(deps);
+    assert.deepEqual(r, { status: 500, body: { error: 'CREATE_FAILED', message: 'disk full' } });
+    assert.equal(state.audits.length, 0);
+});
+
+test('T57 POST /agents：成功建数据/会话/唤醒/写meta/审计；model 白名单只传 provider/model/reasoningEffort', async () => {
+    const { deps, state } = agentCreateDeps();
+    const r = await handleAgentCreate(deps);
+    assert.equal(r.status, 201);
+    assert.deepEqual(r.body, { ok: true, agent: { id: 'alice', name: '阿狸' }, token: 'tok-1', home: '/root/w1/alice', workspace: '/root/ws/w1/alice', workspaceId: 'wk1', sessionId: 's1', woke: true, wakeEvents: ['ev1'], wakeError: undefined, sessionError: undefined });
+    assert.deepEqual(state.layouts[0], ['w1', 'alice', '阿狸', { provider: 'p', model: 'm', reasoningEffort: 'high' }]);
+    assert.deepEqual(state.sessions[0], [{ marker: 1 }, '/root/w1/alice', '阿狸', 'zawaluduo', { provider: 'p', model: 'm' }]);
+    assert.deepEqual(state.wakes[0], [{ marker: 1 }, 's1', '醒醒']);
+    assert.equal(state.writes.length, 1);
+    assert.equal(state.writes[0].file, '/root/w1/alice/agent.json');
+    assert.deepEqual(JSON.parse(state.writes[0].text), { id: 'alice', model: { provider: 'p', model: 'm' }, workspaceId: 'wk1', sessionId: 's1', woke: true, wokeAt: '2026-12-16T03:00:00.000Z', wakeEvents: ['ev1'] });
+    assert.deepEqual(state.audits, [{ ctx: { marker: 1 }, entry: { action: 'agent.create', world: 'w1', agent: 'alice', name: '阿狸' } }]);
+    assert.equal(state.faults.length, 0);
+});
+
+test('T57 POST /agents：会话创建失败→仍201带 sessionError，记 agent:session 故障，不唤醒不写 meta 但审计', async () => {
+    const { deps, state } = agentCreateDeps({ createAgentSession: async () => { throw new Error('session-boom'); } });
+    const r = await handleAgentCreate(deps);
+    assert.equal(r.status, 201);
+    assert.equal(r.body.ok, true); assert.equal(r.body.sessionId, undefined); assert.equal(r.body.sessionError, 'session-boom'); assert.equal(r.body.woke, false);
+    assert.deepEqual(state.faults, [{ root: '/root', f: { key: 'agent:session', text: 'w1/alice: session-boom' } }]);
+    assert.equal(state.wakes.length + state.writes.length, 0);
+    assert.equal(state.audits.length, 1);
+});
+
+test('T57 POST /agents：唤醒失败仍201；meta 保留 wakeError/events 且 woke:false 不写 wokeAt', async () => {
+    const { deps, state } = agentCreateDeps({ wakeAgent: async (...args) => { state.wakes.push(args); return { ok: false, error: 'BUSY', events: ['ev-fail'] }; } });
+    const r = await handleAgentCreate(deps);
+    assert.equal(r.status, 201);
+    assert.equal(r.body.woke, false); assert.equal(r.body.wakeError, 'BUSY'); assert.deepEqual(r.body.wakeEvents, ['ev-fail']);
+    const meta = JSON.parse(state.writes[0].text);
+    assert.equal(meta.woke, false); assert.equal(meta.wakeError, 'BUSY'); assert.deepEqual(meta.wakeEvents, ['ev-fail']); assert.ok(!('wokeAt' in meta));
 });
