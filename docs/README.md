@@ -1,6 +1,6 @@
 ﻿# 文档导航与状态
 
-> 盘点日期：2026-12-03；**2026-12-15 按代码（… + T56 `d75c11a` + T57 部分 `71e056a`…`c92e3ff` + T58 `f51634e`、`7892ec3`）与[报告 36](36-二阶实现与VM测试报告-2026-12-12.md) 刷新索引**：一阶14、二阶可排期20、T44、横切 T55/T59/T51/T64/T65/T52/T56/T58 完成；**T57 部分完成（E2E/方法契约/首批37条handler已补；仍差其余11条handler抽取与控制台路由行为测试）**；T58 本地发布准备完成（三包改名、engines/files/CHANGELOG、pack dry-run、§9八项、tag `v0.1.0` 指 `2c83abf`），**未 push、未 npm publish**。本地 `npm run check` 为 **647/647 单测**；VM 650 条为二阶记录，本轮新增未上 VM。
+> 盘点日期：2026-12-03；**2026-12-15 按代码（… + T56 `d75c11a` + T57 部分 `71e056a`…`3340544` + T58 `f51634e`、`7892ec3`）与[报告 36](36-二阶实现与VM测试报告-2026-12-12.md) 刷新索引**：一阶14、二阶可排期20、T44、横切 T55/T59/T51/T64/T65/T52/T56/T58 完成；**T57 部分完成（E2E/方法契约/首批38条handler已补；仍差其余10条handler抽取与控制台路由行为测试）**；T58 本地发布准备完成（三包改名、engines/files/CHANGELOG、pack dry-run、§9八项、tag `v0.1.0` 指 `2c83abf`），**未 push、未 npm publish**。本地 `npm run check` 为 **650/650 单测**；VM 650 条为二阶记录，本轮新增未上 VM。
 >
 > 数字文件名保留，以免破坏已有相对链接。状态分为：**实现参考**（有对应代码）、**部分实现**、**设计/待实现**、**历史参考**。
 >
@@ -113,10 +113,10 @@ npm run check     # 语法 + 全量单测 + 路径字面量 + 路由对账 + git
 npm test          # 仅全量单测；零网络、零花费
 ```
 
-- 2026-12-15 本地复核（T44、T52、T55、T59、T51、T64/T65、T56、T57 部分、T58 后）：**41 个测试文件、647 例通过，0 失败**；`npm run check` 报告语法 102 个文件、路径字面量 40 个文件干净、路由对账 **48 条**，退出码0。T58 `release-manifest` 7 例 + 三包 pack dry-run（根139/console8/agent4）+ 发布前检查（46 md/281链接缺失0、示例仅CHANGE_ME/回环、git ls-files239无可疑、tag v0.1.0）。T57 新增 `tests/smoke-e2e.test.mjs` 1 例（真实 `smoke-test.mjs --turn` 对本地假四服务五组全过）；另 +3 方法契约测试：`ROUTE_METHODS` 48条路径→方法、`routeAllows`、只读探针25条全GET；对账又移除无 GET 的 `/agents` 假探针。`tests/console-routes.test.mjs` +8：首批 handler payload 抽取（buildHealthPayload/buildModelsPayload/buildConfigPayload），已由 index 真正调用；再 +4：GET /time 的 buildTimeResponse（409/400/筛选/now）；再 +4：POST /config/model 的 applyConfigModel（409/400/trim保存/reasoningEffort）；再 +4：POST /config 的 applyRootConfig（BAD_ROOT/ROOT_UNWRITABLE/保留allowedRoots/model回退）；再 +3：POST /browse/mkdir 的 applyBrowseMkdir（BAD_NAME/MKDIR_FAILED/201路径）。累计7/48条抽出，其余41条仍内联。
+- 2026-12-15 本地复核（T44、T52、T55、T59、T51、T64/T65、T56、T57 部分、T58 后）：**41 个测试文件、650 例通过，0 失败**；`npm run check` 报告语法 102 个文件、路径字面量 40 个文件干净、路由对账 **48 条**，退出码0。T58 `release-manifest` 7 例 + 三包 pack dry-run（根139/console8/agent4）+ 发布前检查（46 md/281链接缺失0、示例仅CHANGE_ME/回环、git ls-files239无可疑、tag v0.1.0）。T57 新增 `tests/smoke-e2e.test.mjs` 1 例（真实 `smoke-test.mjs --turn` 对本地假四服务五组全过）；另 +3 方法契约测试：`ROUTE_METHODS` 48条路径→方法、`routeAllows`、只读探针25条全GET；对账又移除无 GET 的 `/agents` 假探针。`tests/console-routes.test.mjs` +8：首批 handler payload 抽取（buildHealthPayload/buildModelsPayload/buildConfigPayload），已由 index 真正调用；再 +4：GET /time 的 buildTimeResponse（409/400/筛选/now）；再 +4：POST /config/model 的 applyConfigModel（409/400/trim保存/reasoningEffort）；再 +4：POST /config 的 applyRootConfig（BAD_ROOT/ROOT_UNWRITABLE/保留allowedRoots/model回退）；再 +3：POST /browse/mkdir 的 applyBrowseMkdir（BAD_NAME/MKDIR_FAILED/201路径）。累计7/48条抽出，其余41条仍内联。
 - 覆盖范围从世界引擎、P0 幂等与原子写、网关路径/限流/鉴权，到一阶安全、二阶 `economy`、`memory`、`chronicle`、T44 `rules`、T55 地点投影、T51 死信聚合口径、T52 坐标/自动道路纯函数、T56 MCP 工具映射/第二 base/不可达错误、T57 路由探针自测、源码契约哨兵、T59 负例模式行为测试与 T64/T65 历史文档契约等。可用 `package.json` 的 `test` 脚本查完整 37 个文件清单；控制台 handler 行为测试/网关路由单测/审计扩面/E2E 仍属 T57 未完成部分。
 - **单测不替代手工验收**：[17](17-重启后的测试清单.md) 的界面、相册灯箱、唤醒等仍需人眼看；报告 36 §6 也列明控制台四张卡手工点验、编年史 00:10 与抄本 00:30 自然触发、观察者花费折算仍待真实运行。
-- **VM 验收**：报告 36 记录 2026-12-12 深夜 → 13 凌晨在 Ubuntu VM（DSH 0.2.2-rc.5，node v24.18.0）七步全绿，共 650 条断言（477 单测/28 冒烟/41 一阶验收/49 二阶验收/36 路由/19 安全面），推送 111 文件逐个 sha256。这是二阶时的报告记录；T44、T52、T55、T59、T51、T64/T65、T56、T57、T58 的 647 例与新增行为只在本地/模拟验证，尚未推 VM；`scripts/vm/check.sh` 已写入 T59 停网关→负例→起网关→正例的步骤，待真机执行。
+- **VM 验收**：报告 36 记录 2026-12-12 深夜 → 13 凌晨在 Ubuntu VM（DSH 0.2.2-rc.5，node v24.18.0）七步全绿，共 650 条断言（477 单测/28 冒烟/41 一阶验收/49 二阶验收/36 路由/19 安全面），推送 111 文件逐个 sha256。这是二阶时的报告记录；T44、T52、T55、T59、T51、T64/T65、T56、T57、T58 的 650 例与新增行为只在本地/模拟验证，尚未推 VM；`scripts/vm/check.sh` 已写入 T59 停网关→负例→起网关→正例的步骤，待真机执行。
 
 > `--test-isolation=none` 不是可选优化：本机（以及 DSH 的沙箱）不允许测试运行器为每个文件
 > `spawn` 子进程，隔离模式下会直接 `spawn EPERM`。`npm test` 已经带上了这个参数。
@@ -126,7 +126,7 @@ npm test          # 仅全量单测；零网络、零花费
 1. **代码是实际能力的最终依据**。README、设计稿或未勾选清单不能证明功能已在当前环境运行。
 2. VM / 整机控制是目标设计；现有插件提供的是文件、网关和模拟世界动作，不会创建或管理 VM，也没有 OS 级 Agent 用户隔离。
 3. **一阶 14 项与二阶可排期 20 项已落地；三阶已开工，仅 T44 规则后果完成（本地）；横切 T55、T59、T51、T64/T65、T52、T56 已完成；T57 只完成第 1 步（路由探针清理/动态计数/自测），其余未完成。** 二阶已有按回合吃米/城主钱包对账、`give`/`to-lord` 通道、抄本检索与独立观察者编年史；T44 增加 `shared/rules.md`、欠租提示、失信关系半句；T52 完成坐标/自动道路/格子视图；T55 只读建筑卡；T59 冒烟负例；T51 死信面板；T64/T65 历史文档；T56 MCP 14 工具/第二 base；T57 第 1 步删除三条死探针并让路由计数动态化（真实 48 个）。多居民 Broker、投诉/仲裁、交易雇佣仍是待办，朋友圈 M2/M3 已暂缓，交易须等 G1–G5（G5 的规则文本已具备，G1–G4 仍需实际运行证据）。
-4. 自动化分三层：`npm run check`（本地确定性检查，当前 647 例）+ VM 脚本（报告 36 的 650 条断言，二阶时记录）+ 手工验收。[17](17-重启后的测试清单.md) 与报告 36 §6 的待观察项仍不能跳过；自动化全绿不等于用户界面已点过或定时器已自然触发，也不等于 T44/T51/T52/T55/T56/T59/T64/T65 已上 VM；T59 真机停网关验收、T51 死信面板与 T52/T55 浏览器实际点验也待补。
+4. 自动化分三层：`npm run check`（本地确定性检查，当前 650 例）+ VM 脚本（报告 36 的 650 条断言，二阶时记录）+ 手工验收。[17](17-重启后的测试清单.md) 与报告 36 §6 的待观察项仍不能跳过；自动化全绿不等于用户界面已点过或定时器已自然触发，也不等于 T44/T51/T52/T55/T56/T59/T64/T65 已上 VM；T59 真机停网关验收、T51 死信面板与 T52/T55 浏览器实际点验也待补。
 
 ## 改文档的约定
 
