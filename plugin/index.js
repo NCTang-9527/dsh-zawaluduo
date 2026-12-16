@@ -58,7 +58,7 @@ import { mergeCityLordSection } from './lib/citylord.mjs';
 import { debtLine, mergeRulesSection } from './lib/rules.mjs';
 import { placesForOverview } from './lib/world-places.mjs';
 import { autoRoads } from './lib/map-layout.mjs';
-import { applyAgentDelete, applyAgentModel, applyBrowseMkdir, applyClockPost, applyConfigModel, applyFilePut, applyMapPost, applyMemorySettingsPost, applyPostCreate, applyPostDelete, applyRootConfig, applySchedulePost, buildAgentDetailResponse, buildAgentStatusResponse, buildAgentWorldResponse, buildAlbumResponse, buildAuditResponse, buildBrowseResponse, buildCheckpointResponse, buildChroniclePostResponse, buildChronicleRefResponse, buildChronicleResponse, buildConfigPayload, buildDiaryResponse, buildEconomyResponse, buildFileGetResponse, buildHealthPayload, buildMapGetResponse, buildMemorySettingsResponse, buildModelsPayload, buildRosterRouteResponse, buildScheduleResponse, buildServicesResponse, buildSessionHealthResponse, buildTimeResponse, buildWatchResponse, buildWorldResponse, buildWorldsResponse, handleAgentSay, handleClockRun, handlePersona, handleScheduleRun, handleWatchPost, invokePhotoGet } from './routes.mjs';
+import { applyAgentDelete, applyAgentModel, applyBrowseMkdir, applyClockPost, applyConfigModel, applyFilePut, applyMapPost, applyMemorySettingsPost, applyPostCreate, applyPostDelete, applyRootConfig, applySchedulePost, buildAgentDetailResponse, buildAgentStatusResponse, buildAgentWorldResponse, buildAlbumResponse, buildAuditResponse, buildBrowseResponse, buildCheckpointResponse, buildChroniclePostResponse, buildChronicleRefResponse, buildChronicleResponse, buildClockGetResponse, buildConfigPayload, buildDiaryResponse, buildEconomyResponse, buildFileGetResponse, buildHealthPayload, buildMapGetResponse, buildMemorySettingsResponse, buildModelsPayload, buildPromptTurnResponse, buildRosterRouteResponse, buildScheduleResponse, buildServicesResponse, buildSessionHealthResponse, buildTimeResponse, buildWatchResponse, buildWorldResponse, buildWorldsResponse, handleAgentSay, handleClockRun, handlePersona, handleScheduleRun, handleWatchPost, invokePhotoGet } from './routes.mjs';
 import { externalChannel, primaryAgentOf } from './lib/primary.mjs';
 import {
     SUMMARY_KINDS, buildTurnFacts, packForPrompt, readSummaryForPrompt, renderTurnSummary,
@@ -4981,42 +4981,13 @@ export function apply(ctx) {
                     return;
                 }
                 if (path === '/clock' && method === 'GET') {
-                    const settings = loadSettings();
-                    const day = localDay();
-                    const spend = readSpend();
-                    const usage = readUsage();
-                    sendJson(res, 200, {
-                        enabled: settings.clock.enabled,
-                        time: settings.clock.time,
-                        prompt: settings.clock.prompt,
-                        dailyBudget: settings.dailyBudget ?? null,
-                        today: day,
-                        spend: Math.round((spend.day === day ? spend.yuan : 0) * 1e6) / 1e6,
-                        lastClockDay: settings.lastClockDay ?? null,
-                        budgetRemindedDay: settings.budgetRemindedDay ?? null,
-                        nextRunAt: nextClockAt(settings.clock.time),
-                        // 价目表里没有的模型：记账仍按 flash，但要让界面能看见，别静默算错账
-                        unpricedModels: [...unknownPricedModels],
-                        // T2.7：今天的 token 用量与上限。超了行动钟会停，只剩日结钟。
-                        tokens: {
-                            used: usage.world?.total ?? 0,
-                            worldLimit: settings.tokenWorldLimit ?? null,
-                            agentLimit: settings.tokenAgentLimit ?? null,
-                            over: !tokenGate({ worldTotal: usage.world?.total, worldLimit: settings.tokenWorldLimit }).run,
-                            residents: Object.fromEntries(
-                                Object.entries(usage.residents ?? {}).map(([id, stat]) => [id, stat.total ?? 0]),
-                            ),
-                        },
-                        // T06：新会话会用的模型与它的来源（agent / settings / root-config / host-default），
-                        // 以及按回合类型分的 token 账——没有这两项，界面说的和跑的可能不是一回事。
-                        models: (() => {
-                            const resolved = resolveModelSelection(undefined);
-                            return { effective: resolved.selection ?? null, source: resolved.source };
-                        })(),
-                        kinds: usage.kinds ?? {},
+                    const result = buildClockGetResponse({
+                        loadSettings, localDay, readSpend, readUsage, nextClockAt, unknownPricedModels, tokenGate, resolveModelSelection,
                     });
+                    sendJson(res, result.status, result.body);
                     return;
                 }
+
                 if (path === '/clock' && method === 'POST') {
                     let body;
                     try {
@@ -6082,37 +6053,12 @@ export function apply(ctx) {
                 // T4.1 诊断：把「行动钟这一轮会收到什么」原样打出来。
                 // 不调模型、不花钱，所以「你上一轮」有没有带上，curl 一下就知道。
                 if (path === '/prompt/turn' && method === 'GET') {
-                    const wantWorld = url.searchParams.get('world') || world || (listWorlds()[0] ?? '');
-                    if (!validId(wantWorld)) {
-                        sendJson(res, 400, { error: 'BAD_WORLD' });
-                        return;
-                    }
-                    const wantAgent = url.searchParams.get('agent') || listAgents(wantWorld)[0]?.id;
-                    if (!validId(wantAgent)) {
-                        sendJson(res, 400, { error: 'agent required' });
-                        return;
-                    }
-                    const slot = CLOCK_TIME.test(url.searchParams.get('slot') ?? '') ? url.searchParams.get('slot') : '08:00';
-                    const presence = readJsonSafe(worldPath(wantWorld, 'presence.json')) ?? {};
-                    const map = readJsonSafe(worldPath(wantWorld, 'map.json')) ?? { start: 'home' };
-                    const preview = {
-                        id: wantAgent,
-                        day: localDay(),
-                        kind: 'slot',
-                        slot,
-                        slotKey: `${localDay()}@${slot}`,
-                        slotIndex: 1,
-                        ap: 10,
-                        place: presence[wantAgent]?.place ?? map.start,
-                        openedAt: new Date().toISOString(),
-                    };
-                    sendJson(res, 200, {
-                        world: wantWorld,
-                        agent: wantAgent,
-                        slot,
-                        preview: true,
-                        text: turnPrompt(wantWorld, wantAgent, slot, preview),
+                    const result = buildPromptTurnResponse({
+                        requestedWorld: url.searchParams.get('world'), requestedAgent: url.searchParams.get('agent'),
+                        requestedSlot: url.searchParams.get('slot'), world, listWorlds, validId, listAgents,
+                        timePattern: CLOCK_TIME, readJsonSafe, worldPath, localDay, turnPrompt,
                     });
+                    sendJson(res, result.status, result.body);
                     return;
                 }
                 if (path === '/file' && method === 'GET') {

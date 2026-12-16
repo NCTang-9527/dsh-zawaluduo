@@ -953,6 +953,83 @@ export function handlePersona({
     return { status: 200, body: { ok: true, ...saved } };
 }
 
+/** GET /clock：时钟设置、今日花费、token 用量/上限、有效模型与 kinds 聚合。 */
+export function buildClockGetResponse({
+    loadSettings, localDay, readSpend, readUsage, nextClockAt, unknownPricedModels, tokenGate, resolveModelSelection,
+}) {
+    const settings = loadSettings();
+    const day = localDay();
+    const spend = readSpend();
+    const usage = readUsage();
+    return {
+        status: 200,
+        body: {
+            enabled: settings.clock.enabled,
+            time: settings.clock.time,
+            prompt: settings.clock.prompt,
+            dailyBudget: settings.dailyBudget ?? null,
+            today: day,
+            spend: Math.round((spend.day === day ? spend.yuan : 0) * 1e6) / 1e6,
+            lastClockDay: settings.lastClockDay ?? null,
+            budgetRemindedDay: settings.budgetRemindedDay ?? null,
+            nextRunAt: nextClockAt(settings.clock.time),
+            unpricedModels: [...unknownPricedModels],
+            tokens: {
+                used: usage.world?.total ?? 0,
+                worldLimit: settings.tokenWorldLimit ?? null,
+                agentLimit: settings.tokenAgentLimit ?? null,
+                over: !tokenGate({ worldTotal: usage.world?.total, worldLimit: settings.tokenWorldLimit }).run,
+                residents: Object.fromEntries(
+                    Object.entries(usage.residents ?? {}).map(([id, stat]) => [id, stat.total ?? 0]),
+                ),
+            },
+            models: (() => {
+                const resolved = resolveModelSelection(undefined);
+                return { effective: resolved.selection ?? null, source: resolved.source };
+            })(),
+            kinds: usage.kinds ?? {},
+        },
+    };
+}
+
+/** GET /prompt/turn：解析 world/agent/slot 并构造预览回合，返回 turnPrompt 文本。 */
+export function buildPromptTurnResponse({
+    requestedWorld, requestedAgent, requestedSlot, world, listWorlds, validId, listAgents, timePattern,
+    readJsonSafe, worldPath, localDay, turnPrompt, now = Date.now(),
+}) {
+    const wantWorld = requestedWorld || world || (listWorlds()[0] ?? '');
+    if (!validId(wantWorld))
+        return { status: 400, body: { error: 'BAD_WORLD' } };
+    const wantAgent = requestedAgent || listAgents(wantWorld)[0]?.id;
+    if (!validId(wantAgent))
+        return { status: 400, body: { error: 'agent required' } };
+    const slot = timePattern.test(requestedSlot ?? '') ? requestedSlot : '08:00';
+    const presence = readJsonSafe(worldPath(wantWorld, 'presence.json')) ?? {};
+    const map = readJsonSafe(worldPath(wantWorld, 'map.json')) ?? { start: 'home' };
+    const day = localDay();
+    const preview = {
+        id: wantAgent,
+        day,
+        kind: 'slot',
+        slot,
+        slotKey: `${day}@${slot}`,
+        slotIndex: 1,
+        ap: 10,
+        place: presence[wantAgent]?.place ?? map.start,
+        openedAt: new Date(now).toISOString(),
+    };
+    return {
+        status: 200,
+        body: {
+            world: wantWorld,
+            agent: wantAgent,
+            slot,
+            preview: true,
+            text: turnPrompt(wantWorld, wantAgent, slot, preview),
+        },
+    };
+}
+
 /** GET /photo：二进制/图片由 servePhoto 直接写响应；抽出仅为记录调用并便于单测路由参数。 */
 export function invokePhotoGet({ req, res, world, scope, agent, filePath, servePhoto }) {
     servePhoto(req, res, world, scope, agent, filePath);

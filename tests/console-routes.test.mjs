@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import { join } from 'node:path';
 
 import {
-    applyAgentDelete, applyAgentModel, applyBrowseMkdir, applyClockPost, applyConfigModel, applyFilePut, applyMapPost, applyMemorySettingsPost, applyPostCreate, applyPostDelete, applyRootConfig, applySchedulePost, buildAgentDetailResponse, buildAgentStatusResponse, buildAgentWorldResponse, buildAlbumResponse, buildAuditResponse, buildBrowseResponse, buildCheckpointResponse, buildChroniclePostResponse, buildChronicleRefResponse, buildChronicleResponse, buildConfigPayload, buildDiaryResponse, buildEconomyResponse, buildFileGetResponse, buildHealthPayload, buildMapGetResponse, buildMemorySettingsResponse, buildModelsPayload, buildRosterRouteResponse, buildScheduleResponse, buildServicesResponse, buildSessionHealthResponse, buildTimeResponse, buildWatchResponse, buildWorldResponse, buildWorldsResponse, handleAgentSay, handleClockRun, handlePersona, handleScheduleRun, handleWatchPost, invokePhotoGet,
+    applyAgentDelete, applyAgentModel, applyBrowseMkdir, applyClockPost, applyConfigModel, applyFilePut, applyMapPost, applyMemorySettingsPost, applyPostCreate, applyPostDelete, applyRootConfig, applySchedulePost, buildAgentDetailResponse, buildAgentStatusResponse, buildAgentWorldResponse, buildAlbumResponse, buildAuditResponse, buildBrowseResponse, buildCheckpointResponse, buildChroniclePostResponse, buildChronicleRefResponse, buildChronicleResponse, buildClockGetResponse, buildConfigPayload, buildDiaryResponse, buildEconomyResponse, buildFileGetResponse, buildHealthPayload, buildMapGetResponse, buildMemorySettingsResponse, buildModelsPayload, buildPromptTurnResponse, buildRosterRouteResponse, buildScheduleResponse, buildServicesResponse, buildSessionHealthResponse, buildTimeResponse, buildWatchResponse, buildWorldResponse, buildWorldsResponse, handleAgentSay, handleClockRun, handlePersona, handleScheduleRun, handleWatchPost, invokePhotoGet,
 } from '../plugin/routes.mjs';
 
 const NOW = Date.parse('2026-12-15T12:00:00Z');
@@ -1231,4 +1231,61 @@ test('T57 POST /persona：保存 fields；body.fields.名字 存在时同步 who
     assert.equal(handlePersona(noName.deps).status, 200);
     assert.equal(noName.writes.length, 0);
     assert.deepEqual(noName.seen[0][3], { 她是谁: '只有说明' });
+});
+
+test('T57 GET /clock：聚合设置/今日花费/tokens/模型/种类；非今日花费归零、tokenGate false 时 over:true', () => {
+    const body = buildClockGetResponse({
+        loadSettings: () => ({ clock: { enabled: true, time: '00:30', prompt: '记一笔' }, dailyBudget: 4, lastClockDay: '2026-12-15', tokenWorldLimit: 100, tokenAgentLimit: 20 }),
+        localDay: () => '2026-12-16', readSpend: () => ({ day: '2026-12-15', yuan: 9 }), readUsage: () => ({ world: { total: 120 }, residents: { alice: { total: 70 }, bob: {} }, kinds: { slot: 3 } }),
+        nextClockAt: () => '2026-12-17T00:30:00', unknownPricedModels: new Set(['mystery']), tokenGate: () => ({ run: false }), resolveModelSelection: () => ({ selection: { provider: 'p', model: 'm' }, source: 'settings' }),
+    }).body;
+    assert.equal(body.spend, 0);
+    assert.equal(body.today, '2026-12-16');
+    assert.deepEqual(body.tokens, { used: 120, worldLimit: 100, agentLimit: 20, over: true, residents: { alice: 70, bob: 0 } });
+    assert.deepEqual(body.unpricedModels, ['mystery']);
+    assert.deepEqual(body.models, { effective: { provider: 'p', model: 'm' }, source: 'settings' });
+    assert.deepEqual(body.kinds, { slot: 3 });
+    assert.equal(body.nextRunAt, '2026-12-17T00:30:00');
+    const sameDay = buildClockGetResponse({
+        loadSettings: () => ({ clock: { enabled: false, time: '00:30', prompt: '' } }), localDay: () => '2026-12-16', readSpend: () => ({ day: '2026-12-16', yuan: 1.2345678 }), readUsage: () => ({}),
+        nextClockAt: () => 'x', unknownPricedModels: [], tokenGate: () => ({ run: true }), resolveModelSelection: () => ({}),
+    }).body;
+    assert.equal(sameDay.spend, 1.234568);
+    assert.deepEqual(sameDay.tokens, { used: 0, worldLimit: null, agentLimit: null, over: false, residents: {} });
+});
+
+function promptTurnDeps(overrides = {}) {
+    const seen = [];
+    return {
+        seen,
+        deps: {
+            requestedWorld: '', requestedAgent: '', requestedSlot: '', world: 'w1', listWorlds: () => ['w1'], validId: (v) => typeof v === 'string' && /^[\w.-]+$/.test(v),
+            listAgents: () => [{ id: 'alice' }, { id: 'bob' }], timePattern: /^([01]\d|2[0-3]):[0-5]\d$/,
+            readJsonSafe: (file) => (file.endsWith('presence.json') ? { alice: { place: 'shop' } } : { start: 'home' }), worldPath: (w, n) => `/${w}/${n}`,
+            localDay: () => '2026-12-16', turnPrompt: (...args) => { seen.push(args); return '提示文本'; }, now: Date.parse('2026-12-16T08:00:00Z'), ...overrides,
+        },
+    };
+}
+
+test('T57 GET /prompt/turn：world/agent 非法400；默认世界/首居民/slot=08:00；预览用 presence 位置，文本来自 turnPrompt', () => {
+    assert.equal(buildPromptTurnResponse(promptTurnDeps({ requestedWorld: '../bad' }).deps).body.error, 'BAD_WORLD');
+    assert.equal(buildPromptTurnResponse(promptTurnDeps({ listAgents: () => [] }).deps).body.error, 'agent required');
+    const { deps, seen } = promptTurnDeps();
+    const r = buildPromptTurnResponse(deps);
+    assert.equal(r.status, 200);
+    assert.equal(r.body.world, 'w1');
+    assert.equal(r.body.agent, 'alice');
+    assert.equal(r.body.slot, '08:00');
+    assert.equal(r.body.text, '提示文本');
+    assert.equal(seen[0][0], 'w1'); assert.equal(seen[0][1], 'alice'); assert.equal(seen[0][2], '08:00');
+    assert.deepEqual(seen[0][3], { id: 'alice', day: '2026-12-16', kind: 'slot', slot: '08:00', slotKey: '2026-12-16@08:00', slotIndex: 1, ap: 10, place: 'shop', openedAt: '2026-12-16T08:00:00.000Z' });
+});
+
+test('T57 GET /prompt/turn：显式 agent/slot 生效；非法 slot 回退 08:00；无 presence 用 map.start', () => {
+    const { deps, seen } = promptTurnDeps({ requestedWorld: 'w1', requestedAgent: 'bob', requestedSlot: '20:30', readJsonSafe: (file) => (file.endsWith('presence.json') ? {} : { start: 'dock' }) });
+    const r = buildPromptTurnResponse(deps);
+    assert.equal(r.body.agent, 'bob'); assert.equal(r.body.slot, '20:30'); assert.equal(r.body.text, '提示文本');
+    assert.equal(seen[0][3].place, 'dock'); assert.equal(seen[0][3].slotKey, '2026-12-16@20:30');
+    const bad = buildPromptTurnResponse(promptTurnDeps({ requestedSlot: '25:99' }).deps);
+    assert.equal(bad.body.slot, '08:00');
 });
