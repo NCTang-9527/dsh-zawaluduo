@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import { join } from 'node:path';
 
 import {
-    applyAgentDelete, applyAgentModel, applyBrowseMkdir, applyClockPost, applyConfigModel, applyFilePut, applyMapPost, applyMemorySettingsPost, applyPostCreate, applyPostDelete, applyRootConfig, applySchedulePost, buildAgentDetailResponse, buildAgentStatusResponse, buildAgentWorldResponse, buildAlbumResponse, buildAuditResponse, buildBrowseResponse, buildCheckpointResponse, buildChroniclePostResponse, buildChronicleRefResponse, buildChronicleResponse, buildClockGetResponse, buildConfigPayload, buildDiaryResponse, buildEconomyResponse, buildFileGetResponse, buildHealthPayload, buildMapGetResponse, buildMemorySettingsResponse, buildModelsPayload, buildPromptTurnResponse, buildRosterRouteResponse, buildScheduleResponse, buildServicesResponse, buildSessionHealthResponse, buildTimeResponse, buildWatchResponse, buildWorldResponse, buildWorldsResponse, handleAgentSay, handleClockRun, handlePersona, handleScheduleRun, handleWatchPost, invokePhotoGet,
+    applyAgentDelete, applyAgentModel, applyBrowseMkdir, applyChroniclePromote, applyClockPost, applyConfigModel, applyFilePut, applyMapPost, applyMemorySettingsPost, applyPostCreate, applyPostDelete, applyRootConfig, applySchedulePost, buildAgentDetailResponse, buildAgentStatusResponse, buildAgentWorldResponse, buildAlbumResponse, buildAuditResponse, buildBrowseResponse, buildCheckpointResponse, buildChroniclePostResponse, buildChronicleRefResponse, buildChronicleResponse, buildClockGetResponse, buildConfigPayload, buildDiaryResponse, buildEconomyResponse, buildFileGetResponse, buildHealthPayload, buildMapGetResponse, buildMemorySettingsResponse, buildModelsPayload, buildPromptTurnResponse, buildRosterRouteResponse, buildScheduleResponse, buildServicesResponse, buildSessionHealthResponse, buildTimeResponse, buildWatchResponse, buildWorldResponse, buildWorldsResponse, handleAgentSay, handleChronicleRun, handleClockRun, handlePersona, handleScheduleRun, handleWatchPost, invokePhotoGet,
 } from '../plugin/routes.mjs';
 
 const NOW = Date.parse('2026-12-15T12:00:00Z');
@@ -1288,4 +1288,61 @@ test('T57 GET /prompt/turn：显式 agent/slot 生效；非法 slot 回退 08:00
     assert.equal(seen[0][3].place, 'dock'); assert.equal(seen[0][3].slotKey, '2026-12-16@20:30');
     const bad = buildPromptTurnResponse(promptTurnDeps({ requestedSlot: '25:99' }).deps);
     assert.equal(bad.body.slot, '08:00');
+});
+
+test('T57 POST /chronicle/run：bad world400；成功传 day/force 并200；异常记故障并500 CHRONICLE_FAILED', async () => {
+    const calls = [];
+    const base = { body: { world: 'w1', day: 20261216, force: true }, world: '', validId: (v) => /^[\w.-]+$/.test(v), runChronicle: async (...args) => { calls.push(args); return { ok: true, days: 1 }; }, ctx: { m: 1 }, recordFault: () => {}, baseRoot: () => '/root' };
+    assert.equal((await handleChronicleRun({ ...base, body: { world: '../bad' } })).status, 400);
+    const ok = await handleChronicleRun(base);
+    assert.deepEqual(ok, { status: 200, body: { ok: true, days: 1 } });
+    assert.deepEqual(calls[0], [{ m: 1 }, 'w1', { day: '20261216', force: true }]);
+    const faults = [];
+    const fail = await handleChronicleRun({ ...base, runChronicle: async () => { throw new Error('disk full'); }, recordFault: (root, f) => faults.push({ root, f }) });
+    assert.deepEqual(fail, { status: 500, body: { error: 'CHRONICLE_FAILED', message: 'disk full' } });
+    assert.deepEqual(faults, [{ root: '/root', f: { key: 'chronicle:write', text: 'disk full' } }]);
+});
+
+function promoteDeps(overrides = {}) {
+    const state = { mkdirs: [], writes: [], audits: [] };
+    return {
+        state,
+        deps: {
+            body: { world: 'w1', day: '2026-12-16', anchor: 'a1', topic: 'harbor' }, world: '',
+            validId: (v) => /^[\w.-]+$/.test(v), dayPattern: /^\d{4}-\d{2}-\d{2}$/, isValidTopic: (t) => /^[a-z0-9-]{1,32}$/.test(t),
+            readChronicle: () => '- [a1] 摘要', extractEntry: (md, anchor) => (anchor === 'a1' ? { text: '条目正文' } : null),
+            lorePath: (topic) => `lore/${topic}.md`, promotionBlock: ({ entry }) => ({ marker: '<!--promoted-->', text: `\n${entry.text}\n` }),
+            layoutSharedFile: (root, world, rel) => `${root}/${world}/shared/${rel}`, baseRoot: () => '/root',
+            readTextSafe: () => '', alreadyPromoted: () => false, mkdirSync: (dir, opts) => state.mkdirs.push({ dir, opts }),
+            dirname: (p) => p.slice(0, p.lastIndexOf('/')), writeFileAtomic: (file, text) => state.writes.push({ file, text }),
+            auditGenesis: (ctx, entry) => state.audits.push({ ctx, entry }), ctx: { m: 1 }, ...overrides,
+        },
+    };
+}
+
+test('T57 POST /chronicle/promote：BAD_WORLD/BAD_DAY/BAD_TOPIC/NO_SUCH_ANCHOR 校验，失败不写盘', () => {
+    for (const [override, status, error] of [
+        [{ body: { world: '../bad', day: '2026-12-16', topic: 'harbor', anchor: 'a1' } }, 400, 'BAD_WORLD'],
+        [{ body: { world: 'w1', day: 'bad', topic: 'harbor', anchor: 'a1' } }, 400, 'BAD_DAY'],
+        [{ body: { world: 'w1', day: '2026-12-16', topic: 'BAD', anchor: 'a1' } }, 400, 'BAD_TOPIC'],
+        [{ body: { world: 'w1', day: '2026-12-16', topic: 'harbor', anchor: 'none' } }, 404, 'NO_SUCH_ANCHOR'],
+    ]) {
+        const { deps, state } = promoteDeps(override);
+        const r = applyChroniclePromote(deps);
+        assert.equal(r.status, status);
+        assert.equal(r.body.error, error);
+        assert.equal(state.writes.length + state.mkdirs.length + state.audits.length, 0);
+    }
+});
+
+test('T57 POST /chronicle/promote：首次写入 shared/lore 并审计 chronicle.promote；已升格幂等回200不写不审计', () => {
+    const first = promoteDeps();
+    const r = applyChroniclePromote(first.deps);
+    assert.deepEqual(r, { status: 201, body: { ok: true, path: 'lore/harbor.md', topic: 'harbor' } });
+    assert.deepEqual(first.state.mkdirs, [{ dir: '/root/w1/shared/lore', opts: { recursive: true } }]);
+    assert.deepEqual(first.state.writes, [{ file: '/root/w1/shared/lore/harbor.md', text: '\n条目正文\n' }]);
+    assert.deepEqual(first.state.audits, [{ ctx: { m: 1 }, entry: { action: 'chronicle.promote', world: 'w1', day: '2026-12-16', anchor: 'a1', topic: 'harbor' } }]);
+    const again = promoteDeps({ alreadyPromoted: () => true });
+    assert.deepEqual(applyChroniclePromote(again.deps), { status: 200, body: { ok: true, already: true, path: 'lore/harbor.md' } });
+    assert.equal(again.state.writes.length + again.state.audits.length, 0);
 });

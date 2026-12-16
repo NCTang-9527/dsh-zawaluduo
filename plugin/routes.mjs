@@ -1030,6 +1030,55 @@ export function buildPromptTurnResponse({
     };
 }
 
+/** POST /chronicle/run：手动触发编年史；坏 world 400，运行异常记故障并 500。 */
+export async function handleChronicleRun({ body, world, validId, runChronicle, ctx, recordFault, baseRoot }) {
+    const targetWorld = String(body?.world ?? world ?? '').trim();
+    if (!validId(targetWorld))
+        return { status: 400, body: { error: 'BAD_WORLD' } };
+    try {
+        const result = await runChronicle(ctx, targetWorld, {
+            day: body?.day ? String(body.day) : undefined,
+            force: body?.force === true,
+        });
+        return { status: 200, body: result };
+    }
+    catch (error) {
+        recordFault(baseRoot(), { key: 'chronicle:write', text: String(error?.message ?? error) });
+        return { status: 500, body: { error: 'CHRONICLE_FAILED', message: String(error?.message ?? error) } };
+    }
+}
+
+/** POST /chronicle/promote：校验 day/topic/anchor，把条目幂等升格进 shared/lore 并审计。 */
+export function applyChroniclePromote({
+    body, world, validId, dayPattern, isValidTopic, readChronicle, extractEntry, lorePath, promotionBlock,
+    layoutSharedFile, baseRoot, readTextSafe, alreadyPromoted, mkdirSync, dirname, writeFileAtomic, auditGenesis, ctx,
+}) {
+    const day = String(body?.day ?? '').trim();
+    const anchor = String(body?.anchor ?? '').trim();
+    const topic = String(body?.topic ?? '').trim();
+    const targetWorld = String(body?.world ?? world ?? '').trim();
+    if (!validId(targetWorld))
+        return { status: 400, body: { error: 'BAD_WORLD' } };
+    if (!dayPattern.test(day))
+        return { status: 400, body: { error: 'BAD_DAY' } };
+    if (!isValidTopic(topic))
+        return { status: 400, body: { error: 'BAD_TOPIC', message: 'topic 只能用小写字母、数字、连字符，1–32 位' } };
+    const markdown = readChronicle(targetWorld, day) ?? '';
+    const entry = extractEntry(markdown, anchor);
+    if (!entry)
+        return { status: 404, body: { error: 'NO_SUCH_ANCHOR', message: '这一天里没有这个锚点' } };
+    const rel = lorePath(topic);
+    const block = promotionBlock({ day, anchor, topic, entry });
+    const loreFile = layoutSharedFile(baseRoot(), targetWorld, rel);
+    const existing = readTextSafe(loreFile) ?? '';
+    if (alreadyPromoted(existing, block.marker))
+        return { status: 200, body: { ok: true, already: true, path: rel } };
+    mkdirSync(dirname(loreFile), { recursive: true });
+    writeFileAtomic(loreFile, `${existing}${block.text}`);
+    auditGenesis(ctx, { action: 'chronicle.promote', world: targetWorld, day, anchor, topic });
+    return { status: 201, body: { ok: true, path: rel, topic } };
+}
+
 /** GET /photo：二进制/图片由 servePhoto 直接写响应；抽出仅为记录调用并便于单测路由参数。 */
 export function invokePhotoGet({ req, res, world, scope, agent, filePath, servePhoto }) {
     servePhoto(req, res, world, scope, agent, filePath);

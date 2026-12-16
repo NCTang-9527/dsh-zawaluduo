@@ -58,7 +58,7 @@ import { mergeCityLordSection } from './lib/citylord.mjs';
 import { debtLine, mergeRulesSection } from './lib/rules.mjs';
 import { placesForOverview } from './lib/world-places.mjs';
 import { autoRoads } from './lib/map-layout.mjs';
-import { applyAgentDelete, applyAgentModel, applyBrowseMkdir, applyClockPost, applyConfigModel, applyFilePut, applyMapPost, applyMemorySettingsPost, applyPostCreate, applyPostDelete, applyRootConfig, applySchedulePost, buildAgentDetailResponse, buildAgentStatusResponse, buildAgentWorldResponse, buildAlbumResponse, buildAuditResponse, buildBrowseResponse, buildCheckpointResponse, buildChroniclePostResponse, buildChronicleRefResponse, buildChronicleResponse, buildClockGetResponse, buildConfigPayload, buildDiaryResponse, buildEconomyResponse, buildFileGetResponse, buildHealthPayload, buildMapGetResponse, buildMemorySettingsResponse, buildModelsPayload, buildPromptTurnResponse, buildRosterRouteResponse, buildScheduleResponse, buildServicesResponse, buildSessionHealthResponse, buildTimeResponse, buildWatchResponse, buildWorldResponse, buildWorldsResponse, handleAgentSay, handleClockRun, handlePersona, handleScheduleRun, handleWatchPost, invokePhotoGet } from './routes.mjs';
+import { applyAgentDelete, applyAgentModel, applyBrowseMkdir, applyChroniclePromote, applyClockPost, applyConfigModel, applyFilePut, applyMapPost, applyMemorySettingsPost, applyPostCreate, applyPostDelete, applyRootConfig, applySchedulePost, buildAgentDetailResponse, buildAgentStatusResponse, buildAgentWorldResponse, buildAlbumResponse, buildAuditResponse, buildBrowseResponse, buildCheckpointResponse, buildChroniclePostResponse, buildChronicleRefResponse, buildChronicleResponse, buildClockGetResponse, buildConfigPayload, buildDiaryResponse, buildEconomyResponse, buildFileGetResponse, buildHealthPayload, buildMapGetResponse, buildMemorySettingsResponse, buildModelsPayload, buildPromptTurnResponse, buildRosterRouteResponse, buildScheduleResponse, buildServicesResponse, buildSessionHealthResponse, buildTimeResponse, buildWatchResponse, buildWorldResponse, buildWorldsResponse, handleAgentSay, handleChronicleRun, handleClockRun, handlePersona, handleScheduleRun, handleWatchPost, invokePhotoGet } from './routes.mjs';
 import { externalChannel, primaryAgentOf } from './lib/primary.mjs';
 import {
     SUMMARY_KINDS, buildTurnFacts, packForPrompt, readSummaryForPrompt, renderTurnSummary,
@@ -5893,22 +5893,8 @@ export function apply(ctx) {
                         body = await readBody(req);
                     }
                     catch { /* 空 body = 按游标自动算窗口 */ }
-                    const targetWorld = String(body.world ?? world ?? '').trim();
-                    if (!validId(targetWorld)) {
-                        sendJson(res, 400, { error: 'BAD_WORLD' });
-                        return;
-                    }
-                    try {
-                        const result = await runChronicle(ctx, targetWorld, {
-                            day: body.day ? String(body.day) : undefined,
-                            force: body.force === true,
-                        });
-                        sendJson(res, 200, result);
-                    }
-                    catch (error) {
-                        recordFault(baseRoot(), { key: 'chronicle:write', text: String(error?.message ?? error) });
-                        sendJson(res, 500, { error: 'CHRONICLE_FAILED', message: String(error?.message ?? error) });
-                    }
+                    const handled = await handleChronicleRun({ body, world, validId, runChronicle, ctx, recordFault, baseRoot });
+                    sendJson(res, handled.status, handled.body);
                     return;
                 }
                 if (path === '/chronicle/ref' && method === 'GET') {
@@ -5927,40 +5913,12 @@ export function apply(ctx) {
                         sendJson(res, 400, { error: 'BAD_JSON' });
                         return;
                     }
-                    const day = String(body.day ?? '').trim();
-                    const anchor = String(body.anchor ?? '').trim();
-                    const topic = String(body.topic ?? '').trim();
-                    const targetWorld = String(body.world ?? world ?? '').trim();
-                    if (!validId(targetWorld)) {
-                        sendJson(res, 400, { error: 'BAD_WORLD' });
-                        return;
-                    }
-                    if (!CHRONICLE_DAY.test(day)) {
-                        sendJson(res, 400, { error: 'BAD_DAY' });
-                        return;
-                    }
-                    if (!isValidTopic(topic)) {
-                        sendJson(res, 400, { error: 'BAD_TOPIC', message: 'topic 只能用小写字母、数字、连字符，1–32 位' });
-                        return;
-                    }
-                    const markdown = readChronicle(targetWorld, day) ?? '';
-                    const entry = extractEntry(markdown, anchor);
-                    if (!entry) {
-                        sendJson(res, 404, { error: 'NO_SUCH_ANCHOR', message: '这一天里没有这个锚点' });
-                        return;
-                    }
-                    const rel = lorePath(topic);
-                    const block = promotionBlock({ day, anchor, topic, entry });
-                    const loreFile = layoutSharedFile(baseRoot(), targetWorld, rel);
-                    const existing = readTextSafe(loreFile) ?? '';
-                    if (alreadyPromoted(existing, block.marker)) {
-                        sendJson(res, 200, { ok: true, already: true, path: rel });
-                        return;
-                    }
-                    mkdirSync(dirname(loreFile), { recursive: true });
-                    writeFileAtomic(loreFile, `${existing}${block.text}`);
-                    auditGenesis(ctx, { action: 'chronicle.promote', world: targetWorld, day, anchor, topic });
-                    sendJson(res, 201, { ok: true, path: rel, topic });
+                    const result = applyChroniclePromote({
+                        body, world, validId, dayPattern: CHRONICLE_DAY, isValidTopic, readChronicle, extractEntry,
+                        lorePath, promotionBlock, layoutSharedFile, baseRoot, readTextSafe, alreadyPromoted,
+                        mkdirSync, dirname, writeFileAtomic, auditGenesis, ctx,
+                    });
+                    sendJson(res, result.status, result.body);
                     return;
                 }
                 if (path === '/agent' && method === 'GET') {
