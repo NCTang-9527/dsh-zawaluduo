@@ -58,7 +58,7 @@ import { mergeCityLordSection } from './lib/citylord.mjs';
 import { debtLine, mergeRulesSection } from './lib/rules.mjs';
 import { placesForOverview } from './lib/world-places.mjs';
 import { autoRoads } from './lib/map-layout.mjs';
-import { applyAgentModel, applyBrowseMkdir, applyConfigModel, applyPostCreate, applyPostDelete, applyRootConfig, buildAgentStatusResponse, buildAgentWorldResponse, buildAlbumResponse, buildAuditResponse, buildCheckpointResponse, buildChroniclePostResponse, buildChronicleRefResponse, buildChronicleResponse, buildConfigPayload, buildDiaryResponse, buildEconomyResponse, buildHealthPayload, buildMapGetResponse, buildMemorySettingsResponse, buildModelsPayload, buildScheduleResponse, buildServicesResponse, buildSessionHealthResponse, buildTimeResponse, buildWorldResponse, buildWorldsResponse, handleClockRun, invokePhotoGet } from './routes.mjs';
+import { applyAgentModel, applyBrowseMkdir, applyConfigModel, applyMapPost, applyPostCreate, applyPostDelete, applyRootConfig, buildAgentStatusResponse, buildAgentWorldResponse, buildAlbumResponse, buildAuditResponse, buildCheckpointResponse, buildChroniclePostResponse, buildChronicleRefResponse, buildChronicleResponse, buildConfigPayload, buildDiaryResponse, buildEconomyResponse, buildHealthPayload, buildMapGetResponse, buildMemorySettingsResponse, buildModelsPayload, buildScheduleResponse, buildServicesResponse, buildSessionHealthResponse, buildTimeResponse, buildWorldResponse, buildWorldsResponse, handleClockRun, invokePhotoGet } from './routes.mjs';
 import { externalChannel, primaryAgentOf } from './lib/primary.mjs';
 import {
     SUMMARY_KINDS, buildTurnFacts, packForPrompt, readSummaryForPrompt, renderTurnSummary,
@@ -5318,45 +5318,9 @@ export function apply(ctx) {
                         sendJson(res, 400, { error: 'BAD_JSON' });
                         return;
                     }
-                    const places = Array.isArray(body.places) ? body.places : null;
-                    const roads = Array.isArray(body.roads) ? body.roads : null;
-                    if (!places || !roads) {
-                        sendJson(res, 400, { error: 'BAD_MAP', message: 'places 和 roads 都必须是数组' });
-                        return;
-                    }
-                    const ids = new Set();
-                    for (const place of places) {
-                        if (!validId(place?.id) || typeof place?.name !== 'string' || !place.name.trim()) {
-                            sendJson(res, 400, { error: 'BAD_PLACE', message: '地点要有 id（小写字母/数字/-/_）和名字' });
-                            return;
-                        }
-                        if (ids.has(place.id)) {
-                            sendJson(res, 400, { error: 'DUP_PLACE', message: `地点 id 重复：${place.id}` });
-                            return;
-                        }
-                        ids.add(place.id);
-                    }
-                    const seen = new Set();
-                    for (const road of roads) {
-                        const from = String(road?.from ?? '');
-                        const to = String(road?.to ?? '');
-                        const ap = Number(road?.ap);
-                        if (!ids.has(from) || !ids.has(to) || from === to || !Number.isInteger(ap) || ap < 1 || ap > 9) {
-                            sendJson(res, 400, { error: 'BAD_ROAD', message: `道路不合法：${from} → ${to}` });
-                            return;
-                        }
-                        const key = [from, to].sort().join('|');
-                        if (seen.has(key)) {
-                            sendJson(res, 400, { error: 'DUP_ROAD', message: `道路重复：${from} ↔ ${to}` });
-                            return;
-                        }
-                        seen.add(key);
-                    }
-                    // T52 第 3 步：有 x,y 的相邻地点自动补双向路；已有路（任意方向）绝不覆盖。
-                    // 校验只针对调用方提交的路；自动补出来的路由纯函数按合法坐标生成，距离 1–2 必在 1–9 内。
-                    const auto = autoRoads(places, roads);
-                    writeFileSync(worldPath(world, 'map.json'), JSON.stringify({ start: body.start ?? places[0]?.id, places, roads: auto.roads }, null, 2) + '\n', 'utf8');
-                    sendJson(res, 200, { ok: true, places: places.length, roads: auto.roads.length, roadsAdded: auto.added.length });
+                    // T57：地点/道路校验 + 自动补路 + 写盘抽到 routes.mjs#applyMapPost。
+                    const result = applyMapPost({ world, body, validId, autoRoads, writeFileSync, worldPath });
+                    sendJson(res, result.status, result.body);
                     return;
                 }
                 if (path === '/economy' && method === 'GET') {

@@ -1,4 +1,4 @@
-﻿/**
+/**
  * T57 控制台 handler 抽取起步：直接单测已抽到 plugin/routes.mjs 的纯 payload 构建器。
  * 覆盖 /health、GET /models、GET /config 三路；依赖全部注入，不需要 DSH。
  */
@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import { join } from 'node:path';
 
 import {
-    applyAgentModel, applyBrowseMkdir, applyConfigModel, applyPostCreate, applyPostDelete, applyRootConfig, buildAgentStatusResponse, buildAgentWorldResponse, buildAlbumResponse, buildAuditResponse, buildCheckpointResponse, buildChroniclePostResponse, buildChronicleRefResponse, buildChronicleResponse, buildConfigPayload, buildDiaryResponse, buildEconomyResponse, buildHealthPayload, buildMapGetResponse, buildMemorySettingsResponse, buildModelsPayload, buildScheduleResponse, buildServicesResponse, buildSessionHealthResponse, buildTimeResponse, buildWorldResponse, buildWorldsResponse, handleClockRun, invokePhotoGet,
+    applyAgentModel, applyBrowseMkdir, applyConfigModel, applyMapPost, applyPostCreate, applyPostDelete, applyRootConfig, buildAgentStatusResponse, buildAgentWorldResponse, buildAlbumResponse, buildAuditResponse, buildCheckpointResponse, buildChroniclePostResponse, buildChronicleRefResponse, buildChronicleResponse, buildConfigPayload, buildDiaryResponse, buildEconomyResponse, buildHealthPayload, buildMapGetResponse, buildMemorySettingsResponse, buildModelsPayload, buildScheduleResponse, buildServicesResponse, buildSessionHealthResponse, buildTimeResponse, buildWorldResponse, buildWorldsResponse, handleClockRun, invokePhotoGet,
 } from '../plugin/routes.mjs';
 
 const NOW = Date.parse('2026-12-15T12:00:00Z');
@@ -777,4 +777,71 @@ test('T57 GET /photo：透传 req/res/world/scope/agent/path 给 servePhoto，�
     const req = { marker: 'req' }, res = { marker: 'res' };
     invokePhotoGet({ req, res, world: 'w1', scope: 'world', agent: 'alice', filePath: 'room/a.png', servePhoto: (...args) => calls.push(args) });
     assert.deepEqual(calls, [[req, res, 'w1', 'world', 'alice', 'room/a.png']]);
+});
+
+function mapPostDeps(overrides = {}) {
+    const writes = [];
+    return {
+        writes,
+        deps: {
+            world: 'w1', body: { places: [{ id: 'home', name: '家', x: 0, y: 0 }, { id: 'shop', name: '店', x: 1, y: 0 }], roads: [] },
+            validId: (v) => /^[\w.-]+$/.test(v), autoRoads: (places, roads) => ({ roads: [...roads, { from: 'home', to: 'shop', ap: 1 }, { from: 'shop', to: 'home', ap: 1 }], added: [{ from: 'home', to: 'shop', ap: 1 }] }),
+            writeFileSync: (file, text, enc) => writes.push({ file, text, enc }), worldPath: (world, name) => `/${world}/${name}`, ...overrides,
+        },
+    };
+}
+
+test('T57 POST /map：world非法 / 缺数组 / 地点非法 / 重复地点 都回 400 且不写盘', async () => {
+    const cases = [
+        [{ world: '' }, 'world required'],
+        [{ body: { places: null, roads: [] } }, 'BAD_MAP'],
+        [{ body: { places: [{ id: 'BAD ID', name: 'x' }], roads: [] } }, 'BAD_PLACE'],
+        [{ body: { places: [{ id: 'a', name: 'x' }, { id: 'a', name: 'y' }], roads: [] } }, 'DUP_PLACE'],
+    ];
+    for (const [override, error] of cases) {
+        const { deps, writes } = mapPostDeps(override);
+        const result = applyMapPost(deps);
+        assert.equal(result.status, 400);
+        assert.equal(result.body.error, error);
+        assert.equal(writes.length, 0);
+    }
+});
+
+test('T57 POST /map：道路未知点/自环/ap非法 → BAD_ROAD；重复无向路 → DUP_ROAD，不写盘', () => {
+    const places = [{ id: 'a', name: 'A' }, { id: 'b', name: 'B' }];
+    for (const road of [{ from: 'a', to: 'x', ap: 1 }, { from: 'a', to: 'a', ap: 1 }, { from: 'a', to: 'b', ap: 0 }, { from: 'a', to: 'b', ap: 10 }, { from: 'a', to: 'b', ap: 1.5 }]) {
+        const { deps, writes } = mapPostDeps({ body: { places, roads: [road] } });
+        const result = applyMapPost(deps);
+        assert.equal(result.status, 400);
+        assert.equal(result.body.error, 'BAD_ROAD');
+        assert.equal(writes.length, 0);
+    }
+    const dup = mapPostDeps({ body: { places, roads: [{ from: 'a', to: 'b', ap: 1 }, { from: 'b', to: 'a', ap: 2 }] } });
+    assert.equal(applyMapPost(dup.deps).body.error, 'DUP_ROAD');
+    assert.equal(dup.writes.length, 0);
+});
+
+test('T57 POST /map：合法保存写 map.json，start 默认首地点，自动补路数量回报', () => {
+    const { deps, writes } = mapPostDeps();
+    const result = applyMapPost(deps);
+    assert.deepEqual(result, { status: 200, body: { ok: true, places: 2, roads: 2, roadsAdded: 1 } });
+    assert.equal(writes.length, 1);
+    assert.equal(writes[0].file, '/w1/map.json');
+    assert.equal(writes[0].enc, 'utf8');
+    assert.deepEqual(JSON.parse(writes[0].text), {
+        start: 'home',
+        places: [{ id: 'home', name: '家', x: 0, y: 0 }, { id: 'shop', name: '店', x: 1, y: 0 }],
+        roads: [{ from: 'home', to: 'shop', ap: 1 }, { from: 'shop', to: 'home', ap: 1 }],
+    });
+});
+
+test('T57 POST /map：显式 start 保留；空地点数组可保存（start undefined 被 JSON 丢弃）', () => {
+    const { deps, writes } = mapPostDeps({ body: { places: [], roads: [], start: 'dock' } });
+    const result = applyMapPost(deps);
+    assert.equal(result.status, 200);
+    assert.equal(result.body.places, 0);
+    assert.equal(JSON.parse(writes[0].text).start, 'dock');
+    const empty = mapPostDeps({ body: { places: [], roads: [] } });
+    applyMapPost(empty.deps);
+    assert.ok(!('start' in JSON.parse(empty.writes[0].text)));
 });

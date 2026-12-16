@@ -547,6 +547,42 @@ export function buildMapGetResponse({ world, validId, readJsonSafe, worldPath })
     return { status: 200, body: { map: readJsonSafe(worldPath(world, 'map.json')) ?? null } };
 }
 
+/**
+ * POST /map：world/body/places/roads 校验 + 自动补路 + 写 map.json。
+ * 注入 validId/autoRoads/writeFileSync/worldPath；返回 {status, body}，与抽取前一致。
+ */
+export function applyMapPost({ world, body, validId, autoRoads, writeFileSync, worldPath }) {
+    if (!validId(world))
+        return { status: 400, body: { error: 'world required' } };
+    const places = Array.isArray(body?.places) ? body.places : null;
+    const roads = Array.isArray(body?.roads) ? body.roads : null;
+    if (!places || !roads)
+        return { status: 400, body: { error: 'BAD_MAP', message: 'places 和 roads 都必须是数组' } };
+    const ids = new Set();
+    for (const place of places) {
+        if (!validId(place?.id) || typeof place?.name !== 'string' || !place.name.trim())
+            return { status: 400, body: { error: 'BAD_PLACE', message: '地点要有 id（小写字母/数字/-/_）和名字' } };
+        if (ids.has(place.id))
+            return { status: 400, body: { error: 'DUP_PLACE', message: `地点 id 重复：${place.id}` } };
+        ids.add(place.id);
+    }
+    const seen = new Set();
+    for (const road of roads) {
+        const from = String(road?.from ?? '');
+        const to = String(road?.to ?? '');
+        const ap = Number(road?.ap);
+        if (!ids.has(from) || !ids.has(to) || from === to || !Number.isInteger(ap) || ap < 1 || ap > 9)
+            return { status: 400, body: { error: 'BAD_ROAD', message: `道路不合法：${from} → ${to}` } };
+        const key = [from, to].sort().join('|');
+        if (seen.has(key))
+            return { status: 400, body: { error: 'DUP_ROAD', message: `道路重复：${from} ↔ ${to}` } };
+        seen.add(key);
+    }
+    const auto = autoRoads(places, roads);
+    writeFileSync(worldPath(world, 'map.json'), JSON.stringify({ start: body.start ?? places[0]?.id, places, roads: auto.roads }, null, 2) + '\n', 'utf8');
+    return { status: 200, body: { ok: true, places: places.length, roads: auto.roads.length, roadsAdded: auto.added.length } };
+}
+
 /** GET /photo：二进制/图片由 servePhoto 直接写响应；抽出仅为记录调用并便于单测路由参数。 */
 export function invokePhotoGet({ req, res, world, scope, agent, filePath, servePhoto }) {
     servePhoto(req, res, world, scope, agent, filePath);

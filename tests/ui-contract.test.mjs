@@ -40,13 +40,13 @@ test('T52：/map 的 GET 与 POST 在碰 worldPath 之前各自挡一次缺 worl
     const getUse = getHelper.indexOf('worldPath(world, \'map.json\')');
     assert.ok(getGuard >= 0 && getUse > getGuard, 'GET /map 应在 routes.mjs 中先挡 world 再读 map.json');
     assert.match(getHelper.slice(getGuard, getGuard + 180), /sendJson|return \{ status: 400, body: \{ error: 'world required' \} \}/);
-    for (const [label, block, sink] of [['POST', postBlock, "worldPath(world, 'map.json')"]]) {
-        const guard = block.indexOf('if (!validId(world))');
-        const use = block.indexOf(sink);
-        assert.ok(guard >= 0, `${label} /map 应有 validId(world) 守卫`);
-        assert.ok(use > guard, `${label} /map 守卫应在使用 worldPath 之前`);
-        assert.match(block.slice(guard, guard + 180), /sendJson\(res, 400, \{ error: 'world required' \}\)/, `${label} 缺 world 应回 400`);
-    }
+    // T57：POST /map 的校验/写盘也抽到 routes.mjs#applyMapPost；index 仍先挡 world 再读 body。
+    assert.match(postBlock, /if \(!validId\(world\)\)/);
+    assert.match(postBlock, /applyMapPost\(\{ world, body, validId, autoRoads, writeFileSync, worldPath \}\)/);
+    const postHelper = routes.slice(routes.indexOf('export function applyMapPost('));
+    const postGuard = postHelper.indexOf('if (!validId(world))');
+    const postUse = postHelper.indexOf("worldPath(world, 'map.json')");
+    assert.ok(postGuard >= 0 && postUse > postGuard, 'POST /map 应在 routes.mjs 中先挡 world 再写 map.json');
 });
 
 test('T55：GET /world 带只读 places 投影，且投影来自 map.json', () => {
@@ -112,11 +112,13 @@ test('T52 第 3 步：服务端 POST /map 保存前调用 autoRoads，已有路�
     const end = host.indexOf("if (path === '/economy' && method === 'GET')", start);
     assert.ok(start > 0 && end > start);
     const block = host.slice(start, end);
-    const auto = block.indexOf('const auto = autoRoads(places, roads);');
-    const write = block.indexOf("writeFileSync(worldPath(world, 'map.json')");
+    assert.match(block, /applyMapPost\(\{ world, body, validId, autoRoads, writeFileSync, worldPath \}\)/);
+    const helper = routes.slice(routes.indexOf('export function applyMapPost('));
+    const auto = helper.indexOf('const auto = autoRoads(places, roads);');
+    const write = helper.indexOf("writeFileSync(worldPath(world, 'map.json')");
     assert.ok(auto > 0 && write > auto, '先自动补路再写盘');
-    assert.match(block, /roads: auto\.roads/);
-    assert.match(block, /roadsAdded: auto\.added\.length/);
+    assert.match(helper, /roads: auto\.roads/);
+    assert.match(helper, /roadsAdded: auto\.added\.length/);
 });
 
 test('T52 第 2–3 步：前端 save 用同一规则补路，坐标可选且只收非负整数，保留地点额外字段', () => {
