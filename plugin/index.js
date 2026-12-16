@@ -1,4 +1,4 @@
-/**
+﻿/**
  * THE WORLD · Host 半边（v2 结构）
  *
  * 数据根：<DSH_HOME>/zawaluduo/worlds/<world>/
@@ -58,7 +58,7 @@ import { mergeCityLordSection } from './lib/citylord.mjs';
 import { debtLine, mergeRulesSection } from './lib/rules.mjs';
 import { placesForOverview } from './lib/world-places.mjs';
 import { autoRoads } from './lib/map-layout.mjs';
-import { applyAgentDelete, applyAgentModel, applyBrowseMkdir, applyChroniclePromote, applyClockPost, applyConfigModel, applyFilePut, applyMapPost, applyMemorySettingsPost, applyPostCreate, applyPostDelete, applyRootConfig, applySchedulePost, buildAgentDetailResponse, buildAgentStatusResponse, buildAgentWorldResponse, buildAlbumResponse, buildAuditResponse, buildBrowseResponse, buildCheckpointResponse, buildChroniclePostResponse, buildChronicleRefResponse, buildChronicleResponse, buildClockGetResponse, buildConfigPayload, buildDiaryResponse, buildEconomyResponse, buildFileGetResponse, buildHealthPayload, buildMapGetResponse, buildMemorySettingsResponse, buildModelsPayload, buildPromptTurnResponse, buildRosterRouteResponse, buildScheduleResponse, buildServicesResponse, buildSessionHealthResponse, buildTimeResponse, buildWatchResponse, buildWorldResponse, buildWorldsResponse, handleAgentSay, handleAgentStop, handleAgentWake, handleChronicleRun, handleClockRun, handlePersona, handleScheduleRun, handleServiceToggle, handleWatchPost, handleWatchWake, invokePhotoGet } from './routes.mjs';
+import { applyAgentDelete, applyAgentModel, applyBrowseMkdir, applyChroniclePromote, applyClockPost, applyConfigModel, applyFilePut, applyMapPost, applyMemorySettingsPost, applyPostCreate, applyPostDelete, applyRootConfig, applySchedulePost, buildAgentDetailResponse, buildAgentStatusResponse, buildAgentWorldResponse, buildAlbumResponse, buildAuditResponse, buildBrowseResponse, buildCheckpointResponse, buildChroniclePostResponse, buildChronicleRefResponse, buildChronicleResponse, buildClockGetResponse, buildConfigPayload, buildDiaryResponse, buildEconomyResponse, buildFileGetResponse, buildHealthPayload, buildMapGetResponse, buildMemorySettingsResponse, buildModelsPayload, buildPromptResponse, buildPromptTurnResponse, buildRosterRouteResponse, buildScheduleResponse, buildServicesResponse, buildSessionHealthResponse, buildTimeResponse, buildWatchResponse, buildWorldResponse, buildWorldsResponse, handleAgentSay, handleAgentStop, handleAgentWake, handleChronicleRun, handleClockRun, handlePersona, handleScheduleRun, handleServiceToggle, handleWatchPost, handleWatchWake, invokePhotoGet } from './routes.mjs';
 import { externalChannel, primaryAgentOf } from './lib/primary.mjs';
 import {
     SUMMARY_KINDS, buildTurnFacts, packForPrompt, readSummaryForPrompt, renderTurnSummary,
@@ -5876,65 +5876,16 @@ export function apply(ctx) {
                  *   systemPrompt      真正渲染出来的提示词（assemble 一遍，尽力而为）
                  */
                 if (path === '/prompt' && method === 'GET') {
-                    if (!validId(agent)) {
-                        sendJson(res, 400, { error: 'agent required' });
-                        return;
-                    }
-                    const home = agentDir(world, agent);
-                    if (!existsSync(layoutHomeFile(baseRoot(), world, agent, 'agent.json'))) {
-                        sendJson(res, 404, { error: 'NOT_FOUND' });
-                        return;
-                    }
-                    const meta = readJson(join(home, 'agent.json')) ?? { id: agent, name: agent };
-                    const identity = renderIdentity(home);
-                    const firstLine = readTextSafe(layoutHomeFile(baseRoot(), world, agent, 'who.md'))
-                        .split('\n').map((line) => line.replace(/^#+\s*/, '').trim()).find(Boolean) ?? '';
-                    let attached = false;
-                    let injectionError = identityErrors.get(meta.sessionId) ?? identityErrors.get(agent);
-                    let systemPrompt;
-                    let assembleError;
-                    try {
-                        const sessions = ctx.get('sessionController');
-                        const found = meta.sessionId ? await sessions.resolveAgent(meta.sessionId) : undefined;
-                        const liveAgent = found && !found.error ? found.agent : undefined;
-                        if (!liveAgent) {
-                            injectionError = injectionError ?? 'no-live-agent';
-                        }
-                        else {
-                            // 查询即幂等挂载：状态页刷新一下也能把漏掉的注入补上
-                            attached = installIdentitySection(liveAgent, home);
-                            injectionError = attached ? undefined : (identityErrors.get(liveAgent.id) ?? 'install-failed');
-                            if (liveAgent.ctx && liveAgent.ctx.systemPrompt) {
-                                try {
-                                    const assembly = await liveAgent.ctx.systemPrompt.assemble({ agent: liveAgent, scope: liveAgent });
-                                    systemPrompt = renderPromptText(assembly);
-                                }
-                                catch (error) {
-                                    assembleError = String(error && error.message || error);
-                                }
-                            }
-                        }
-                    }
-                    catch (error) {
-                        injectionError = injectionError ?? String(error && error.message || error);
-                    }
-                    sendJson(res, 200, {
-                        world, agent,
-                        sessionId: meta.sessionId ?? null,
-                        identityVariable: IDENTITY_VARIABLE,
-                        identity,
-                        identityLength: identity.length,
-                        expectedFirstLine: firstLine,
-                        identityInPrompt: Boolean(systemPrompt) && firstLine !== '' && systemPrompt.includes(firstLine),
-                        injection: { attached, error: injectionError ?? null },
-                        assembleError: assembleError ?? null,
-                        systemPrompt: systemPrompt ?? null,
-                        systemPromptLength: systemPrompt ? systemPrompt.length : null,
+                    const result = await buildPromptResponse({
+                        world, agent, validId, agentDir, existsSync, layoutHomeFile, baseRoot, join, readJson, renderIdentity, readTextSafe,
+                        identityErrors, ctx, installIdentitySection, renderPromptText, IDENTITY_VARIABLE,
                     });
+                    sendJson(res, result.status, result.body);
                     return;
                 }
                 // T4.1 诊断：把「行动钟这一轮会收到什么」原样打出来。
                 // 不调模型、不花钱，所以「你上一轮」有没有带上，curl 一下就知道。
+
                 if (path === '/prompt/turn' && method === 'GET') {
                     const result = buildPromptTurnResponse({
                         requestedWorld: url.searchParams.get('world'), requestedAgent: url.searchParams.get('agent'),

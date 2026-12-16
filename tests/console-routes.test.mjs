@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import { join } from 'node:path';
 
 import {
-    applyAgentDelete, applyAgentModel, applyBrowseMkdir, applyChroniclePromote, applyClockPost, applyConfigModel, applyFilePut, applyMapPost, applyMemorySettingsPost, applyPostCreate, applyPostDelete, applyRootConfig, applySchedulePost, buildAgentDetailResponse, buildAgentStatusResponse, buildAgentWorldResponse, buildAlbumResponse, buildAuditResponse, buildBrowseResponse, buildCheckpointResponse, buildChroniclePostResponse, buildChronicleRefResponse, buildChronicleResponse, buildClockGetResponse, buildConfigPayload, buildDiaryResponse, buildEconomyResponse, buildFileGetResponse, buildHealthPayload, buildMapGetResponse, buildMemorySettingsResponse, buildModelsPayload, buildPromptTurnResponse, buildRosterRouteResponse, buildScheduleResponse, buildServicesResponse, buildSessionHealthResponse, buildTimeResponse, buildWatchResponse, buildWorldResponse, buildWorldsResponse, handleAgentSay, handleAgentStop, handleAgentWake, handleChronicleRun, handleClockRun, handlePersona, handleScheduleRun, handleServiceToggle, handleWatchPost, handleWatchWake, invokePhotoGet,
+    applyAgentDelete, applyAgentModel, applyBrowseMkdir, applyChroniclePromote, applyClockPost, applyConfigModel, applyFilePut, applyMapPost, applyMemorySettingsPost, applyPostCreate, applyPostDelete, applyRootConfig, applySchedulePost, buildAgentDetailResponse, buildAgentStatusResponse, buildAgentWorldResponse, buildAlbumResponse, buildAuditResponse, buildBrowseResponse, buildCheckpointResponse, buildChroniclePostResponse, buildChronicleRefResponse, buildChronicleResponse, buildClockGetResponse, buildConfigPayload, buildDiaryResponse, buildEconomyResponse, buildFileGetResponse, buildHealthPayload, buildMapGetResponse, buildMemorySettingsResponse, buildModelsPayload, buildPromptResponse, buildPromptTurnResponse, buildRosterRouteResponse, buildScheduleResponse, buildServicesResponse, buildSessionHealthResponse, buildTimeResponse, buildWatchResponse, buildWorldResponse, buildWorldsResponse, handleAgentSay, handleAgentStop, handleAgentWake, handleChronicleRun, handleClockRun, handlePersona, handleScheduleRun, handleServiceToggle, handleWatchPost, handleWatchWake, invokePhotoGet,
 } from '../plugin/routes.mjs';
 
 const NOW = Date.parse('2026-12-15T12:00:00Z');
@@ -1474,4 +1474,70 @@ test('T57 POST /service-stop：调用 stopService 且结果 ok false→500仍释
     const throwing = serviceDeps({ path: '/service-stop', stopService: async () => { throw new Error('boom'); } });
     await assert.rejects(() => handleServiceToggle(throwing.deps), /boom/);
     assert.equal(throwing.ops.has('w1'), false);
+});
+
+function promptGetDeps(overrides = {}) {
+    const m = new Map();
+    const state = { installed: [], assembled: [] };
+    return {
+        m, state,
+        deps: {
+            world: 'w1', agent: 'alice', validId: (v) => typeof v === 'string' && /^[\w.-]+$/.test(v), agentDir: () => '/homes/w1/alice',
+            existsSync: () => true, layoutHomeFile: (root, world, agent, file) => `${root}/${world}/${agent}/${file}`, baseRoot: () => '/root',
+            join: (...p) => p.join('/'), readJson: () => ({ id: 'alice', name: '阿狸', sessionId: 's1' }),
+            renderIdentity: () => '身份变量文本', readTextSafe: () => '# 阿狸\n\n正文', identityErrors: m,
+            ctx: { get: () => ({ resolveAgent: async () => ({ agent: { id: 's1', ctx: { systemPrompt: { assemble: async (args) => { state.assembled.push(args); return { text: '组装' }; } } } } }) }) },
+            installIdentitySection: (liveAgent, home) => { state.installed.push({ liveAgent, home }); return true; },
+            renderPromptText: (assembly) => '# 阿狸\n\n系统提示', IDENTITY_VARIABLE: '{{identity}}', ...overrides,
+        },
+    };
+}
+
+test('T57 GET /prompt：非法 agent400；agent.json 缺失404', async () => {
+    assert.equal((await buildPromptResponse(promptGetDeps({ agent: '../bad' }).deps)).status, 400);
+    assert.equal((await buildPromptResponse(promptGetDeps({ existsSync: () => false }).deps)).status, 404);
+});
+
+test('T57 GET /prompt：无 liveAgent → injection attached:false error no-live-agent；仍200带身份诊断', async () => {
+    const d = promptGetDeps({ readJson: () => ({ id: 'alice', name: '阿狸' }) });
+    const r = await buildPromptResponse(d.deps);
+    assert.equal(r.status, 200);
+    assert.equal(r.body.sessionId, null);
+    assert.equal(r.body.identity, '身份变量文本');
+    assert.equal(r.body.identityLength, '身份变量文本'.length);
+    assert.equal(r.body.expectedFirstLine, '阿狸');
+    assert.equal(r.body.identityInPrompt, false);
+    assert.deepEqual(r.body.injection, { attached: false, error: 'no-live-agent' });
+    assert.equal(r.body.systemPrompt, null);
+    assert.equal(r.body.systemPromptLength, null);
+    assert.equal(d.m.size, 0);
+});
+
+test('T57 GET /prompt：liveAgent 挂载成功并组装系统提示；identity 首行在 prompt 中→identityInPrompt:true', async () => {
+    const d = promptGetDeps();
+    const r = await buildPromptResponse(d.deps);
+    assert.equal(r.status, 200);
+    assert.equal(r.body.identityInPrompt, true);
+    assert.deepEqual(r.body.injection, { attached: true, error: null });
+    assert.equal(r.body.systemPrompt, '# 阿狸\n\n系统提示');
+    assert.equal(r.body.systemPromptLength, r.body.systemPrompt.length);
+    assert.equal(r.body.assembleError, null);
+    assert.equal(d.state.installed.length, 1);
+    assert.equal(d.state.installed[0].home, '/homes/w1/alice');
+    assert.equal(d.state.assembled.length, 1);
+});
+
+test('T57 GET /prompt：install 失败用 identityErrors(liveAgent.id)；assemble 抛错放 assembleError 仍200', async () => {
+    const errors = new Map([['s1', 'bad-identity']]);
+    const d = promptGetDeps({ identityErrors: errors, installIdentitySection: () => false });
+    const r = await buildPromptResponse(d.deps);
+    assert.equal(r.status, 200);
+    assert.deepEqual(r.body.injection, { attached: false, error: 'bad-identity' });
+    assert.equal(r.body.assembleError, null);
+    const a = promptGetDeps({ identityErrors: new Map(), installIdentitySection: () => false, ctx: { get: () => ({ resolveAgent: async () => ({ agent: { id: 'live-1', ctx: { systemPrompt: { assemble: async () => { throw new Error('assemble-boom'); } } } } }) }) } });
+    const rr = await buildPromptResponse(a.deps);
+    assert.equal(rr.status, 200);
+    assert.equal(rr.body.assembleError, 'assemble-boom');
+    assert.equal(rr.body.identityInPrompt, false);
+    assert.equal(rr.body.injection.error, 'install-failed');
 });

@@ -1169,6 +1169,69 @@ export async function handleServiceToggle({ path, body, world, baseRoot, validId
     }
 }
 
+/**
+ * GET /prompt：身份变量诊断/幂等挂载实时 agent 并可选组装系统提示词。
+ * 全部副作用依赖注入；返回 {status, body}。
+ */
+export async function buildPromptResponse({
+    world, agent, validId, agentDir, existsSync, layoutHomeFile, baseRoot, join, readJson, renderIdentity, readTextSafe,
+    identityErrors, ctx, installIdentitySection, renderPromptText, IDENTITY_VARIABLE,
+}) {
+    if (!validId(agent))
+        return { status: 400, body: { error: 'agent required' } };
+    const home = agentDir(world, agent);
+    if (!existsSync(layoutHomeFile(baseRoot(), world, agent, 'agent.json')))
+        return { status: 404, body: { error: 'NOT_FOUND' } };
+    const meta = readJson(join(home, 'agent.json')) ?? { id: agent, name: agent };
+    const identity = renderIdentity(home);
+    const firstLine = readTextSafe(layoutHomeFile(baseRoot(), world, agent, 'who.md'))
+        .split('\n').map((line) => line.replace(/^#+\s*/, '').trim()).find(Boolean) ?? '';
+    let attached = false;
+    let injectionError = identityErrors.get(meta.sessionId) ?? identityErrors.get(agent);
+    let systemPrompt;
+    let assembleError;
+    try {
+        const sessions = ctx.get('sessionController');
+        const found = meta.sessionId ? await sessions.resolveAgent(meta.sessionId) : undefined;
+        const liveAgent = found && !found.error ? found.agent : undefined;
+        if (!liveAgent) {
+            injectionError = injectionError ?? 'no-live-agent';
+        }
+        else {
+            attached = installIdentitySection(liveAgent, home);
+            injectionError = attached ? undefined : (identityErrors.get(liveAgent.id) ?? 'install-failed');
+            if (liveAgent.ctx && liveAgent.ctx.systemPrompt) {
+                try {
+                    const assembly = await liveAgent.ctx.systemPrompt.assemble({ agent: liveAgent, scope: liveAgent });
+                    systemPrompt = renderPromptText(assembly);
+                }
+                catch (error) {
+                    assembleError = String(error && error.message || error);
+                }
+            }
+        }
+    }
+    catch (error) {
+        injectionError = injectionError ?? String(error && error.message || error);
+    }
+    return {
+        status: 200,
+        body: {
+            world, agent,
+            sessionId: meta.sessionId ?? null,
+            identityVariable: IDENTITY_VARIABLE,
+            identity,
+            identityLength: identity.length,
+            expectedFirstLine: firstLine,
+            identityInPrompt: Boolean(systemPrompt) && firstLine !== '' && systemPrompt.includes(firstLine),
+            injection: { attached, error: injectionError ?? null },
+            assembleError: assembleError ?? null,
+            systemPrompt: systemPrompt ?? null,
+            systemPromptLength: systemPrompt ? systemPrompt.length : null,
+        },
+    };
+}
+
 /** GET /photo：二进制/图片由 servePhoto 直接写响应；抽出仅为记录调用并便于单测路由参数。 */
 export function invokePhotoGet({ req, res, world, scope, agent, filePath, servePhoto }) {
     servePhoto(req, res, world, scope, agent, filePath);
