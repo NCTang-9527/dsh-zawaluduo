@@ -204,7 +204,9 @@ function push() {
 
 function remoteSuite() {
     const beat = BEAT ? 'BEAT=1 ' : '';
-    const result = ssh(`cd ${VM_DIR} && ${beat}bash scripts/vm/all.sh`, { capture: true, allowFail: true });
+    // T58 改包名后的旧 VM profile：先把依赖键/bundles/lock/软链迁到 dsh-zawaluduo-console，
+    // 否则后端 API 仍活着但 WebUI 不会加载客户端 bundle（控制面板消失）。脚本幂等。
+    const result = ssh(`export PATH=/home/nctang/node/bin:$PATH; cd ${VM_DIR} && node scripts/vm/migrate-profile.mjs && ${beat}bash scripts/vm/all.sh`, { capture: true, allowFail: true });
     process.stdout.write(String(result.stdout ?? ''));
     if (result.stderr)
         process.stderr.write(String(result.stderr));

@@ -4,8 +4,10 @@
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { migrateProfile } from '../scripts/vm/migrate-profile.mjs';
 
 const REPO = join(import.meta.dirname, '..');
 const readJson = (rel) => JSON.parse(readFileSync(join(REPO, rel), 'utf8'));
@@ -89,4 +91,33 @@ test('T58/VM 验收输入：vm-test 推送包含 docs/CHANGELOG/moments，避免
     for (const rel of ['plugin', 'gateway', 'agent', 'moments', 'server', 'tests', 'scripts', 'docs', 'package.json', 'README.md', 'CHANGELOG.md', 'LICENSE'])
         assert.ok(pushed.includes(rel), `VM 推送应包含 ${rel}`);
     assert.ok(!pushed.some((rel) => rel === 'data' || rel === 'node_modules' || rel === '.git'));
+});
+
+test('T58/旧 VM profile 升级：旧包名依赖/bundles/lock 迁到 console，保留备份且幂等', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'zawaluduo-profile-'));
+    try {
+        mkdirSync(join(dir, 'node_modules'), { recursive: true });
+        const legacyPkg = {
+            name: 'dsh-profile-zawaluduo', private: true,
+            dependencies: { 'dsh-zawaluduo': 'link:/home/nctang/dsh-zawaluduo/plugin', 'dsh-zawaluduo-agent': 'link:/home/nctang/dsh-zawaluduo/agent' },
+            dsh: { profile: { bundles: ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-web-app', 'dsh-zawaluduo', 'dsh-zawaluduo-agent'] } },
+        };
+        writeFileSync(join(dir, 'package.json'), JSON.stringify(legacyPkg, null, 2) + '\n');
+        writeFileSync(join(dir, 'pnpm-lock.yaml'), "importers:\n\n  .:\n    dependencies:\n      dsh-zawaluduo:\n        specifier: link:/x\n      dsh-zawaluduo-agent:\n        specifier: link:/y\n");
+        const first = migrateProfile(dir);
+        assert.equal(first.changed, true);
+        const pkg = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8'));
+        assert.deepEqual(pkg.dependencies, { 'dsh-zawaluduo-console': 'link:/home/nctang/dsh-zawaluduo/plugin', 'dsh-zawaluduo-agent': 'link:/home/nctang/dsh-zawaluduo/agent' });
+        assert.deepEqual(pkg.dsh.profile.bundles, ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-web-app', 'dsh-zawaluduo-console', 'dsh-zawaluduo-agent']);
+        assert.match(readFileSync(join(dir, 'pnpm-lock.yaml'), 'utf8'), /^      dsh-zawaluduo-console:\n/m);
+        assert.ok(!/^      dsh-zawaluduo:\n/m.test(readFileSync(join(dir, 'pnpm-lock.yaml'), 'utf8')));
+        assert.ok(existsSync(join(dir, 'package.json.bak-t58')));
+        assert.ok(existsSync(join(dir, 'pnpm-lock.yaml.bak-t58')));
+        const backup = JSON.parse(readFileSync(join(dir, 'package.json.bak-t58'), 'utf8'));
+        assert.ok('dsh-zawaluduo' in backup.dependencies, '备份应保留迁移前旧名');
+        const second = migrateProfile(dir);
+        assert.deepEqual(second, { changed: false, changes: [] });
+        assert.equal(JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8')).dependencies['dsh-zawaluduo-console'], 'link:/home/nctang/dsh-zawaluduo/plugin');
+    }
+    finally { rmSync(dir, { recursive: true, force: true }); }
 });

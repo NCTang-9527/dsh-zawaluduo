@@ -30,6 +30,13 @@ else
     FAILED_STEP="$FAILED_STEP 重启"
 fi
 
+step "2b/8 WebUI 客户端 bundle（改包名后的旧 profile 回归）"
+if bash ./check-webui.sh; then
+    :
+else
+    FAILED_STEP="$FAILED_STEP WebUI客户端"
+fi
+
 step "3/7 冒烟"
 if (cd "$REPO" && node scripts/smoke-test.mjs --root "$ROOT" --world "$WORLD" --base "$VM_BASE" 2>&1 | tail -12); then
     :
