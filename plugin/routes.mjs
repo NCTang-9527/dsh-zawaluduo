@@ -1116,6 +1116,34 @@ export async function handleAgentWake({ body, baseRoot, validId, agentDir, layou
     return { status: 200, body: { ok: wake.ok, sessionId: status.id, woke: wake.ok, error: wake.error } };
 }
 
+/** POST /agent-stop：校验 world/agent/会话后取消当前 agent；无会话/无 agent 409，异常 500。 */
+export async function handleAgentStop({
+    stopBody, world, agent, validId, agentDir, layoutHomeFile, baseRoot, readJson, sessionStatus, ctx, trackState,
+}) {
+    const targetWorld = String(stopBody?.world ?? world ?? '');
+    const targetAgent = String(stopBody?.agent ?? agent ?? '');
+    if (!validId(targetWorld) || !validId(targetAgent))
+        return { status: 400, body: { error: 'world and agent required' } };
+    const home = agentDir(targetWorld, targetAgent);
+    const meta = readJson(layoutHomeFile(baseRoot(), targetWorld, targetAgent, 'agent.json')) ?? { id: targetAgent };
+    const status = await sessionStatus(ctx, home, meta);
+    if (!status.valid || !status.id)
+        return { status: 409, body: { error: 'NO_SESSION' } };
+    try {
+        const sessions = ctx.get('sessionController');
+        const found = await sessions.resolveAgent(status.id);
+        const target = found && !found.error ? found.agent : undefined;
+        if (!target || typeof target.cancel !== 'function')
+            return { status: 409, body: { error: 'NO_AGENT' } };
+        target.cancel({ kind: 'user' });
+        trackState(status.id, 'idle');
+        return { status: 200, body: { ok: true, sessionId: status.id } };
+    }
+    catch (error) {
+        return { status: 500, body: { error: String(error && error.message || error) } };
+    }
+}
+
 /** GET /photo：二进制/图片由 servePhoto 直接写响应；抽出仅为记录调用并便于单测路由参数。 */
 export function invokePhotoGet({ req, res, world, scope, agent, filePath, servePhoto }) {
     servePhoto(req, res, world, scope, agent, filePath);

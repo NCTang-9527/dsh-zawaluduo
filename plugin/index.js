@@ -58,7 +58,7 @@ import { mergeCityLordSection } from './lib/citylord.mjs';
 import { debtLine, mergeRulesSection } from './lib/rules.mjs';
 import { placesForOverview } from './lib/world-places.mjs';
 import { autoRoads } from './lib/map-layout.mjs';
-import { applyAgentDelete, applyAgentModel, applyBrowseMkdir, applyChroniclePromote, applyClockPost, applyConfigModel, applyFilePut, applyMapPost, applyMemorySettingsPost, applyPostCreate, applyPostDelete, applyRootConfig, applySchedulePost, buildAgentDetailResponse, buildAgentStatusResponse, buildAgentWorldResponse, buildAlbumResponse, buildAuditResponse, buildBrowseResponse, buildCheckpointResponse, buildChroniclePostResponse, buildChronicleRefResponse, buildChronicleResponse, buildClockGetResponse, buildConfigPayload, buildDiaryResponse, buildEconomyResponse, buildFileGetResponse, buildHealthPayload, buildMapGetResponse, buildMemorySettingsResponse, buildModelsPayload, buildPromptTurnResponse, buildRosterRouteResponse, buildScheduleResponse, buildServicesResponse, buildSessionHealthResponse, buildTimeResponse, buildWatchResponse, buildWorldResponse, buildWorldsResponse, handleAgentSay, handleAgentWake, handleChronicleRun, handleClockRun, handlePersona, handleScheduleRun, handleWatchPost, handleWatchWake, invokePhotoGet } from './routes.mjs';
+import { applyAgentDelete, applyAgentModel, applyBrowseMkdir, applyChroniclePromote, applyClockPost, applyConfigModel, applyFilePut, applyMapPost, applyMemorySettingsPost, applyPostCreate, applyPostDelete, applyRootConfig, applySchedulePost, buildAgentDetailResponse, buildAgentStatusResponse, buildAgentWorldResponse, buildAlbumResponse, buildAuditResponse, buildBrowseResponse, buildCheckpointResponse, buildChroniclePostResponse, buildChronicleRefResponse, buildChronicleResponse, buildClockGetResponse, buildConfigPayload, buildDiaryResponse, buildEconomyResponse, buildFileGetResponse, buildHealthPayload, buildMapGetResponse, buildMemorySettingsResponse, buildModelsPayload, buildPromptTurnResponse, buildRosterRouteResponse, buildScheduleResponse, buildServicesResponse, buildSessionHealthResponse, buildTimeResponse, buildWatchResponse, buildWorldResponse, buildWorldsResponse, handleAgentSay, handleAgentStop, handleAgentWake, handleChronicleRun, handleClockRun, handlePersona, handleScheduleRun, handleWatchPost, handleWatchWake, invokePhotoGet } from './routes.mjs';
 import { externalChannel, primaryAgentOf } from './lib/primary.mjs';
 import {
     SUMMARY_KINDS, buildTurnFacts, packForPrompt, readSummaryForPrompt, renderTurnSummary,
@@ -5519,34 +5519,10 @@ export function apply(ctx) {
                         stopBody = await readBody(req);
                     }
                     catch { /* 空 body 也能用 query */ }
-                    const targetWorld = String(stopBody.world ?? world ?? '');
-                    const targetAgent = String(stopBody.agent ?? agent ?? '');
-                    if (!validId(targetWorld) || !validId(targetAgent)) {
-                        sendJson(res, 400, { error: 'world and agent required' });
-                        return;
-                    }
-                    const home = agentDir(targetWorld, targetAgent);
-                    const meta = readJson(layoutHomeFile(baseRoot(), targetWorld, targetAgent, 'agent.json')) ?? { id: targetAgent };
-                    const status = await sessionStatus(ctx, home, meta);
-                    if (!status.valid || !status.id) {
-                        sendJson(res, 409, { error: 'NO_SESSION' });
-                        return;
-                    }
-                    try {
-                        const sessions = ctx.get('sessionController');
-                        const found = await sessions.resolveAgent(status.id);
-                        const target = found && !found.error ? found.agent : undefined;
-                        if (!target || typeof target.cancel !== 'function') {
-                            sendJson(res, 409, { error: 'NO_AGENT' });
-                            return;
-                        }
-                        target.cancel({ kind: 'user' });
-                        trackState(status.id, 'idle');
-                        sendJson(res, 200, { ok: true, sessionId: status.id });
-                    }
-                    catch (error) {
-                        sendJson(res, 500, { error: String(error && error.message || error) });
-                    }
+                    const result = await handleAgentStop({
+                        stopBody, world, agent, validId, agentDir, layoutHomeFile, baseRoot, readJson, sessionStatus, ctx, trackState,
+                    });
+                    sendJson(res, result.status, result.body);
                     return;
                 }
                 if (path === '/agent-session' && method === 'POST') {

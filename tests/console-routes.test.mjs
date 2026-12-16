@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import { join } from 'node:path';
 
 import {
-    applyAgentDelete, applyAgentModel, applyBrowseMkdir, applyChroniclePromote, applyClockPost, applyConfigModel, applyFilePut, applyMapPost, applyMemorySettingsPost, applyPostCreate, applyPostDelete, applyRootConfig, applySchedulePost, buildAgentDetailResponse, buildAgentStatusResponse, buildAgentWorldResponse, buildAlbumResponse, buildAuditResponse, buildBrowseResponse, buildCheckpointResponse, buildChroniclePostResponse, buildChronicleRefResponse, buildChronicleResponse, buildClockGetResponse, buildConfigPayload, buildDiaryResponse, buildEconomyResponse, buildFileGetResponse, buildHealthPayload, buildMapGetResponse, buildMemorySettingsResponse, buildModelsPayload, buildPromptTurnResponse, buildRosterRouteResponse, buildScheduleResponse, buildServicesResponse, buildSessionHealthResponse, buildTimeResponse, buildWatchResponse, buildWorldResponse, buildWorldsResponse, handleAgentSay, handleAgentWake, handleChronicleRun, handleClockRun, handlePersona, handleScheduleRun, handleWatchPost, handleWatchWake, invokePhotoGet,
+    applyAgentDelete, applyAgentModel, applyBrowseMkdir, applyChroniclePromote, applyClockPost, applyConfigModel, applyFilePut, applyMapPost, applyMemorySettingsPost, applyPostCreate, applyPostDelete, applyRootConfig, applySchedulePost, buildAgentDetailResponse, buildAgentStatusResponse, buildAgentWorldResponse, buildAlbumResponse, buildAuditResponse, buildBrowseResponse, buildCheckpointResponse, buildChroniclePostResponse, buildChronicleRefResponse, buildChronicleResponse, buildClockGetResponse, buildConfigPayload, buildDiaryResponse, buildEconomyResponse, buildFileGetResponse, buildHealthPayload, buildMapGetResponse, buildMemorySettingsResponse, buildModelsPayload, buildPromptTurnResponse, buildRosterRouteResponse, buildScheduleResponse, buildServicesResponse, buildSessionHealthResponse, buildTimeResponse, buildWatchResponse, buildWorldResponse, buildWorldsResponse, handleAgentSay, handleAgentStop, handleAgentWake, handleChronicleRun, handleClockRun, handlePersona, handleScheduleRun, handleWatchPost, handleWatchWake, invokePhotoGet,
 } from '../plugin/routes.mjs';
 
 const NOW = Date.parse('2026-12-15T12:00:00Z');
@@ -1392,4 +1392,37 @@ test('T57 POST /agent-wake：无根409、BAD_ID400、无会话409带reason；成
     assert.equal(wakes[0][1], 's1'); assert.equal(wakes[0][2], '醒醒'); assert.equal(wakes[0][3], 8000); assert.equal(wakes[0][4], 'manual');
     await handleAgentWake({ ...base, isManual: false, wakeAgent: async (...args) => { wakes.push(args); return { ok: true }; } });
     assert.equal(wakes[1][4], 'slot');
+});
+
+function agentStopDeps(overrides = {}) {
+    const state = { canceled: [], tracks: [] };
+    return {
+        state,
+        deps: {
+            stopBody: { world: 'w1', agent: 'alice' }, world: '', agent: '', validId: (v) => /^[\w.-]+$/.test(v),
+            agentDir: () => '/homes/w1/alice', layoutHomeFile: () => '/root/w1/alice/agent.json', baseRoot: () => '/root', readJson: () => ({ id: 'alice' }),
+            sessionStatus: async () => ({ valid: true, id: 's1' }), ctx: { get: () => ({ resolveAgent: async () => ({ agent: { cancel: (arg) => state.canceled.push(arg) } }) }) },
+            trackState: (id, stateName) => state.tracks.push({ id, stateName }), ...overrides,
+        },
+    };
+}
+
+test('T57 POST /agent-stop：非法 world/agent 400；无会话409；resolveAgent 无 agent/无 cancel →409 NO_AGENT', async () => {
+    assert.equal((await handleAgentStop(agentStopDeps({ stopBody: { world: '', agent: 'alice' } }).deps)).body.error, 'world and agent required');
+    assert.equal((await handleAgentStop(agentStopDeps({ sessionStatus: async () => ({ valid: false }) }).deps)).body.error, 'NO_SESSION');
+    const none = agentStopDeps({ ctx: { get: () => ({ resolveAgent: async () => ({ error: 'gone' }) }) } });
+    assert.equal((await handleAgentStop(none.deps)).body.error, 'NO_AGENT');
+    const noCancel = agentStopDeps({ ctx: { get: () => ({ resolveAgent: async () => ({ agent: {} }) }) } });
+    assert.equal((await handleAgentStop(noCancel.deps)).status, 409);
+    assert.equal(noCancel.state.canceled.length, 0);
+});
+
+test('T57 POST /agent-stop：成功 cancel({kind:user})、trackState idle、回200 sessionId；抛错回500 文本', async () => {
+    const { deps, state } = agentStopDeps();
+    const r = await handleAgentStop(deps);
+    assert.deepEqual(r, { status: 200, body: { ok: true, sessionId: 's1' } });
+    assert.deepEqual(state.canceled, [{ kind: 'user' }]);
+    assert.deepEqual(state.tracks, [{ id: 's1', stateName: 'idle' }]);
+    const fail = await handleAgentStop(agentStopDeps({ ctx: { get: () => ({ resolveAgent: async () => { throw new Error('boom'); } }) } }).deps);
+    assert.deepEqual(fail, { status: 500, body: { error: 'boom' } });
 });
