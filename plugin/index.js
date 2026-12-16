@@ -1,4 +1,4 @@
-﻿/**
+/**
  * THE WORLD · Host 半边（v2 结构）
  *
  * 数据根：<DSH_HOME>/zawaluduo/worlds/<world>/
@@ -35,7 +35,7 @@ import {
     STATUS, REASON,
     addUsage, canManual, clampQuota, clockAllowedWhenOver, countManualUses,
     hasBeatBudget, isActivated, isOverBudget, manualLeft, nextAction,
-    planBeat, plannedBeats, tokenGate, tokenUsageOf,
+    planBeat, plannedBeats, slotAgentMeta, tokenGate, tokenUsageOf,
 } from './lib/timetable.mjs';
 import {
     archiveOldRosters, beatOf, buildRosterView, closeBeat, fileDeadLetter, listBeats, loadDeadLetters,
@@ -3922,7 +3922,7 @@ async function runSlotLocked(ctx, slot, options = {}) {
                 continue;
             }
             const home = agentDir(world, item.agent);
-            const meta = readJsonSafe(layoutHomeFile(baseRoot(), world, agents.find((a) => a.id === item.agent), 'agent.json')) ?? {};
+                const meta = slotAgentMeta({ root: baseRoot(), world, item, layoutHomeFile, readJsonSafe });
             let session;
             try {
                 session = await sessionStatus(ctx, home, meta);

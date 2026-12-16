@@ -47,7 +47,14 @@ DEADLINE=$((($(date +%s)) + (MINUTES + 6) * 60))
 FIRED=0
 while [ "$(date +%s)" -lt "$DEADLINE" ]; do
     sleep 10
-    if api "$VM_BASE/dsh-zawaluduo/roster?world=$WORLD" | grep -q "@$SLOT"; then
+    # 必须看到真的 openBeat（有 startedAt），不能只看 plannedBeats 里的时间点占位。
+    if api "$VM_BASE/dsh-zawaluduo/roster?world=$WORLD" | python3 -c "
+import json,sys
+try: d=json.load(sys.stdin)
+except Exception: sys.exit(1)
+w=(d.get('worlds') or {}).get('$WORLD') or {}
+sys.exit(0 if any(b.get('slotKey','').endswith('@$SLOT') and b.get('startedAt') for b in (w.get('beats') or [])) else 1)
+"; then
         FIRED=1
         echo "   $(date +%H:%M:%S) 这一拍出现了"
         break
@@ -67,8 +74,13 @@ try: d=json.load(sys.stdin)
 except Exception: sys.exit(0)
 w=(d.get('worlds') or {}).get('$WORLD') or {}
 for b in (w.get('beats') or []):
-    if b.get('slotKey','').endswith('@$SLOT') and b.get('endedAt'):
-        print(json.dumps({k:(v or {}).get('status') for k,v in (b.get('entries') or {}).items()}, ensure_ascii=False))
+    entries=b.get('entries') or {}
+    if b.get('slotKey','').endswith('@$SLOT') and b.get('endedAt') and entries:
+        statuses={k:(v or {}).get('status') for k,v in entries.items()}
+        # 只有 ran / dead-letter 才算真的尝试过模型；空 entries 或全是 skipped 不算付费回合跑成。
+        if any(s in ('ran','dead-letter') for s in statuses.values()):
+            print(json.dumps(statuses, ensure_ascii=False))
+            break
 " 2>/dev/null)"
     if [ -n "$DONE" ]; then
         echo "   跑完：$DONE"
@@ -76,6 +88,11 @@ for b in (w.get('beats') or []):
     fi
     sleep 10
 done
+if [ -z "$DONE" ]; then
+    bad "这一拍真正跑完至少一位居民" "没有 ran/dead-letter 的 entries；看 roster 的 beats 与 DSH 日志"
+    summary
+    exit 1
+fi
 
 echo
 echo "== 这一拍的结果"

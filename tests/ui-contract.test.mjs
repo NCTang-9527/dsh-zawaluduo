@@ -158,3 +158,8 @@ test('T52 第 4 步：旧地图缺 x,y 时格子按钮禁用并提示切列表�
     assert.ok(map.includes('按坐标将自动补 ${autoPreview.length} 对双向路'));
     assert.ok(map.includes('const autoPreview = autoMapRoads(state.places, state.roads).added;'));
 });
+
+test('T2.5 真机回归：runSlot 用 slotAgentMeta 读取居民 meta，不再把 agent 对象传给 layoutHomeFile', () => {
+    assert.match(host, /const meta = slotAgentMeta\(\{ root: baseRoot\(\), world, item, layoutHomeFile, readJsonSafe \}\);/);
+    assert.ok(!host.includes("layoutHomeFile(baseRoot(), world, agents.find((a) => a.id === item.agent), 'agent.json')"), '传对象会抛错，留下空 entries 的开拍');
+});

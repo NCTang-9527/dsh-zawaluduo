@@ -104,6 +104,14 @@ export function planBeat({ agents, done, activated, overBudget = false }) {
     return { order, plan };
 }
 
+/**
+ * 到点开拍时读取某个居民的 agent.json。这里必须传居民 id 字符串，不是整个 agent 对象：
+ * layout.homeFile → homeDir 会校验 id；传对象会在开拍之后抛错，导致名册只有空 entries。
+ */
+export function slotAgentMeta({ root, world, item, layoutHomeFile, readJsonSafe }) {
+    return readJsonSafe(layoutHomeFile(root, world, item.agent, 'agent.json')) ?? {};
+}
+
 /** 这一拍还剩多少毫秒（10 分钟封顶）。 */
 export function beatBudgetLeft(startedAt, now = Date.now(), capMs = BEAT_CAP_MS) {
     const started = Date.parse(startedAt ?? '');

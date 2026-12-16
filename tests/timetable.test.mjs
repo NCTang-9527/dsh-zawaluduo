@@ -14,7 +14,7 @@ import {
     BEAT_CAP_MS, REASON, STATUS,
     addUsage, beatBudgetLeft, beatRan, canManual, clampQuota, clockAllowedWhenOver,
     countManualUses, countRanBeats, hasBeatBudget, isActivated, isOverBudget,
-    manualLeft, nextAction, planBeat, plannedBeats, rentFor, tokenGate, tokenUsageOf,
+    manualLeft, nextAction, planBeat, plannedBeats, rentFor, slotAgentMeta, tokenGate, tokenUsageOf,
 } from '../plugin/lib/timetable.mjs';
 
 // ---------- 激活 ----------
@@ -333,4 +333,15 @@ test('clockAllowedWhenOver：超了 token 也要留日结钟', () => {
 test('clockAllowedWhenOver：没超就都放行', () => {
     for (const kind of ['slot', 'summary', 'manual'])
         assert.deepEqual(clockAllowedWhenOver({ kind, overToken: false }), { allow: true });
+});
+
+test('slotAgentMeta：开拍时把居民 id 字符串传给 layoutHomeFile（不是 agent 对象），缺 meta 回空对象', () => {
+    const calls = [];
+    const layoutHomeFile = (...args) => { calls.push(args); if (typeof args[2] !== 'string') throw new TypeError('agent id must be string'); return `/root/w1/${args[2]}/agent.json`; };
+    const item = { agent: 'alice', name: '阿狸' };
+    const meta = slotAgentMeta({ root: '/root', world: 'w1', item, layoutHomeFile, readJsonSafe: () => ({ id: 'alice', name: '阿狸' }) });
+    assert.deepEqual(calls, [['/root', 'w1', 'alice', 'agent.json']]);
+    assert.deepEqual(meta, { id: 'alice', name: '阿狸' });
+    assert.deepEqual(slotAgentMeta({ root: '/root', world: 'w1', item, layoutHomeFile, readJsonSafe: () => undefined }), {});
+    assert.throws(() => slotAgentMeta({ root: '/root', world: 'w1', item: { agent: item }, layoutHomeFile, readJsonSafe: () => ({}) }), /agent id must be string/);
 });
