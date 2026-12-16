@@ -1390,6 +1390,83 @@ export function applyEconomyPost({
     return { status: 200, body: { ok: true, ...economy, preview: economyPreview(economy, { beatsPerDay }) } };
 }
 
+/** POST /agent-session：已有有效会话只唤醒复用；否则新建会话、按需唤醒、写回 agent.json。 */
+export async function handleAgentSession({
+    body, baseRoot, validId, agentDir, existsSync, layoutHomeFile, readJson, sessionStatus, ctx, wakeAgent, WAKE_TEXT,
+    layoutWorkspaceDir, world, agent, createAgentSession, writeFileSync, now = Date.now(),
+}) {
+    if (!baseRoot())
+        return { status: 409, body: { error: 'CONFIG_REQUIRED' } };
+    const targetWorld = String(body.world ?? 'default').trim();
+    const targetAgent = String(body.agent ?? '').trim();
+    if (!validId(targetWorld) || !validId(targetAgent))
+        return { status: 400, body: { error: 'BAD_ID' } };
+    const home = agentDir(targetWorld, targetAgent);
+    const metaFile = layoutHomeFile(baseRoot(), targetWorld, targetAgent, 'agent.json');
+    if (!existsSync(metaFile))
+        return { status: 404, body: { error: 'NOT_FOUND', message: '没有这个角色' } };
+    const meta = readJson(metaFile) ?? { id: targetAgent, name: targetAgent };
+    const existing = await sessionStatus(ctx, home, meta);
+    if (existing.valid && existing.id) {
+        const wake = await wakeAgent(ctx, existing.id, WAKE_TEXT);
+        return {
+            status: 200,
+            body: {
+                ok: wake.ok,
+                agent: targetAgent,
+                workspace: layoutWorkspaceDir(baseRoot(), world, agent),
+                workspaceId: meta.workspaceId,
+                sessionId: existing.id,
+                reused: true,
+                woke: wake.ok,
+                wakeEvents: wake.events,
+                error: wake.ok ? undefined : wake.error,
+            },
+        };
+    }
+    let workspaceId = meta.workspaceId;
+    let sessionId;
+    let woke = false;
+    let wakeError;
+    let wakeEvents;
+    let failure;
+    try {
+        const createdSession = await createAgentSession(ctx, home, meta.name || targetAgent, 'zawaluduo', meta.model);
+        workspaceId = workspaceId || createdSession.workspaceId;
+        sessionId = createdSession.sessionId;
+        if (sessionId) {
+            const wake = await wakeAgent(ctx, sessionId, WAKE_TEXT);
+            woke = wake.ok;
+            wakeError = wake.ok ? undefined : wake.error;
+            wakeEvents = wake.events;
+        }
+        writeFileSync(metaFile, JSON.stringify({
+            ...meta, workspaceId,
+            sessionId: sessionId || meta.sessionId,
+            woke: woke || meta.woke,
+            wokeAt: woke ? new Date(now).toISOString() : meta.wokeAt,
+            wakeError,
+            wakeEvents,
+        }, null, 2) + '\n');
+    }
+    catch (error) {
+        failure = String(error?.message || error);
+    }
+    return {
+        status: sessionId ? 201 : 500,
+        body: {
+            ok: Boolean(sessionId),
+            agent: targetAgent,
+            workspace: layoutWorkspaceDir(baseRoot(), world, agent),
+            workspaceId,
+            sessionId,
+            woke,
+            wakeEvents,
+            error: failure,
+        },
+    };
+}
+
 /** GET /photo：二进制/图片由 servePhoto 直接写响应；抽出仅为记录调用并便于单测路由参数。 */
 export function invokePhotoGet({ req, res, world, scope, agent, filePath, servePhoto }) {
     servePhoto(req, res, world, scope, agent, filePath);

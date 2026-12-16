@@ -58,7 +58,7 @@ import { mergeCityLordSection } from './lib/citylord.mjs';
 import { debtLine, mergeRulesSection } from './lib/rules.mjs';
 import { placesForOverview } from './lib/world-places.mjs';
 import { autoRoads } from './lib/map-layout.mjs';
-import { applyAgentDelete, applyAgentModel, applyBrowseMkdir, applyChroniclePromote, applyClockPost, applyConfigModel, applyEconomyPost, applyFilePut, applyMapPost, applyMemorySettingsPost, applyPostCreate, applyPostDelete, applyRootConfig, applySchedulePost, buildAgentDetailResponse, buildAgentStatusResponse, buildAgentWorldResponse, buildAlbumResponse, buildAuditResponse, buildBrowseResponse, buildCheckpointResponse, buildChroniclePostResponse, buildChronicleRefResponse, buildChronicleResponse, buildClockGetResponse, buildConfigPayload, buildDiaryResponse, buildEconomyResponse, buildFileGetResponse, buildHealthPayload, buildMapGetResponse, buildMemorySettingsResponse, buildModelsPayload, buildPromptResponse, buildPromptTurnResponse, buildRosterRouteResponse, buildScheduleResponse, buildServicesResponse, buildSessionHealthResponse, buildTimeResponse, buildWatchResponse, buildWorldResponse, buildWorldsResponse, handleAgentSay, handleAgentStop, handleAgentWake, handleChronicleRun, handleClockRun, handlePersona, handleScheduleRun, handleServiceToggle, handleWatchPost, handleWatchWake, handleWorldStart, handleWorldStop, invokePhotoGet } from './routes.mjs';
+import { applyAgentDelete, applyAgentModel, applyBrowseMkdir, applyChroniclePromote, applyClockPost, applyConfigModel, applyEconomyPost, applyFilePut, applyMapPost, applyMemorySettingsPost, applyPostCreate, applyPostDelete, applyRootConfig, applySchedulePost, buildAgentDetailResponse, buildAgentStatusResponse, buildAgentWorldResponse, buildAlbumResponse, buildAuditResponse, buildBrowseResponse, buildCheckpointResponse, buildChroniclePostResponse, buildChronicleRefResponse, buildChronicleResponse, buildClockGetResponse, buildConfigPayload, buildDiaryResponse, buildEconomyResponse, buildFileGetResponse, buildHealthPayload, buildMapGetResponse, buildMemorySettingsResponse, buildModelsPayload, buildPromptResponse, buildPromptTurnResponse, buildRosterRouteResponse, buildScheduleResponse, buildServicesResponse, buildSessionHealthResponse, buildTimeResponse, buildWatchResponse, buildWorldResponse, buildWorldsResponse, handleAgentSay, handleAgentSession, handleAgentStop, handleAgentWake, handleChronicleRun, handleClockRun, handlePersona, handleScheduleRun, handleServiceToggle, handleWatchPost, handleWatchWake, handleWorldStart, handleWorldStop, invokePhotoGet } from './routes.mjs';
 import { externalChannel, primaryAgentOf } from './lib/primary.mjs';
 import {
     SUMMARY_KINDS, buildTurnFacts, packForPrompt, readSummaryForPrompt, renderTurnSummary,
@@ -5362,76 +5362,14 @@ export function apply(ctx) {
                         sendJson(res, 400, { error: 'BAD_JSON' });
                         return;
                     }
-                    const targetWorld = String(body.world ?? 'default').trim();
-                    const targetAgent = String(body.agent ?? '').trim();
-                    if (!validId(targetWorld) || !validId(targetAgent)) {
-                        sendJson(res, 400, { error: 'BAD_ID' });
-                        return;
-                    }
-                    const home = agentDir(targetWorld, targetAgent);
-                    if (!existsSync(layoutHomeFile(baseRoot(), targetWorld, targetAgent, 'agent.json'))) {
-                        sendJson(res, 404, { error: 'NOT_FOUND', message: '没有这个角色' });
-                        return;
-                    }
-                    const metaFile = layoutHomeFile(baseRoot(), targetWorld, targetAgent, 'agent.json');
-                    const meta = readJson(metaFile) ?? { id: targetAgent, name: targetAgent };
-                    // 已经有能用会话：只叫醒她，不再开新会话（否则每点一次「再唤醒」就多一个）
-                    const existing = await sessionStatus(ctx, home, meta);
-                    if (existing.valid && existing.id) {
-                        const wake = await wakeAgent(ctx, existing.id, WAKE_TEXT);
-                        sendJson(res, 200, {
-                            ok: wake.ok,
-                            agent: targetAgent,
-                            workspace: layoutWorkspaceDir(baseRoot(), world, agent),
-                            workspaceId: meta.workspaceId,
-                            sessionId: existing.id,
-                            reused: true,
-                            woke: wake.ok,
-                            wakeEvents: wake.events,
-                            error: wake.ok ? undefined : wake.error,
-                        });
-                        return;
-                    }
-                    let workspaceId = meta.workspaceId;
-                    let sessionId;
-                    let woke = false;
-                    let wakeError;
-                    let wakeEvents;
-                    let failure;
-                    try {
-                        const createdSession = await createAgentSession(ctx, home, meta.name || targetAgent, 'zawaluduo', meta.model);
-                        workspaceId = workspaceId || createdSession.workspaceId;
-                        sessionId = createdSession.sessionId;
-                        if (sessionId) {
-                            const wake = await wakeAgent(ctx, sessionId, WAKE_TEXT);
-                            woke = wake.ok;
-                            wakeError = wake.ok ? undefined : wake.error;
-                            wakeEvents = wake.events;
-                        }
-                        writeFileSync(metaFile, JSON.stringify({
-                            ...meta, workspaceId,
-                            sessionId: sessionId || meta.sessionId,
-                            woke: woke || meta.woke,
-                            wokeAt: woke ? new Date().toISOString() : meta.wokeAt,
-                            wakeError,
-                            wakeEvents,
-                        }, null, 2) + '\n');
-                    }
-                    catch (error) {
-                        failure = String(error.message || error);
-                    }
-                    sendJson(res, sessionId ? 201 : 500, {
-                        ok: Boolean(sessionId),
-                        agent: targetAgent,
-                        workspace: layoutWorkspaceDir(baseRoot(), world, agent),
-                        workspaceId,
-                        sessionId,
-                        woke,
-                        wakeEvents,
-                        error: failure,
+                    const result = await handleAgentSession({
+                        body, baseRoot, validId, agentDir, existsSync, layoutHomeFile, readJson, sessionStatus, ctx, wakeAgent, WAKE_TEXT,
+                        layoutWorkspaceDir, world, agent, createAgentSession, writeFileSync,
                     });
+                    sendJson(res, result.status, result.body);
                     return;
                 }
+
                 if (path === '/agents' && method === 'POST') {
                     if (!baseRoot()) {
                         sendJson(res, 409, { error: 'CONFIG_REQUIRED', message: '请先指定世界根目录' });
