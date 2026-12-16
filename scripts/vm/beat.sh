@@ -17,6 +17,7 @@ cd "$(dirname "$0")"
 
 MINUTES="${BEAT_IN_MINUTES:-3}"
 SETTINGS="$ROOT/settings.json"
+WORLD_SETTINGS="$ROOT/worlds/$WORLD/settings.json"
 BACKUP="/tmp/dsh-settings-backup.json"
 
 login || exit 1
@@ -38,6 +39,17 @@ PY
 
 restore() {
     cp "$BACKUP" "$SETTINGS" 2>/dev/null || true
+    # runSlot 成功开拍时会把临时节奏同步进 <world>/settings.json 的 beatTimes；
+    # 只还原根 settings 会留下 4 拍，下一轮二阶验收会误报「不是一天 3 拍」。
+    python3 - "$BACKUP" "$WORLD_SETTINGS" <<'PY' 2>/dev/null || true
+import json, sys
+orig = json.load(open(sys.argv[1]))
+path = sys.argv[2]
+world = json.load(open(path))
+times = (orig.get('schedule') or {}).get('times') or ['08:00', '12:30', '19:00']
+world['beatTimes'] = sorted(times)
+json.dump(world, open(path, 'w'), ensure_ascii=False, indent=2)
+PY
     echo "== 已还原节奏表"
 }
 trap restore EXIT

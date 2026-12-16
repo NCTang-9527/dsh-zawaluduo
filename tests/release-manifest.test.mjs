@@ -121,3 +121,12 @@ test('T58/旧 VM profile 升级：旧包名依赖/bundles/lock 迁到 console，
     }
     finally { rmSync(dir, { recursive: true, force: true }); }
 });
+
+test('T2.5/付费拍验收：必须等真实 ran/dead-letter 与 endedAt，并在还原根节奏时同步还原 world.beatTimes', () => {
+    const script = readFileSync(join(REPO, 'scripts/vm/beat.sh'), 'utf8');
+    assert.match(script, /WORLD_SETTINGS="\$ROOT\/worlds\/\$WORLD\/settings\.json"/);
+    assert.match(script, /world\['beatTimes'\] = sorted\(times\)/);
+    assert.match(script, /if \[ -z "\$DONE" \]; then/);
+    assert.match(script, /s in \('ran','dead-letter'\)/);
+    assert.match(script, /and entries:/);
+});
