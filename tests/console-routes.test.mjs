@@ -1,4 +1,4 @@
-﻿/**
+/**
  * T57 控制台 handler 抽取起步：直接单测已抽到 plugin/routes.mjs 的纯 payload 构建器。
  * 覆盖 /health、GET /models、GET /config 三路；依赖全部注入，不需要 DSH。
  */
@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import { join } from 'node:path';
 
 import {
-    applyAgentModel, applyBrowseMkdir, applyConfigModel, applyMapPost, applyMemorySettingsPost, applyPostCreate, applyPostDelete, applyRootConfig, buildAgentStatusResponse, buildAgentWorldResponse, buildAlbumResponse, buildAuditResponse, buildBrowseResponse, buildCheckpointResponse, buildChroniclePostResponse, buildChronicleRefResponse, buildChronicleResponse, buildConfigPayload, buildDiaryResponse, buildEconomyResponse, buildHealthPayload, buildMapGetResponse, buildMemorySettingsResponse, buildModelsPayload, buildRosterRouteResponse, buildScheduleResponse, buildServicesResponse, buildSessionHealthResponse, buildTimeResponse, buildWatchResponse, buildWorldResponse, buildWorldsResponse, handleClockRun, invokePhotoGet,
+    applyAgentModel, applyBrowseMkdir, applyConfigModel, applyMapPost, applyMemorySettingsPost, applyPostCreate, applyPostDelete, applyRootConfig, applySchedulePost, buildAgentStatusResponse, buildAgentWorldResponse, buildAlbumResponse, buildAuditResponse, buildBrowseResponse, buildCheckpointResponse, buildChroniclePostResponse, buildChronicleRefResponse, buildChronicleResponse, buildConfigPayload, buildDiaryResponse, buildEconomyResponse, buildHealthPayload, buildMapGetResponse, buildMemorySettingsResponse, buildModelsPayload, buildRosterRouteResponse, buildScheduleResponse, buildServicesResponse, buildSessionHealthResponse, buildTimeResponse, buildWatchResponse, buildWorldResponse, buildWorldsResponse, handleAgentSay, handleClockRun, handleScheduleRun, invokePhotoGet,
 } from '../plugin/routes.mjs';
 
 const NOW = Date.parse('2026-12-15T12:00:00Z');
@@ -938,4 +938,77 @@ test('T57 GET /browse：resolve 抛错→400 BAD_PATH；读目录失败→400 UN
     assert.equal(r.status, 400);
     assert.equal(r.body.error, 'UNREADABLE');
     assert.match(r.body.message, /\/configured/);
+});
+
+function schedulePostDeps(overrides = {}) {
+    const saved = [];
+    const files = [];
+    return {
+        saved, files,
+        deps: {
+            body: { enabled: false, times: ['08:00', '20:00'], dailyBudget: 2 },
+            timePattern: /^([01]\d|2[0-3]):[0-5]\d$/,
+            readJsonSafe: () => ({ dailyBudget: 9, other: 'keep' }),
+            settingsFile: () => '/settings.json', writeFileSync: (file, text, enc) => files.push({ file, text, enc }),
+            saveSchedule: (patch) => saved.push(patch), ...overrides,
+        },
+    };
+}
+
+test('T57 POST /schedule：enabled 非布尔 / times 非1–6个HH:MM → 400 BAD_SCHEDULE，不保存', () => {
+    for (const body of [{ enabled: 'yes' }, { times: [] }, { times: ['8:00'] }, { times: ['08:00', '09:00', '10:00', '11:00', '12:00', '13:00', '14:00'] }]) {
+        const { deps, saved, files } = schedulePostDeps({ body });
+        const result = applySchedulePost(deps);
+        assert.equal(result.status, 400);
+        assert.equal(result.body.error, 'BAD_SCHEDULE');
+        assert.equal(saved.length + files.length, 0);
+    }
+});
+
+test('T57 POST /schedule：合法 patch 保存 enabled/times；dailyBudget 数字写 settings 保留其他键', () => {
+    const { deps, saved, files } = schedulePostDeps();
+    assert.deepEqual(applySchedulePost(deps), { status: 200, body: { ok: true } });
+    assert.deepEqual(saved, [{ enabled: false, times: ['08:00', '20:00'] }]);
+    assert.equal(files.length, 1);
+    assert.deepEqual(JSON.parse(files[0].text), { dailyBudget: 2, other: 'keep' });
+});
+
+test('T57 POST /schedule：dailyBudget null/空串删除键；只给 dailyBudget 时不调用 saveSchedule', () => {
+    for (const value of [null, '']) {
+        const { deps, saved, files } = schedulePostDeps({ body: { dailyBudget: value } });
+        applySchedulePost(deps);
+        assert.ok(!('dailyBudget' in JSON.parse(files[0].text)));
+        assert.equal(saved.length, 0);
+    }
+});
+
+test('T57 POST /agent-say：无根409；非法输入400；成功200/失败409，正文 trim+截2000并 waitMs:0', async () => {
+    const calls = [];
+    const base = { baseRoot: () => '/root', body: { world: 'w1', agent: 'alice', text: '  你好  ' }, validId: (v) => /^[\w.-]+$/.test(v), runUserTurn: async (...args) => { calls.push(args); return { ok: true, reply: '嗯' }; }, ctx: { m: 1 } };
+    assert.equal((await handleAgentSay({ ...base, baseRoot: () => '' })).status, 409);
+    assert.equal((await handleAgentSay({ ...base, body: { world: 'w1', agent: 'alice', text: '  ' } })).status, 400);
+    assert.equal(calls.length, 0);
+    const ok = await handleAgentSay(base);
+    assert.deepEqual(ok, { status: 200, body: { ok: true, reply: '嗯' } });
+    assert.deepEqual(calls[0], [{ m: 1 }, 'w1', 'alice', '你好', { waitMs: 0 }]);
+    const long = await handleAgentSay({ ...base, body: { world: 'w1', agent: 'alice', text: 'x'.repeat(2500) }, runUserTurn: async (...args) => { calls.push(args); return { ok: true }; } });
+    assert.equal(long.status, 200);
+    assert.equal(calls[1][3].length, 2000);
+    const fail = await handleAgentSay({ ...base, runUserTurn: async () => ({ ok: false, error: 'BUSY' }) });
+    assert.deepEqual(fail, { status: 409, body: { ok: false, error: 'BUSY' } });
+});
+
+test('T57 POST /schedule/run：缺 agent→400 AGENT_REQUIRED；传 manual/kind/agent/quota；配额或无人→409，其余200', async () => {
+    const calls = [];
+    const base = { validId: (v) => /^[\w.-]+$/.test(v), runSlot: async (...args) => { calls.push(args); return { results: [{ agent: 'alice', ok: true }] }; }, ctx: { m: 1 } };
+    const bad = await handleScheduleRun({ ...base, body: {} });
+    assert.equal(bad.status, 400);
+    assert.equal(bad.body.error, 'AGENT_REQUIRED');
+    const ok = await handleScheduleRun({ ...base, body: { agent: 'alice', quota: 2 } });
+    assert.equal(ok.status, 200);
+    assert.deepEqual(calls[0], [{ m: 1 }, 'manual', { kind: 'manual', agent: 'alice', quota: 2 }]);
+    const quota = await handleScheduleRun({ ...base, body: { agent: 'alice' }, runSlot: async () => ({ results: [{ agent: 'alice', error: 'MANUAL_QUOTA' }] }) });
+    assert.equal(quota.status, 409);
+    const noAgent = await handleScheduleRun({ ...base, body: { agent: 'alice' }, runSlot: async () => ({ results: [{ agent: 'alice', error: 'NO_SUCH_AGENT' }] }) });
+    assert.equal(noAgent.status, 409);
 });

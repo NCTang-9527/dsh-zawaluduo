@@ -58,7 +58,7 @@ import { mergeCityLordSection } from './lib/citylord.mjs';
 import { debtLine, mergeRulesSection } from './lib/rules.mjs';
 import { placesForOverview } from './lib/world-places.mjs';
 import { autoRoads } from './lib/map-layout.mjs';
-import { applyAgentModel, applyBrowseMkdir, applyConfigModel, applyMapPost, applyMemorySettingsPost, applyPostCreate, applyPostDelete, applyRootConfig, buildAgentStatusResponse, buildAgentWorldResponse, buildAlbumResponse, buildAuditResponse, buildBrowseResponse, buildCheckpointResponse, buildChroniclePostResponse, buildChronicleRefResponse, buildChronicleResponse, buildConfigPayload, buildDiaryResponse, buildEconomyResponse, buildHealthPayload, buildMapGetResponse, buildMemorySettingsResponse, buildModelsPayload, buildRosterRouteResponse, buildScheduleResponse, buildServicesResponse, buildSessionHealthResponse, buildTimeResponse, buildWatchResponse, buildWorldResponse, buildWorldsResponse, handleClockRun, invokePhotoGet } from './routes.mjs';
+import { applyAgentModel, applyBrowseMkdir, applyConfigModel, applyMapPost, applyMemorySettingsPost, applyPostCreate, applyPostDelete, applyRootConfig, applySchedulePost, buildAgentStatusResponse, buildAgentWorldResponse, buildAlbumResponse, buildAuditResponse, buildBrowseResponse, buildCheckpointResponse, buildChroniclePostResponse, buildChronicleRefResponse, buildChronicleResponse, buildConfigPayload, buildDiaryResponse, buildEconomyResponse, buildHealthPayload, buildMapGetResponse, buildMemorySettingsResponse, buildModelsPayload, buildRosterRouteResponse, buildScheduleResponse, buildServicesResponse, buildSessionHealthResponse, buildTimeResponse, buildWatchResponse, buildWorldResponse, buildWorldsResponse, handleAgentSay, handleClockRun, handleScheduleRun, invokePhotoGet } from './routes.mjs';
 import { externalChannel, primaryAgentOf } from './lib/primary.mjs';
 import {
     SUMMARY_KINDS, buildTurnFacts, packForPrompt, readSummaryForPrompt, renderTurnSummary,
@@ -5159,33 +5159,8 @@ export function apply(ctx) {
                         sendJson(res, 400, { error: 'BAD_JSON' });
                         return;
                     }
-                    const patch = {};
-                    if (body.enabled !== undefined) {
-                        if (typeof body.enabled !== 'boolean') {
-                            sendJson(res, 400, { error: 'BAD_SCHEDULE', message: 'enabled 必须是布尔值' });
-                            return;
-                        }
-                        patch.enabled = body.enabled;
-                    }
-                    if (body.times !== undefined) {
-                        if (!Array.isArray(body.times) || !body.times.length || body.times.length > 6
-                            || body.times.some((t) => typeof t !== 'string' || !CLOCK_TIME.test(t))) {
-                            sendJson(res, 400, { error: 'BAD_SCHEDULE', message: 'times 是 1–6 个 HH:MM' });
-                            return;
-                        }
-                        patch.times = body.times;
-                    }
-                    if (body.dailyBudget !== undefined) {
-                        const raw = readJsonSafe(settingsFile()) ?? {};
-                        if (body.dailyBudget === null || body.dailyBudget === '')
-                            delete raw.dailyBudget;
-                        else
-                            raw.dailyBudget = Number(body.dailyBudget);
-                        writeFileSync(settingsFile(), JSON.stringify(raw, null, 2) + '\n', 'utf8');
-                    }
-                    if (Object.keys(patch).length)
-                        saveSchedule(patch);
-                    sendJson(res, 200, { ok: true });
+                    const result = applySchedulePost({ body, timePattern: CLOCK_TIME, readJsonSafe, settingsFile, writeFileSync, saveSchedule });
+                    sendJson(res, result.status, result.body);
                     return;
                 }
                 /**
@@ -5202,22 +5177,8 @@ export function apply(ctx) {
                         body = await readBody(req);
                     }
                     catch { /* 空 body 也算合法，留给下面报缺 agent */ }
-                    const target = String(body.agent ?? '').trim();
-                    if (!validId(target)) {
-                        sendJson(res, 400, {
-                            error: 'AGENT_REQUIRED',
-                            message: '城主小钟要指定 agent（单人手动一轮）',
-                        });
-                        return;
-                    }
-                    const result = await runSlot(ctx, 'manual', {
-                        kind: 'manual',
-                        agent: target,
-                        quota: body.quota,
-                    });
-                    // 配额用完 / 没有这个人，都不是 500，是「这一轮没跑成」
-                    const failed = (result.results ?? []).find((item) => item.error === 'MANUAL_QUOTA' || item.error === 'NO_SUCH_AGENT');
-                    sendJson(res, failed ? 409 : 200, result);
+                    const handled = await handleScheduleRun({ body, validId, runSlot, ctx });
+                    sendJson(res, handled.status, handled.body);
                     return;
                 }
                 /**
@@ -5242,15 +5203,8 @@ export function apply(ctx) {
                         sendJson(res, 400, { error: 'BAD_JSON' });
                         return;
                     }
-                    const targetWorld = String(body.world ?? 'default').trim();
-                    const targetAgent = String(body.agent ?? '').trim();
-                    const text = typeof body.text === 'string' ? body.text.trim() : '';
-                    if (!validId(targetWorld) || !validId(targetAgent) || !text) {
-                        sendJson(res, 400, { error: 'BAD_INPUT', message: '要 world、agent 和 text' });
-                        return;
-                    }
-                    const result = await runUserTurn(ctx, targetWorld, targetAgent, text.slice(0, 2000), { waitMs: 0 });
-                    sendJson(res, result.ok ? 200 : 409, result);
+                    const result = await handleAgentSay({ baseRoot, body, validId, runUserTurn, ctx });
+                    sendJson(res, result.status, result.body);
                     return;
                 }
                 if (path === '/agent-world' && method === 'GET') {

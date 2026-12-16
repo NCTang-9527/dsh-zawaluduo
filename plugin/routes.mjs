@@ -690,6 +690,56 @@ export function buildBrowseResponse({
     };
 }
 
+/** POST /schedule：enabled/times 校验进 patch 保存；dailyBudget 直接改 settings.json（null/'' 删除）。 */
+export function applySchedulePost({ body, timePattern, readJsonSafe, settingsFile, writeFileSync, saveSchedule }) {
+    const patch = {};
+    if (body.enabled !== undefined) {
+        if (typeof body.enabled !== 'boolean')
+            return { status: 400, body: { error: 'BAD_SCHEDULE', message: 'enabled 必须是布尔值' } };
+        patch.enabled = body.enabled;
+    }
+    if (body.times !== undefined) {
+        if (!Array.isArray(body.times) || !body.times.length || body.times.length > 6
+            || body.times.some((t) => typeof t !== 'string' || !timePattern.test(t)))
+            return { status: 400, body: { error: 'BAD_SCHEDULE', message: 'times 是 1–6 个 HH:MM' } };
+        patch.times = body.times;
+    }
+    if (body.dailyBudget !== undefined) {
+        const raw = readJsonSafe(settingsFile()) ?? {};
+        if (body.dailyBudget === null || body.dailyBudget === '')
+            delete raw.dailyBudget;
+        else
+            raw.dailyBudget = Number(body.dailyBudget);
+        writeFileSync(settingsFile(), JSON.stringify(raw, null, 2) + '\n', 'utf8');
+    }
+    if (Object.keys(patch).length)
+        saveSchedule(patch);
+    return { status: 200, body: { ok: true } };
+}
+
+/** POST /agent-say：校验 world/agent/text，跑一个 waitMs:0 的用户回合；ok→200否则409。 */
+export async function handleAgentSay({ baseRoot, body, validId, runUserTurn, ctx }) {
+    if (!baseRoot())
+        return { status: 409, body: { error: 'CONFIG_REQUIRED' } };
+    const targetWorld = String(body.world ?? 'default').trim();
+    const targetAgent = String(body.agent ?? '').trim();
+    const text = typeof body.text === 'string' ? body.text.trim() : '';
+    if (!validId(targetWorld) || !validId(targetAgent) || !text)
+        return { status: 400, body: { error: 'BAD_INPUT', message: '要 world、agent 和 text' } };
+    const result = await runUserTurn(ctx, targetWorld, targetAgent, text.slice(0, 2000), { waitMs: 0 });
+    return { status: result.ok ? 200 : 409, body: result };
+}
+
+/** POST /schedule/run：手动城主小钟；agent 必填；配额/无此人映射 409，其余 200。 */
+export async function handleScheduleRun({ body, validId, runSlot, ctx }) {
+    const target = String(body?.agent ?? '').trim();
+    if (!validId(target))
+        return { status: 400, body: { error: 'AGENT_REQUIRED', message: '城主小钟要指定 agent（单人手动一轮）' } };
+    const result = await runSlot(ctx, 'manual', { kind: 'manual', agent: target, quota: body.quota });
+    const failed = (result.results ?? []).find((item) => item.error === 'MANUAL_QUOTA' || item.error === 'NO_SUCH_AGENT');
+    return { status: failed ? 409 : 200, body: result };
+}
+
 /** GET /photo：二进制/图片由 servePhoto 直接写响应；抽出仅为记录调用并便于单测路由参数。 */
 export function invokePhotoGet({ req, res, world, scope, agent, filePath, servePhoto }) {
     servePhoto(req, res, world, scope, agent, filePath);
