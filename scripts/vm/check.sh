@@ -70,7 +70,20 @@ if [ -d "$ROOT/worlds/$WORLD/homes/$FIRST_ID/turns" ] \
     #   - 世界的今天有、宿主今天没有 → 断言「两边日期不一致」，并说明这是跨时区的预期行为。
     HOST_TODAY="$(date +%F)"
     if ls "$ROOT/worlds/$WORLD/homes/$FIRST_ID/turns/$HOST_TODAY-"*.md >/dev/null 2>&1; then
-        assert_has "带【你上一轮】" "$PROMPT" '【你上一轮】'
+        # T4.1 会故意过滤「这一轮你没做什么」的空回合摘要；付费拍里居民可能整轮 wait/end。
+        # 只有今天至少有一份非空摘要时才应该要求提示词带【你上一轮】。
+        INJECTABLE=0
+        for SUMMARY_FILE in "$ROOT/worlds/$WORLD/homes/$FIRST_ID/turns/$HOST_TODAY-"*.md; do
+            if [ -f "$SUMMARY_FILE" ] && ! sed -n '2p' "$SUMMARY_FILE" | grep -q '^这一轮你没做什么'; then
+                INJECTABLE=1
+                break
+            fi
+        done
+        if [ "$INJECTABLE" = "1" ]; then
+            assert_has "带【你上一轮】" "$PROMPT" '【你上一轮】'
+        else
+            ok "今天只有空回合摘要（这一轮你没做什么），T4.1 不注入；跳过得带上【你上一轮】的断言"
+        fi
     else
         ok "世界今天（$WORLD_TODAY）有摘要，但宿主今天（$HOST_TODAY）没有：跨时区预期，跳过得带上【你上一轮】的断言"
     fi

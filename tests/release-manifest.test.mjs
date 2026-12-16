@@ -130,3 +130,11 @@ test('T2.5/付费拍验收：必须等真实 ran/dead-letter 与 endedAt，并�
     assert.match(script, /s in \('ran','dead-letter'\)/);
     assert.match(script, /and entries:/);
 });
+
+test('T4.1/VM 验收：只有非空回合摘要才要求【你上一轮】，整轮 wait 的空摘要按产品规则不注入', () => {
+    const script = readFileSync(join(REPO, 'scripts/vm/check.sh'), 'utf8');
+    assert.match(script, /INJECTABLE=0/);
+    assert.match(script, /grep -q '\^这一轮你没做什么'/);
+    assert.match(script, /if \[ "\$INJECTABLE" = "1" \]; then/);
+    assert.match(script, /今天只有空回合摘要（这一轮你没做什么），T4\.1 不注入/);
+});
