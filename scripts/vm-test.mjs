@@ -43,8 +43,12 @@ const SKIP_PUSH = args.has('--skip-push');
 const BEAT = args.has('--beat');
 const TESTS_ONLY = args.has('--tests-only');
 
-/** 推上去的源码目录（不含 data/、node_modules、.git）。 */
-const PUSH_PATHS = ['plugin', 'gateway', 'agent', 'server', 'tests', 'scripts', 'package.json'];
+/**
+ * 推上去的源码/验收输入（不含 data/、node_modules、.git）。
+ * docs、CHANGELOG、moments、README/LICENSE 也是 VM 单测的输入：release-manifest /
+ * 历史文档契约会读它们；漏推会让本地 703 全绿、VM 却因旧文档失败。
+ */
+const PUSH_PATHS = ['plugin', 'gateway', 'agent', 'moments', 'server', 'tests', 'scripts', 'docs', 'package.json', 'README.md', 'CHANGELOG.md', 'LICENSE'];
 
 const steps = [];
 let failed = 0;

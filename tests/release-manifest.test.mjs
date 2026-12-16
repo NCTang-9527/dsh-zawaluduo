@@ -80,3 +80,13 @@ test('T58 发布清单：docs/13 §9 八项全部勾选，不再残留旧 195/56
     assert.match(section, /v0\.1\.0/);
     assert.ok(!/195 例）/.test(section.replace('旧清单「195 例」已过时', '')), '不能再用旧数字当当前基线');
 });
+
+test('T58/VM 验收输入：vm-test 推送包含 docs/CHANGELOG/moments，避免 VM 因旧文档假红', () => {
+    const script = readFileSync(join(REPO, 'scripts/vm-test.mjs'), 'utf8');
+    const match = /const PUSH_PATHS = \[([^\]]+)\];/.exec(script);
+    assert.ok(match, '应能读到 PUSH_PATHS');
+    const pushed = [...match[1].matchAll(/'([^']+)'/g)].map((m) => m[1]);
+    for (const rel of ['plugin', 'gateway', 'agent', 'moments', 'server', 'tests', 'scripts', 'docs', 'package.json', 'README.md', 'CHANGELOG.md', 'LICENSE'])
+        assert.ok(pushed.includes(rel), `VM 推送应包含 ${rel}`);
+    assert.ok(!pushed.some((rel) => rel === 'data' || rel === 'node_modules' || rel === '.git'));
+});
