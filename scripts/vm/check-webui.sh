@@ -20,5 +20,5 @@ assert_has "控制台客户端 bundle 已挂到 WebUI" "$page" "dsh-zawaluduo-co
 # `dsh-zawaluduo`，于是 bundle 200 但侧栏不出现 THE WORLD。必须验证模块注册 id。
 bundle_path="$(printf '%s' "$page" | grep -o 'href="[^"]*dsh-zawaluduo-console/client.js[^"]*"' | head -1 | sed 's/^href="//;s/"$//;s/&amp;/\&/g')"
 bundle="$(curl -sS -b "$JAR" "$VM_BASE/$bundle_path")"
-assert_has "客户端 bundle 以新包名注册 ModuleLoader id" "$bundle" 'id:`dsh-zawaluduo-console`'
+assert_has "客户端 bundle 以新包名注册 ModuleLoader id" "$bundle" "id: 'dsh-zawaluduo-console'"
 summary
