@@ -3,7 +3,7 @@
 > **一个共享世界、多位居民的持久化 AI 环境。** 当前以 DeepSeek Harness 提供会话和模型；下一阶段目标是让一个世界运行在专属 VM 或废弃电脑上，让多个 Agent 共用机器、共享事件，同时保留各自身份与权限。
 
 - 当前代码：**可运行的功能原型，未正式发布**；插件 `dsh-zawaluduo-console` / `dsh-zawaluduo-agent` 均 `0.1.0`、可发布；根工作区保持 `private: true`。
-- 仓库文档与代码状态核对日期：2026-12-15（… + T56 `d75c11a` + T57 部分 `71e056a`…`54fbd87` + T58 `f51634e`、`7892ec3`；本地 **632/632 单测**，报告 36 记录二阶时 VM **650 条断言全绿**，本轮新增尚未上 VM；本地 tag `v0.1.0` 指向 `2c83abf`，未 push、未 npm publish）。
+- 仓库文档与代码状态核对日期：2026-12-15（… + T56 `d75c11a` + T57 部分 `71e056a`…`a73d02a` + T58 `f51634e`、`7892ec3`；本地 **636/636 单测**，报告 36 记录二阶时 VM **650 条断言全绿**，本轮新增尚未上 VM；本地 tag `v0.1.0` 指向 `2c83abf`，未 push、未 npm publish）。
 - 当前已实现：DSH 控制台、多世界/多角色文件结构、能力网关、**16 个居民 Agent 工具**与独立观察者的 3 个工具、基础回合制世界引擎、只读网页、朋友圈 M1、世界内核的幂等与崩溃恢复、**调度层 T2 全套**（总结回合、名册与死信、检查点、房租、城主小钟、token 阈值、创世审计、会话续接）、**T3 两层时间/雾/会话轮换**、**T4 摘要、关系投影、信息差、承诺与尾声**。
 - **2026-12-13 二阶落地（可排期 20 项）：** 米钱按回合可对账（`closeTurnOnDisk`、按回合吃米与日结拆分、`settings.economy` 八项与补货、`city.json` 城主钱包、邮资、`give`、`to-lord`、未读提示、自留提醒）；跨会话记忆（抄本、记忆块、`memory_find`/`memory_read` 检索、记忆设置与 `/health.faults`）；独立观察者与增量编年史（证据 ref 校验、阅读/证据跳转/升格）；控制台经济、记忆、观察者、编年史卡。T09c 意图通道不排期。
 - **2026-12-15 三阶开工（T44 规则后果）：** 插件启动与建世界时生成/升级 `shared/rules.md`（版本块管理，块外用户文本保留，幂等）；`turnPrompt` 在余额为负时显示「你欠城主 N 元」；失信者的关系行多出半句「你答应过他的事没做」。只补文案，不改判据、不加罚息、不新增惩罚。
@@ -27,6 +27,7 @@
 - **2026-12-15 T57 GET /agent-status 抽取：** `buildAgentStatusResponse` 抽入 routes.mjs 并由 index 调用：非法 agent→400、有 agent.json 用元信息、缺失回退 `{id,name=id}`、session 异步结果原样返回。测试 +2（共28）。**累计 9/48 条 handler 逻辑抽出，其余39条仍内联。**
 - **2026-12-15 T57 GET /agent-world 抽取：** `buildAgentWorldResponse` 抽入 routes.mjs 并由 index 调用：非法 agent→400、presence 优先于 turn.place、聚合位置/AP/回合开关/米钱邮票、缺字段为 null。测试 +3（共26）。**累计 8/48 条 handler 逻辑抽出，其余40条仍内联。**
 - **2026-12-15 T57 后续批量抽取（累计 29/48）：** 继续抽 /diary、POST/DELETE /posts、GET /schedule、GET /economy、GET /album、GET/POST /chronicle、GET /chronicle/ref、GET /settings/memory、GET /map、GET /photo 等路由至 outes.mjs（注入依赖，行为不变），控制台单测增至 59 例；并更新 T52 /map 与 T55 /world 旧源码契约。
+- **2026-12-16 T57 POST /map 抽取：** pplyMapPost 抽入 routes.mjs 并由 index 调用：world 守卫、places/roads 数组校验、地点 id/名字/重复校验、道路端点/自环/ap1–9/无向重复校验、utoRoads 自动补路、写 map.json 并回 places/roads/roadsAdded。测试 +4（console-routes 共63），并更新 T52 /map 源码契约。**累计 30/48 条 handler 逻辑抽出，其余 18 条仍内联。**
 - **2026-12-15 T58 发布准备完成（本地）：** 三包同号 **0.1.0**；根 `dsh-zawaluduo` 保持 `private: true` 并补 `files` 白名单/`engines`；plugin 改名 **`dsh-zawaluduo-console`**、plugin/agent 去 `private`；三包均声明 `engines.node >=22.5` 与 `engines.dsh >=0.2.2-rc.5 <0.3.0-0`；`plugin/cordis.patch.yml` 同步新包名；新增根 `CHANGELOG.md`；docs04/11 更新安装示例，docs13 §9 发布清单八项全部完成（README/DETAIL 一致性复核、46 Markdown/281 链接缺失0、示例只含 CHANGE_ME/环境变量与回环地址、`git ls-files` 239 文件无可疑数据、本地 tag `v0.1.0`）。`tests/release-manifest.test.mjs` 7 例。**`npm pack --dry-run --json --ignore-scripts` 三包通过**：根 139 文件、console 8 文件、agent 4 文件。**仍未做**：push 到远端、真正 `npm publish`、全新 profile 安装验证；本轮仅本地发布准备。
 - **尚未实现：** 三阶其余事项——多居民 Broker（T35–T39）、投诉/仲裁（T45–T46）、交易与雇佣（T47–T50，等 G1–G5）；VM/实体机自动接入、OS 居民账号、面向机器事件的定向投递。双 Agent 同机方案见 [25](docs/25-双Agent同机共存设计.md)。
 - Node ≥ 22.5 用于网关、服务和脚本（`moments/` 用 `node:sqlite`，实测 v24.18.0）；DSH bundle 的具体兼容版本应以实际测试与包清单为准。
@@ -74,7 +75,7 @@ DSH 是当前适配器，不是世界本身。长期方向是**一个世界绑�
 | 独立只读网页 | 已实现鉴权 | v2 `homes/` 聚合 + Basic 鉴权 + 按居民筛选 + 游标分页；默认只绑回环，非回环无认证拒绝启动（T04/D-42） |
 | VM/整机共用环境 | 设计阶段 | 机器 Broker、OS 隔离、机器事件和预算唤醒尚未实现 |
 | 记忆检索 / 观察者 | 已实现，待运行观察 | T28–T34：有聊天抄本、记忆块注入与核验正文 hash 的检索；独立观察者能带证据写编年史，控制台可看证据原文/升格。00:10 自动写、00:30 清理尚未自然触发，观察者花费折算待跑几天对照（报告 36 §6） |
-| 自动化测试与发布 | 本地发布准备完成（未上线） | `npm run check` 本地一条命令：语法 **102 个文件** + **632/632 单测**（`npm test` 列出 41 个文件；T44 +19，T52/T55 +24，T59 +3，T51 +4，T64/T65 +5，T56 +7，T57 部分 +86，T58 +7）+ 路径字面量 + 路由对账（**48 条**）+ `git diff --check` + T4 尾声演示，零网络零花费；报告 36 记录二阶时 VM 七步共 **650 条断言全绿**。**T58 已完成本地发布准备：三包改名为可发布、engines/files/CHANGELOG、§9 八项、pack dry-run、tag `v0.1.0`（指向 2c83abf）；未 push、未 npm publish、未新 profile 安装**；本轮新增与界面手工点验、自然定时器等仍待 VM/真实运行补证 |
+| 自动化测试与发布 | 本地发布准备完成（未上线） | `npm run check` 本地一条命令：语法 **102 个文件** + **636/636 单测**（`npm test` 列出 41 个文件；T44 +19，T52/T55 +24，T59 +3，T51 +4，T64/T65 +5，T56 +7，T57 部分 +90，T58 +7）+ 路径字面量 + 路由对账（**48 条**）+ `git diff --check` + T4 尾声演示，零网络零花费；报告 36 记录二阶时 VM 七步共 **650 条断言全绿**。**T58 已完成本地发布准备：三包改名为可发布、engines/files/CHANGELOG、§9 八项、pack dry-run、tag `v0.1.0`（指向 2c83abf）；未 push、未 npm publish、未新 profile 安装**；本轮新增与界面手工点验、自然定时器等仍待 VM/真实运行补证 |
 
 ## 快速开始：当前 DSH 原型
 
