@@ -3,7 +3,7 @@
 > **一个共享世界、多位居民的持久化 AI 环境。** 当前以 DeepSeek Harness 提供会话和模型；下一阶段目标是让一个世界运行在专属 VM 或废弃电脑上，让多个 Agent 共用机器、共享事件，同时保留各自身份与权限。
 
 - 当前代码：**可运行的功能原型，未正式发布**；插件 `dsh-zawaluduo-console` / `dsh-zawaluduo-agent` 均 `0.1.0`、可发布；根工作区保持 `private: true`。
-- 仓库文档与代码状态核对日期：2026-12-15（… + T56 `d75c11a` + T57 部分 `71e056a`…`0785e33` + T58 `f51634e`、`7892ec3`；本地 **671/671 单测**，报告 36 记录二阶时 VM **650 条断言全绿**，本轮新增尚未上 VM；本地 tag `v0.1.0` 指向 `2c83abf`，未 push、未 npm publish）。
+- 仓库文档与代码状态核对日期：2026-12-15（… + T56 `d75c11a` + T57 部分 `71e056a`…`0785e33` + T58 `f51634e`、`7892ec3`；本地 **673/673 单测**，报告 36 记录二阶时 VM **650 条断言全绿**，本轮新增尚未上 VM；本地 tag `v0.1.0` 指向 `2c83abf`，未 push、未 npm publish）。
 - 当前已实现：DSH 控制台、多世界/多角色文件结构、能力网关、**16 个居民 Agent 工具**与独立观察者的 3 个工具、基础回合制世界引擎、只读网页、朋友圈 M1、世界内核的幂等与崩溃恢复、**调度层 T2 全套**（总结回合、名册与死信、检查点、房租、城主小钟、token 阈值、创世审计、会话续接）、**T3 两层时间/雾/会话轮换**、**T4 摘要、关系投影、信息差、承诺与尾声**。
 - **2026-12-13 二阶落地（可排期 20 项）：** 米钱按回合可对账（`closeTurnOnDisk`、按回合吃米与日结拆分、`settings.economy` 八项与补货、`city.json` 城主钱包、邮资、`give`、`to-lord`、未读提示、自留提醒）；跨会话记忆（抄本、记忆块、`memory_find`/`memory_read` 检索、记忆设置与 `/health.faults`）；独立观察者与增量编年史（证据 ref 校验、阅读/证据跳转/升格）；控制台经济、记忆、观察者、编年史卡。T09c 意图通道不排期。
 - **2026-12-15 三阶开工（T44 规则后果）：** 插件启动与建世界时生成/升级 `shared/rules.md`（版本块管理，块外用户文本保留，幂等）；`turnPrompt` 在余额为负时显示「你欠城主 N 元」；失信者的关系行多出半句「你答应过他的事没做」。只补文案，不改判据、不加罚息、不新增惩罚。
@@ -33,11 +33,12 @@
 - **2026-12-16 T57 POST /watch 抽取：** handleWatchPost 抽入 plugin/routes.mjs 并由 index 调用：无根409、有 sessionId 复用200、新会话创建201并原子写 agent.json、createAgentSession 失败500 WATCH_SESSION_FAILED 并 recordFault。测试 +3（console-routes 共77）。**累计 38/59 条 handler 逻辑抽出，其余 10 条仍内联。**
 - **2026-12-16 T57 GET/PUT /file 抽取：** buildFileGetResponse、applyFilePut 抽入 plugin/routes.mjs 并由 index 调用；覆盖隐藏路径/可新建缺失/读取失败/成功，以及可编辑白名单（只 .md、禁隐藏/diary/space、who.md/prompt.md/world.md/lore 新建）、text 必填、writeText 失败、字节数返回。测试 +4（console-routes 共81）。**累计 40/59 条 handler 逻辑抽出，其余 8 条仍内联。**
 - **2026-12-16 T57 POST /clock 抽取：** applyClockPost 抽入 plugin/routes.mjs 并由 index 调用：enabled/time/prompt/dailyBudget 校验与合并、dailyBudget 变更审计、tokenWorldLimit/AgentLimit 写 settings.tokens 并审计上限字段。测试 +4（console-routes 共85）。**累计 41/59 条 handler 逻辑抽出，其余 7 条仍内联。**
-- **2026-12-16 T57 GET/DELETE /agent 抽取：** `buildAgentDetailResponse`、`applyAgentDelete` 抽入 `plugin/routes.mjs` 并由 index 调用；覆盖非法 agent、confirm 二次确认、删除失败、删除成功审计、详情聚合 meta/session/files/posts/diary/album/photos。测试 +2（console-routes 共87）。**累计 50/59 条路由分支（48 路径）已抽，其余 9 条内联。**
-- **2026-12-16 T57 /persona 抽取：** `handlePersona` 抽入 `plugin/routes.mjs` 并由 index 调用：world/agent 校验、home 不存在404、GET 回六层字段/文本、POST 保存 fields、改名时同步 who.md。测试 +2（console-routes 共89）。**累计 50/59 条路由分支已抽，其余 9 条内联。**
-- **2026-12-16 T57 GET /clock 与 GET /prompt/turn 抽取：** `buildClockGetResponse`、`buildPromptTurnResponse` 抽入 `plugin/routes.mjs` 并由 index 调用；覆盖时钟设置/花费/tokens/模型聚合与预览回合 prompt 组装。测试 +3（console-routes 共92）。**累计 50/59 条路由分支已抽，其余 9 条内联。**
-- **2026-12-16 T57 POST /chronicle/run 与 /chronicle/promote 抽取：** `handleChronicleRun`、`applyChroniclePromote` 抽入 `plugin/routes.mjs` 并由 index 调用；覆盖手动触发/故障记录，以及升格校验、幂等 already、写 shared/lore、创世审计。测试 +3（console-routes 共95）。**累计 50/59 条路由分支已抽，其余 9 条内联。**
-- **2026-12-16 T57 POST /watch/wake 与 /agent-wake 抽取：** `handleWatchWake`、`handleAgentWake` 抽入 `plugin/routes.mjs` 并由 index 调用；覆盖观察者会话/默认提示词/故障记录与 502，以及居民唤醒校验/NO_SESSION/ok·woke·error 透传与 manual/slot 来源。测试 +3（console-routes 共98）。**累计 50/59 条路由分支已抽，其余 9 条内联。**
+- **2026-12-16 T57 GET/DELETE /agent 抽取：** `buildAgentDetailResponse`、`applyAgentDelete` 抽入 `plugin/routes.mjs` 并由 index 调用；覆盖非法 agent、confirm 二次确认、删除失败、删除成功审计、详情聚合 meta/session/files/posts/diary/album/photos。测试 +2（console-routes 共87）。**累计 51/59 条路由分支（48 路径）已抽，其余 8 条内联。**
+- **2026-12-16 T57 /persona 抽取：** `handlePersona` 抽入 `plugin/routes.mjs` 并由 index 调用：world/agent 校验、home 不存在404、GET 回六层字段/文本、POST 保存 fields、改名时同步 who.md。测试 +2（console-routes 共89）。**累计 51/59 条路由分支已抽，其余 8 条内联。**
+- **2026-12-16 T57 GET /clock 与 GET /prompt/turn 抽取：** `buildClockGetResponse`、`buildPromptTurnResponse` 抽入 `plugin/routes.mjs` 并由 index 调用；覆盖时钟设置/花费/tokens/模型聚合与预览回合 prompt 组装。测试 +3（console-routes 共92）。**累计 51/59 条路由分支已抽，其余 8 条内联。**
+- **2026-12-16 T57 POST /chronicle/run 与 /chronicle/promote 抽取：** `handleChronicleRun`、`applyChroniclePromote` 抽入 `plugin/routes.mjs` 并由 index 调用；覆盖手动触发/故障记录，以及升格校验、幂等 already、写 shared/lore、创世审计。测试 +3（console-routes 共95）。**累计 51/59 条路由分支已抽，其余 8 条内联。**
+- **2026-12-16 T57 POST /watch/wake 与 /agent-wake 抽取：** `handleWatchWake`、`handleAgentWake` 抽入 `plugin/routes.mjs` 并由 index 调用；覆盖观察者会话/默认提示词/故障记录与 502，以及居民唤醒校验/NO_SESSION/ok·woke·error 透传与 manual/slot 来源。测试 +3（console-routes 共98）。**累计 51/59 条路由分支已抽，其余 8 条内联。**
+- **2026-12-16 T57 POST /agent-stop 抽取：** `handleAgentStop` 抽入 `plugin/routes.mjs` 并由 index 调用：world/agent 校验、NO_SESSION、resolveAgent 无 agent/cancel→NO_AGENT、成功 cancel({kind:user})+trackState idle+回 sessionId、异常500。测试 +2（console-routes 共100）。**累计 51/59 条路由分支已抽，其余 8 条内联。**
 - **2026-12-15 T58 发布准备完成（本地）：** 三包同号 **0.1.0**；根 `dsh-zawaluduo` 保持 `private: true` 并补 `files` 白名单/`engines`；plugin 改名 **`dsh-zawaluduo-console`**、plugin/agent 去 `private`；三包均声明 `engines.node >=22.5` 与 `engines.dsh >=0.2.2-rc.5 <0.3.0-0`；`plugin/cordis.patch.yml` 同步新包名；新增根 `CHANGELOG.md`；docs04/11 更新安装示例，docs13 §9 发布清单八项全部完成（README/DETAIL 一致性复核、46 Markdown/281 链接缺失0、示例只含 CHANGE_ME/环境变量与回环地址、`git ls-files` 239 文件无可疑数据、本地 tag `v0.1.0`）。`tests/release-manifest.test.mjs` 7 例。**`npm pack --dry-run --json --ignore-scripts` 三包通过**：根 139 文件、console 8 文件、agent 4 文件。**仍未做**：push 到远端、真正 `npm publish`、全新 profile 安装验证；本轮仅本地发布准备。
 - **尚未实现：** 三阶其余事项——多居民 Broker（T35–T39）、投诉/仲裁（T45–T46）、交易与雇佣（T47–T50，等 G1–G5）；VM/实体机自动接入、OS 居民账号、面向机器事件的定向投递。双 Agent 同机方案见 [25](docs/25-双Agent同机共存设计.md)。
 - Node ≥ 22.5 用于网关、服务和脚本（`moments/` 用 `node:sqlite`，实测 v24.18.0）；DSH bundle 的具体兼容版本应以实际测试与包清单为准。
@@ -85,7 +86,7 @@ DSH 是当前适配器，不是世界本身。长期方向是**一个世界绑�
 | 独立只读网页 | 已实现鉴权 | v2 `homes/` 聚合 + Basic 鉴权 + 按居民筛选 + 游标分页；默认只绑回环，非回环无认证拒绝启动（T04/D-42） |
 | VM/整机共用环境 | 设计阶段 | 机器 Broker、OS 隔离、机器事件和预算唤醒尚未实现 |
 | 记忆检索 / 观察者 | 已实现，待运行观察 | T28–T34：有聊天抄本、记忆块注入与核验正文 hash 的检索；独立观察者能带证据写编年史，控制台可看证据原文/升格。00:10 自动写、00:30 清理尚未自然触发，观察者花费折算待跑几天对照（报告 36 §6） |
-| 自动化测试与发布 | 本地发布准备完成（未上线） | `npm run check` 本地一条命令：语法 **102 个文件** + **671/671 单测**（`npm test` 列出 41 个文件；T44 +19，T52/T55 +24，T59 +3，T51 +4，T64/T65 +5，T56 +7，T57 部分 +125，T58 +7）+ 路径字面量 + 路由对账（**48 条**）+ `git diff --check` + T4 尾声演示，零网络零花费；报告 36 记录二阶时 VM 七步共 **650 条断言全绿**。**T58 已完成本地发布准备：三包改名为可发布、engines/files/CHANGELOG、§9 八项、pack dry-run、tag `v0.1.0`（指向 2c83abf）；未 push、未 npm publish、未新 profile 安装**；本轮新增与界面手工点验、自然定时器等仍待 VM/真实运行补证 |
+| 自动化测试与发布 | 本地发布准备完成（未上线） | `npm run check` 本地一条命令：语法 **102 个文件** + **673/673 单测**（`npm test` 列出 41 个文件；T44 +19，T52/T55 +24，T59 +3，T51 +4，T64/T65 +5，T56 +7，T57 部分 +127，T58 +7）+ 路径字面量 + 路由对账（**48 条**）+ `git diff --check` + T4 尾声演示，零网络零花费；报告 36 记录二阶时 VM 七步共 **650 条断言全绿**。**T58 已完成本地发布准备：三包改名为可发布、engines/files/CHANGELOG、§9 八项、pack dry-run、tag `v0.1.0`（指向 2c83abf）；未 push、未 npm publish、未新 profile 安装**；本轮新增与界面手工点验、自然定时器等仍待 VM/真实运行补证 |
 
 ## 快速开始：当前 DSH 原型
 
