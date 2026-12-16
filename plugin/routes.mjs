@@ -930,6 +930,29 @@ export async function buildAgentDetailResponse({
     };
 }
 
+/** /persona GET/POST：校验 world/agent，GET 回六层字段+文本，POST 保存并在改名字时同步 who.md。 */
+export function handlePersona({
+    method, body, world, agent, validId, agentDir, existsSync, layoutHomeFile, baseRoot, readJson,
+    readPersonaFields, PERSONA_LAYERS, renderPersonaFields, savePersonaFields, writeFileSync,
+}) {
+    const targetWorld = String((body && body.world) ?? world ?? '');
+    const targetAgent = String((body && body.agent) ?? agent ?? '');
+    if (!validId(targetWorld) || !validId(targetAgent))
+        return { status: 400, body: { error: 'world and agent required' } };
+    const home = agentDir(targetWorld, targetAgent);
+    if (!existsSync(home))
+        return { status: 404, body: { error: 'NOT_FOUND' } };
+    const meta = readJson(layoutHomeFile(baseRoot(), targetWorld, targetAgent, 'agent.json')) ?? { id: targetAgent, name: targetAgent };
+    if (method === 'GET') {
+        const fields = readPersonaFields(targetWorld, targetAgent, meta);
+        return { status: 200, body: { fields, layers: PERSONA_LAYERS, text: renderPersonaFields(fields) } };
+    }
+    const saved = savePersonaFields(targetWorld, targetAgent, meta, body.fields || body);
+    if (body.fields && body.fields.名字)
+        writeFileSync(layoutHomeFile(baseRoot(), targetWorld, targetAgent, 'who.md'), `# ${body.fields.名字}\n\n${body.fields.她是谁 || ''}\n`, 'utf8');
+    return { status: 200, body: { ok: true, ...saved } };
+}
+
 /** GET /photo：二进制/图片由 servePhoto 直接写响应；抽出仅为记录调用并便于单测路由参数。 */
 export function invokePhotoGet({ req, res, world, scope, agent, filePath, servePhoto }) {
     servePhoto(req, res, world, scope, agent, filePath);

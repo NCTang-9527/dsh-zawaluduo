@@ -58,7 +58,7 @@ import { mergeCityLordSection } from './lib/citylord.mjs';
 import { debtLine, mergeRulesSection } from './lib/rules.mjs';
 import { placesForOverview } from './lib/world-places.mjs';
 import { autoRoads } from './lib/map-layout.mjs';
-import { applyAgentDelete, applyAgentModel, applyBrowseMkdir, applyClockPost, applyConfigModel, applyFilePut, applyMapPost, applyMemorySettingsPost, applyPostCreate, applyPostDelete, applyRootConfig, applySchedulePost, buildAgentDetailResponse, buildAgentStatusResponse, buildAgentWorldResponse, buildAlbumResponse, buildAuditResponse, buildBrowseResponse, buildCheckpointResponse, buildChroniclePostResponse, buildChronicleRefResponse, buildChronicleResponse, buildConfigPayload, buildDiaryResponse, buildEconomyResponse, buildFileGetResponse, buildHealthPayload, buildMapGetResponse, buildMemorySettingsResponse, buildModelsPayload, buildRosterRouteResponse, buildScheduleResponse, buildServicesResponse, buildSessionHealthResponse, buildTimeResponse, buildWatchResponse, buildWorldResponse, buildWorldsResponse, handleAgentSay, handleClockRun, handleScheduleRun, handleWatchPost, invokePhotoGet } from './routes.mjs';
+import { applyAgentDelete, applyAgentModel, applyBrowseMkdir, applyClockPost, applyConfigModel, applyFilePut, applyMapPost, applyMemorySettingsPost, applyPostCreate, applyPostDelete, applyRootConfig, applySchedulePost, buildAgentDetailResponse, buildAgentStatusResponse, buildAgentWorldResponse, buildAlbumResponse, buildAuditResponse, buildBrowseResponse, buildCheckpointResponse, buildChroniclePostResponse, buildChronicleRefResponse, buildChronicleResponse, buildConfigPayload, buildDiaryResponse, buildEconomyResponse, buildFileGetResponse, buildHealthPayload, buildMapGetResponse, buildMemorySettingsResponse, buildModelsPayload, buildRosterRouteResponse, buildScheduleResponse, buildServicesResponse, buildSessionHealthResponse, buildTimeResponse, buildWatchResponse, buildWorldResponse, buildWorldsResponse, handleAgentSay, handleClockRun, handlePersona, handleScheduleRun, handleWatchPost, invokePhotoGet } from './routes.mjs';
 import { externalChannel, primaryAgentOf } from './lib/primary.mjs';
 import {
     SUMMARY_KINDS, buildTurnFacts, packForPrompt, readSummaryForPrompt, renderTurnSummary,
@@ -5370,27 +5370,11 @@ export function apply(ctx) {
                             return;
                         }
                     }
-                    const targetWorld = String((body && body.world) ?? world ?? '');
-                    const targetAgent = String((body && body.agent) ?? agent ?? '');
-                    if (!validId(targetWorld) || !validId(targetAgent)) {
-                        sendJson(res, 400, { error: 'world and agent required' });
-                        return;
-                    }
-                    const home = agentDir(targetWorld, targetAgent);
-                    if (!existsSync(home)) {
-                        sendJson(res, 404, { error: 'NOT_FOUND' });
-                        return;
-                    }
-                    const meta = readJson(layoutHomeFile(baseRoot(), targetWorld, targetAgent, 'agent.json')) ?? { id: targetAgent, name: targetAgent };
-                    if (method === 'GET') {
-                        const fields = readPersonaFields(targetWorld, targetAgent, meta);
-                        sendJson(res, 200, { fields, layers: PERSONA_LAYERS, text: renderPersonaFields(fields) });
-                        return;
-                    }
-                    const saved = savePersonaFields(targetWorld, targetAgent, meta, body.fields || body);
-                    if (body.fields && body.fields.名字)
-                        writeFileSync(layoutHomeFile(baseRoot(), targetWorld, targetAgent, 'who.md'), `# ${body.fields.名字}\n\n${body.fields.她是谁 || ''}\n`, 'utf8');
-                    sendJson(res, 200, { ok: true, ...saved });
+                    const result = handlePersona({
+                        method, body, world, agent, validId, agentDir, existsSync, layoutHomeFile, baseRoot, readJson,
+                        readPersonaFields, PERSONA_LAYERS, renderPersonaFields, savePersonaFields, writeFileSync,
+                    });
+                    sendJson(res, result.status, result.body);
                     return;
                 }
                 if (path === '/agent-model' && method === 'POST') {

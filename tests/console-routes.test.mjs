@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import { join } from 'node:path';
 
 import {
-    applyAgentDelete, applyAgentModel, applyBrowseMkdir, applyClockPost, applyConfigModel, applyFilePut, applyMapPost, applyMemorySettingsPost, applyPostCreate, applyPostDelete, applyRootConfig, applySchedulePost, buildAgentDetailResponse, buildAgentStatusResponse, buildAgentWorldResponse, buildAlbumResponse, buildAuditResponse, buildBrowseResponse, buildCheckpointResponse, buildChroniclePostResponse, buildChronicleRefResponse, buildChronicleResponse, buildConfigPayload, buildDiaryResponse, buildEconomyResponse, buildFileGetResponse, buildHealthPayload, buildMapGetResponse, buildMemorySettingsResponse, buildModelsPayload, buildRosterRouteResponse, buildScheduleResponse, buildServicesResponse, buildSessionHealthResponse, buildTimeResponse, buildWatchResponse, buildWorldResponse, buildWorldsResponse, handleAgentSay, handleClockRun, handleScheduleRun, handleWatchPost, invokePhotoGet,
+    applyAgentDelete, applyAgentModel, applyBrowseMkdir, applyClockPost, applyConfigModel, applyFilePut, applyMapPost, applyMemorySettingsPost, applyPostCreate, applyPostDelete, applyRootConfig, applySchedulePost, buildAgentDetailResponse, buildAgentStatusResponse, buildAgentWorldResponse, buildAlbumResponse, buildAuditResponse, buildBrowseResponse, buildCheckpointResponse, buildChroniclePostResponse, buildChronicleRefResponse, buildChronicleResponse, buildConfigPayload, buildDiaryResponse, buildEconomyResponse, buildFileGetResponse, buildHealthPayload, buildMapGetResponse, buildMemorySettingsResponse, buildModelsPayload, buildRosterRouteResponse, buildScheduleResponse, buildServicesResponse, buildSessionHealthResponse, buildTimeResponse, buildWatchResponse, buildWorldResponse, buildWorldsResponse, handleAgentSay, handleClockRun, handlePersona, handleScheduleRun, handleWatchPost, invokePhotoGet,
 } from '../plugin/routes.mjs';
 
 const NOW = Date.parse('2026-12-15T12:00:00Z');
@@ -1194,4 +1194,41 @@ test('T57 GET /agent：非法 agent 400；聚合 meta/session/files/posts/diary/
         posts: [{ text: 'hi' }], diary: ['2026-12-16'], photos: 2, album: ['a.png', 'b.png'],
     });
     assert.deepEqual(seen, [['w1', 'agent', 'alice']]);
+});
+
+function personaDeps(overrides = {}) {
+    const writes = [];
+    const seen = [];
+    return {
+        writes, seen,
+        deps: {
+            method: 'GET', body: undefined, world: 'w1', agent: 'alice', validId: (v) => /^[\w.-]+$/.test(v),
+            agentDir: () => '/homes/w1/alice', existsSync: () => true, layoutHomeFile: (root, world, agent, file) => `${root}/${world}/${agent}/${file}`,
+            baseRoot: () => '/root', readJson: () => ({ id: 'alice', name: '阿狸' }), readPersonaFields: () => ({ 名字: '阿狸' }),
+            PERSONA_LAYERS: ['名字', '她是谁'], renderPersonaFields: (fields) => `# ${fields.名字}`, savePersonaFields: (...args) => { seen.push(args); return { saved: true }; },
+            writeFileSync: (file, text) => writes.push({ file, text }), ...overrides,
+        },
+    };
+}
+
+test('T57 GET /persona：非法 world/agent 400；home 不存在404；GET 回 fields/layers/text', () => {
+    assert.equal(handlePersona(personaDeps({ overrides: {} }).deps).status, 200);
+    assert.equal(handlePersona(personaDeps({ agent: '../bad' }).deps).status, 400);
+    assert.equal(handlePersona(personaDeps({ existsSync: () => false }).deps).status, 404);
+    const r = handlePersona(personaDeps().deps);
+    assert.deepEqual(r, { status: 200, body: { fields: { 名字: '阿狸' }, layers: ['名字', '她是谁'], text: '# 阿狸' } });
+});
+
+test('T57 POST /persona：保存 fields；body.fields.名字 存在时同步 who.md，否则不写文件', () => {
+    const withName = personaDeps({ method: 'POST', body: { fields: { 名字: '新名', 她是谁: '写作者' } } });
+    const r = handlePersona(withName.deps);
+    assert.deepEqual(r, { status: 200, body: { ok: true, saved: true } });
+    assert.deepEqual(withName.seen[0][3], { 名字: '新名', 她是谁: '写作者' });
+    assert.equal(withName.writes.length, 1);
+    assert.equal(withName.writes[0].file, '/root/w1/alice/who.md');
+    assert.equal(withName.writes[0].text, '# 新名\n\n写作者\n');
+    const noName = personaDeps({ method: 'POST', body: { 她是谁: '只有说明' } });
+    assert.equal(handlePersona(noName.deps).status, 200);
+    assert.equal(noName.writes.length, 0);
+    assert.deepEqual(noName.seen[0][3], { 她是谁: '只有说明' });
 });
