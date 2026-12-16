@@ -1278,6 +1278,73 @@ export async function handleWorldStop({
     return { status: 200, body: { ok: true, state: 'stopped', services: stopped.results, results } };
 }
 
+/**
+ * POST /world-start：先启服务（busy→409）；默认只启动不唤醒，body.wake===true 时才为每个角色
+ * 解析/创建工作区会话并唤醒，最后标记 running。
+ */
+export async function handleWorldStart({
+    body, world, validId, startServicesLocked, ctx, listAgents, agentDir, readJson, layoutHomeFile, baseRoot,
+    layoutWorkspaceDir, sessionStatus, createAgentSession, writeFileSync, wakeAgent, WAKE_START_TEXT, setWorldState,
+}) {
+    const targetWorld = String(body?.world ?? world ?? '');
+    if (!validId(targetWorld))
+        return { status: 400, body: { error: 'world required' } };
+    const started = await startServicesLocked(targetWorld);
+    if (started.busy)
+        return { status: 409, body: { error: 'BUSY', message: '这个世界正在启停，稍等一下' } };
+    const shouldWake = body?.wake === true;
+    const results = [];
+    const registry = ctx.get('workspaceRegistry');
+    for (const item of (shouldWake ? listAgents(targetWorld) : [])) {
+        const home = agentDir(targetWorld, item.id);
+        const meta = readJson(layoutHomeFile(baseRoot(), targetWorld, item.id, 'agent.json')) ?? { id: item.id, name: item.name };
+        let ids = [];
+        try {
+            const record = registry && typeof registry.create === 'function'
+                ? await registry.create(layoutWorkspaceDir(baseRoot(), targetWorld, item.id), meta.name || item.id)
+                : undefined;
+            if (record && Array.isArray(record.sessionIds))
+                ids = record.sessionIds.filter((id) => typeof id === 'string' && id);
+        }
+        catch { /* 拿不到就退回 meta */ }
+        if (!ids.length) {
+            const status = await sessionStatus(ctx, home, meta);
+            if (status.valid && status.id)
+                ids = [status.id];
+        }
+        if (!ids.length) {
+            try {
+                const created = await createAgentSession(ctx, home, meta.name || item.id, 'zawaluduo', meta.model);
+                if (created.sessionId) {
+                    ids = [created.sessionId];
+                    writeFileSync(layoutHomeFile(baseRoot(), targetWorld, item.id, 'agent.json'), JSON.stringify({
+                        ...meta,
+                        workspaceId: created.workspaceId || meta.workspaceId,
+                        sessionId: created.sessionId,
+                    }, null, 2) + '\n');
+                }
+            }
+            catch (error) {
+                results.push({ agent: item.id, sessions: 0, wakes: [], error: String(error && error.message || error) });
+                continue;
+            }
+        }
+        const wakes = [];
+        for (const id of ids) {
+            const wake = await wakeAgent(ctx, id, WAKE_START_TEXT, 0);
+            wakes.push({ sessionId: id, woke: wake.ok, error: wake.error });
+        }
+        results.push({
+            agent: item.id,
+            sessions: ids.length,
+            woke: wakes.filter((w) => w.woke).length,
+            wakes,
+        });
+    }
+    setWorldState(targetWorld, 'running');
+    return { status: 200, body: { ok: true, state: 'running', services: started.results, wake: shouldWake, results } };
+}
+
 /** GET /photo：二进制/图片由 servePhoto 直接写响应；抽出仅为记录调用并便于单测路由参数。 */
 export function invokePhotoGet({ req, res, world, scope, agent, filePath, servePhoto }) {
     servePhoto(req, res, world, scope, agent, filePath);

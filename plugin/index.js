@@ -58,7 +58,7 @@ import { mergeCityLordSection } from './lib/citylord.mjs';
 import { debtLine, mergeRulesSection } from './lib/rules.mjs';
 import { placesForOverview } from './lib/world-places.mjs';
 import { autoRoads } from './lib/map-layout.mjs';
-import { applyAgentDelete, applyAgentModel, applyBrowseMkdir, applyChroniclePromote, applyClockPost, applyConfigModel, applyFilePut, applyMapPost, applyMemorySettingsPost, applyPostCreate, applyPostDelete, applyRootConfig, applySchedulePost, buildAgentDetailResponse, buildAgentStatusResponse, buildAgentWorldResponse, buildAlbumResponse, buildAuditResponse, buildBrowseResponse, buildCheckpointResponse, buildChroniclePostResponse, buildChronicleRefResponse, buildChronicleResponse, buildClockGetResponse, buildConfigPayload, buildDiaryResponse, buildEconomyResponse, buildFileGetResponse, buildHealthPayload, buildMapGetResponse, buildMemorySettingsResponse, buildModelsPayload, buildPromptResponse, buildPromptTurnResponse, buildRosterRouteResponse, buildScheduleResponse, buildServicesResponse, buildSessionHealthResponse, buildTimeResponse, buildWatchResponse, buildWorldResponse, buildWorldsResponse, handleAgentSay, handleAgentStop, handleAgentWake, handleChronicleRun, handleClockRun, handlePersona, handleScheduleRun, handleServiceToggle, handleWatchPost, handleWatchWake, handleWorldStop, invokePhotoGet } from './routes.mjs';
+import { applyAgentDelete, applyAgentModel, applyBrowseMkdir, applyChroniclePromote, applyClockPost, applyConfigModel, applyFilePut, applyMapPost, applyMemorySettingsPost, applyPostCreate, applyPostDelete, applyRootConfig, applySchedulePost, buildAgentDetailResponse, buildAgentStatusResponse, buildAgentWorldResponse, buildAlbumResponse, buildAuditResponse, buildBrowseResponse, buildCheckpointResponse, buildChroniclePostResponse, buildChronicleRefResponse, buildChronicleResponse, buildClockGetResponse, buildConfigPayload, buildDiaryResponse, buildEconomyResponse, buildFileGetResponse, buildHealthPayload, buildMapGetResponse, buildMemorySettingsResponse, buildModelsPayload, buildPromptResponse, buildPromptTurnResponse, buildRosterRouteResponse, buildScheduleResponse, buildServicesResponse, buildSessionHealthResponse, buildTimeResponse, buildWatchResponse, buildWorldResponse, buildWorldsResponse, handleAgentSay, handleAgentStop, handleAgentWake, handleChronicleRun, handleClockRun, handlePersona, handleScheduleRun, handleServiceToggle, handleWatchPost, handleWatchWake, handleWorldStart, handleWorldStop, invokePhotoGet } from './routes.mjs';
 import { externalChannel, primaryAgentOf } from './lib/primary.mjs';
 import {
     SUMMARY_KINDS, buildTurnFacts, packForPrompt, readSummaryForPrompt, renderTurnSummary,
@@ -5345,73 +5345,14 @@ export function apply(ctx) {
                         body = await readBody(req);
                     }
                     catch { /* 空 body 也能用 query */ }
-                    const targetWorld = String(body.world ?? world ?? '');
-                    if (!validId(targetWorld)) {
-                        sendJson(res, 400, { error: 'world required' });
-                        return;
-                    }
-                    // 先把世界自己的服务拉起来（网关/朋友圈等）
-                    const started = await startServicesLocked(targetWorld);
-                    if (started.busy) {
-                        sendJson(res, 409, { error: 'BUSY', message: '这个世界正在启停，稍等一下' });
-                        return;
-                    }
-                    // 唤醒角色会真的产生模型请求（烧 token），所以默认不叫醒：
-                    // 只有显式 body.wake === true 才走下面那段。
-                    const shouldWake = body.wake === true;
-                    const results = [];
-                    const registry = ctx.get('workspaceRegistry');
-                    for (const item of (shouldWake ? listAgents(targetWorld) : [])) {
-                        const home = agentDir(targetWorld, item.id);
-                        const meta = readJson(layoutHomeFile(baseRoot(), targetWorld, item.id, 'agent.json')) ?? { id: item.id, name: item.name };
-                        // 已关联的会话：优先取工作区记录里的；没有就建一个
-                        let ids = [];
-                        try {
-                            const record = registry && typeof registry.create === 'function'
-                                ? await registry.create(layoutWorkspaceDir(baseRoot(), targetWorld, item.id), meta.name || item.id)
-                                : undefined;
-                            if (record && Array.isArray(record.sessionIds))
-                                ids = record.sessionIds.filter((id) => typeof id === 'string' && id);
-                        }
-                        catch { /* 拿不到就退回 meta */ }
-                        if (!ids.length) {
-                            const status = await sessionStatus(ctx, home, meta);
-                            if (status.valid && status.id)
-                                ids = [status.id];
-                        }
-                        if (!ids.length) {
-                            try {
-                                const created = await createAgentSession(ctx, home, meta.name || item.id, 'zawaluduo', meta.model);
-                                if (created.sessionId) {
-                                    ids = [created.sessionId];
-                                    writeFileSync(layoutHomeFile(baseRoot(), targetWorld, item.id, 'agent.json'), JSON.stringify({
-                                        ...meta,
-                                        workspaceId: created.workspaceId || meta.workspaceId,
-                                        sessionId: created.sessionId,
-                                    }, null, 2) + '\n');
-                                }
-                            }
-                            catch (error) {
-                                results.push({ agent: item.id, sessions: 0, wakes: [], error: String(error && error.message || error) });
-                                continue;
-                            }
-                        }
-                        const wakes = [];
-                        for (const id of ids) {
-                            const wake = await wakeAgent(ctx, id, WAKE_START_TEXT, 0);
-                            wakes.push({ sessionId: id, woke: wake.ok, error: wake.error });
-                        }
-                        results.push({
-                            agent: item.id,
-                            sessions: ids.length,
-                            woke: wakes.filter((w) => w.woke).length,
-                            wakes,
-                        });
-                    }
-                    setWorldState(targetWorld, 'running');
-                    sendJson(res, 200, { ok: true, state: 'running', services: started.results, wake: shouldWake, results });
+                    const result = await handleWorldStart({
+                        body, world, validId, startServicesLocked, ctx, listAgents, agentDir, readJson, layoutHomeFile, baseRoot,
+                        layoutWorkspaceDir, sessionStatus, createAgentSession, writeFileSync, wakeAgent, WAKE_START_TEXT, setWorldState,
+                    });
+                    sendJson(res, result.status, result.body);
                     return;
                 }
+
                 if (path === '/world-stop' && method === 'POST') {
                     let stopBody = {};
                     try {

@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import { join } from 'node:path';
 
 import {
-    applyAgentDelete, applyAgentModel, applyBrowseMkdir, applyChroniclePromote, applyClockPost, applyConfigModel, applyFilePut, applyMapPost, applyMemorySettingsPost, applyPostCreate, applyPostDelete, applyRootConfig, applySchedulePost, buildAgentDetailResponse, buildAgentStatusResponse, buildAgentWorldResponse, buildAlbumResponse, buildAuditResponse, buildBrowseResponse, buildCheckpointResponse, buildChroniclePostResponse, buildChronicleRefResponse, buildChronicleResponse, buildClockGetResponse, buildConfigPayload, buildDiaryResponse, buildEconomyResponse, buildFileGetResponse, buildHealthPayload, buildMapGetResponse, buildMemorySettingsResponse, buildModelsPayload, buildPromptResponse, buildPromptTurnResponse, buildRosterRouteResponse, buildScheduleResponse, buildServicesResponse, buildSessionHealthResponse, buildTimeResponse, buildWatchResponse, buildWorldResponse, buildWorldsResponse, handleAgentSay, handleAgentStop, handleAgentWake, handleChronicleRun, handleClockRun, handlePersona, handleScheduleRun, handleServiceToggle, handleWatchPost, handleWatchWake, handleWorldStop, invokePhotoGet,
+    applyAgentDelete, applyAgentModel, applyBrowseMkdir, applyChroniclePromote, applyClockPost, applyConfigModel, applyFilePut, applyMapPost, applyMemorySettingsPost, applyPostCreate, applyPostDelete, applyRootConfig, applySchedulePost, buildAgentDetailResponse, buildAgentStatusResponse, buildAgentWorldResponse, buildAlbumResponse, buildAuditResponse, buildBrowseResponse, buildCheckpointResponse, buildChroniclePostResponse, buildChronicleRefResponse, buildChronicleResponse, buildClockGetResponse, buildConfigPayload, buildDiaryResponse, buildEconomyResponse, buildFileGetResponse, buildHealthPayload, buildMapGetResponse, buildMemorySettingsResponse, buildModelsPayload, buildPromptResponse, buildPromptTurnResponse, buildRosterRouteResponse, buildScheduleResponse, buildServicesResponse, buildSessionHealthResponse, buildTimeResponse, buildWatchResponse, buildWorldResponse, buildWorldsResponse, handleAgentSay, handleAgentStop, handleAgentWake, handleChronicleRun, handleClockRun, handlePersona, handleScheduleRun, handleServiceToggle, handleWatchPost, handleWatchWake, handleWorldStart, handleWorldStop, invokePhotoGet,
 } from '../plugin/routes.mjs';
 
 const NOW = Date.parse('2026-12-15T12:00:00Z');
@@ -1591,4 +1591,79 @@ test('T57 POST /world-stop：成功停每个角色：取消成功/无会话/无 
     assert.deepEqual(canceled[0], { sid: 's1', arg: { kind: 'user' } });
     assert.deepEqual(state.tracks, [{ id: 's1', s: 'idle' }]);
     assert.deepEqual(state.worldStates, [{ world: 'w1', s: 'stopped' }]);
+});
+
+function worldStartDeps(overrides = {}) {
+    const state = { wakes: [], writes: [], worldStates: [], listed: 0 };
+    return {
+        state,
+        deps: {
+            body: {}, world: 'w1', validId: (v) => /^[\w.-]+$/.test(v),
+            startServicesLocked: async () => ({ busy: false, results: [{ id: 'svc1', started: true }] }),
+            ctx: { get: () => ({ create: async () => ({ sessionIds: ['r1'] }) }) }, listAgents: () => { state.listed += 1; return [{ id: 'alice', name: '阿狸' }]; },
+            agentDir: (w, id) => `/homes/${w}/${id}`, readJson: () => ({ id: 'alice', name: '阿狸' }),
+            layoutHomeFile: (root, w, id, file) => `${root}/${w}/${id}/${file}`, baseRoot: () => '/root', layoutWorkspaceDir: (root, w, id) => `${root}/ws/${w}/${id}`,
+            sessionStatus: async () => ({ valid: false, id: null }), createAgentSession: async () => ({ sessionId: 'new1', workspaceId: 'wk1' }),
+            writeFileSync: (file, text) => state.writes.push({ file, text }),
+            wakeAgent: async (ctx, id, text, ms) => { state.wakes.push({ id, text, ms }); return { ok: true }; },
+            WAKE_START_TEXT: '开始吧', setWorldState: (w, s) => state.worldStates.push({ world: w, s }), ...overrides,
+        },
+    };
+}
+
+test('T57 POST /world-start：非法world400；services busy→409 BUSY 不列角色不标记状态', async () => {
+    const bad = worldStartDeps({ body: { world: '../bad' } });
+    assert.equal((await handleWorldStart(bad.deps)).body.error, 'world required');
+    const busy = worldStartDeps({ startServicesLocked: async () => ({ busy: true }) });
+    const r = await handleWorldStart(busy.deps);
+    assert.equal(r.status, 409); assert.equal(r.body.error, 'BUSY');
+    assert.equal(busy.state.listed + busy.state.worldStates.length + busy.state.wakes.length, 0);
+});
+
+test('T57 POST /world-start：默认 body 不唤醒（wake:false、results空、不列角色）但仍启服务并标 running', async () => {
+    const { deps, state } = worldStartDeps();
+    const r = await handleWorldStart(deps);
+    assert.deepEqual(r, { status: 200, body: { ok: true, state: 'running', services: [{ id: 'svc1', started: true }], wake: false, results: [] } });
+    assert.equal(state.listed, 0);
+    assert.deepEqual(state.worldStates, [{ world: 'w1', s: 'running' }]);
+    assert.equal(state.wakes.length, 0);
+});
+
+test('T57 POST /world-start：wake:true 时优先用工作区记录的字符串 sessionIds，逐个唤醒并统计 woke', async () => {
+    const { deps, state } = worldStartDeps({
+        body: { wake: true }, ctx: { get: () => ({ create: async (dir, name) => ({ dir, name, sessionIds: ['r1', 'r2', '', null] }) }) },
+        wakeAgent: async (ctx, id, text, ms) => { state.wakes.push({ id, text, ms }); return { ok: id === 'r1', error: id === 'r1' ? undefined : 'BUSY' }; },
+    });
+    let statusCalled = 0;
+    deps.sessionStatus = async () => { statusCalled += 1; return { valid: false }; };
+    const r = await handleWorldStart(deps);
+    assert.equal(r.status, 200);
+    assert.equal(r.body.wake, true);
+    assert.deepEqual(r.body.results, [{ agent: 'alice', sessions: 2, woke: 1, wakes: [{ sessionId: 'r1', woke: true, error: undefined }, { sessionId: 'r2', woke: false, error: 'BUSY' }] }]);
+    assert.equal(statusCalled, 0);
+    assert.deepEqual(state.wakes, [{ id: 'r1', text: '开始吧', ms: 0 }, { id: 'r2', text: '开始吧', ms: 0 }]);
+});
+
+test('T57 POST /world-start：无工作区记录时用现有 sessionStatus；都没有则 createAgentSession 并写 agent.json', async () => {
+    const existing = worldStartDeps({ body: { wake: true }, ctx: { get: () => undefined }, sessionStatus: async () => ({ valid: true, id: 's-old' }), createAgentSession: async () => { throw new Error('不应调用'); } });
+    const r = await handleWorldStart(existing.deps);
+    assert.equal(r.body.results[0].sessions, 1);
+    assert.deepEqual(existing.state.wakes.map((w) => w.id), ['s-old']);
+    assert.equal(existing.state.writes.length, 0);
+    const fresh = worldStartDeps({ body: { wake: true }, ctx: { get: () => undefined } });
+    const f = await handleWorldStart(fresh.deps);
+    assert.equal(f.body.results[0].sessions, 1);
+    assert.deepEqual(f.body.results[0].wakes, [{ sessionId: 'new1', woke: true, error: undefined }]);
+    assert.equal(fresh.state.writes.length, 1);
+    assert.equal(fresh.state.writes[0].file, '/root/w1/alice/agent.json');
+    assert.deepEqual(JSON.parse(fresh.state.writes[0].text), { id: 'alice', name: '阿狸', workspaceId: 'wk1', sessionId: 'new1' });
+});
+
+test('T57 POST /world-start：createAgentSession 抛错记入 results.error，不唤醒该角色，仍标 running', async () => {
+    const { deps, state } = worldStartDeps({ body: { wake: true }, ctx: { get: () => undefined }, createAgentSession: async () => { throw new Error('create-boom'); } });
+    const r = await handleWorldStart(deps);
+    assert.equal(r.status, 200);
+    assert.deepEqual(r.body.results, [{ agent: 'alice', sessions: 0, wakes: [], error: 'create-boom' }]);
+    assert.equal(state.wakes.length, 0);
+    assert.deepEqual(state.worldStates, [{ world: 'w1', s: 'running' }]);
 });
