@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import { join } from 'node:path';
 
 import {
-    applyAgentDelete, applyAgentModel, applyBrowseMkdir, applyChroniclePromote, applyClockPost, applyConfigModel, applyFilePut, applyMapPost, applyMemorySettingsPost, applyPostCreate, applyPostDelete, applyRootConfig, applySchedulePost, buildAgentDetailResponse, buildAgentStatusResponse, buildAgentWorldResponse, buildAlbumResponse, buildAuditResponse, buildBrowseResponse, buildCheckpointResponse, buildChroniclePostResponse, buildChronicleRefResponse, buildChronicleResponse, buildClockGetResponse, buildConfigPayload, buildDiaryResponse, buildEconomyResponse, buildFileGetResponse, buildHealthPayload, buildMapGetResponse, buildMemorySettingsResponse, buildModelsPayload, buildPromptTurnResponse, buildRosterRouteResponse, buildScheduleResponse, buildServicesResponse, buildSessionHealthResponse, buildTimeResponse, buildWatchResponse, buildWorldResponse, buildWorldsResponse, handleAgentSay, handleAgentStop, handleAgentWake, handleChronicleRun, handleClockRun, handlePersona, handleScheduleRun, handleWatchPost, handleWatchWake, invokePhotoGet,
+    applyAgentDelete, applyAgentModel, applyBrowseMkdir, applyChroniclePromote, applyClockPost, applyConfigModel, applyFilePut, applyMapPost, applyMemorySettingsPost, applyPostCreate, applyPostDelete, applyRootConfig, applySchedulePost, buildAgentDetailResponse, buildAgentStatusResponse, buildAgentWorldResponse, buildAlbumResponse, buildAuditResponse, buildBrowseResponse, buildCheckpointResponse, buildChroniclePostResponse, buildChronicleRefResponse, buildChronicleResponse, buildClockGetResponse, buildConfigPayload, buildDiaryResponse, buildEconomyResponse, buildFileGetResponse, buildHealthPayload, buildMapGetResponse, buildMemorySettingsResponse, buildModelsPayload, buildPromptTurnResponse, buildRosterRouteResponse, buildScheduleResponse, buildServicesResponse, buildSessionHealthResponse, buildTimeResponse, buildWatchResponse, buildWorldResponse, buildWorldsResponse, handleAgentSay, handleAgentStop, handleAgentWake, handleChronicleRun, handleClockRun, handlePersona, handleScheduleRun, handleServiceToggle, handleWatchPost, handleWatchWake, invokePhotoGet,
 } from '../plugin/routes.mjs';
 
 const NOW = Date.parse('2026-12-15T12:00:00Z');
@@ -1425,4 +1425,53 @@ test('T57 POST /agent-stop：成功 cancel({kind:user})、trackState idle、回2
     assert.deepEqual(state.tracks, [{ id: 's1', stateName: 'idle' }]);
     const fail = await handleAgentStop(agentStopDeps({ ctx: { get: () => ({ resolveAgent: async () => { throw new Error('boom'); } }) } }).deps);
     assert.deepEqual(fail, { status: 500, body: { error: 'boom' } });
+});
+
+function serviceDeps(overrides = {}) {
+    const state = { ops: [], started: [], stopped: [] };
+    const worldOps = overrides.worldOps ?? new Set();
+    const ops = overrides.worldOps ?? worldOps;
+    return {
+        state, ops,
+        deps: {
+            path: '/service-start', body: { id: 'svc-1' }, world: 'w1', baseRoot: () => '/root', validId: (v) => /^[\w.-]+$/.test(v),
+            detectServices: () => [{ id: 'svc-1', marker: 'a' }, { id: 'svc-2' }], worldOps,
+            startService: async (...args) => { state.started.push(args); return { ok: true, status: 'started' }; },
+            stopService: async (...args) => { state.stopped.push(args); return { ok: false, error: 'STOP_FAILED' }; }, ...overrides,
+        },
+    };
+}
+
+test('T57 POST /service-start|stop：无根409；BAD_ID400；无此服务404；worldOps 已占用→409 BUSY 不加入', async () => {
+    assert.equal((await handleServiceToggle({ ...serviceDeps().deps, baseRoot: () => '' })).status, 409);
+    assert.equal((await handleServiceToggle({ ...serviceDeps().deps, body: { id: '../bad' } })).body.error, 'BAD_ID');
+    assert.equal((await handleServiceToggle({ ...serviceDeps().deps, body: { id: 'nope' } })).body.error, 'NO_SERVICE');
+    const busyOps = new Set(['w1']);
+    const d = serviceDeps({ worldOps: busyOps, body: { world: 'w1', id: 'svc-1' } });
+    const r = await handleServiceToggle(d.deps);
+    assert.equal(r.status, 409); assert.equal(r.body.error, 'BUSY');
+    assert.equal(d.state.started.length, 0); assert.equal(busyOps.has('w1'), true);
+});
+
+test('T57 POST /service-start：传检测到的 service 对象；worldOps 加入后 finally 删除；ok true→200结果原样', async () => {
+    const { deps, state, ops } = serviceDeps();
+    const seenDuring = [];
+    const originalStart = deps.startService;
+    deps.startService = async (...args) => { seenDuring.push(ops.has('w1')); return originalStart(...args); };
+    const r = await handleServiceToggle(deps);
+    assert.deepEqual(r, { status: 200, body: { ok: true, status: 'started' } });
+    assert.deepEqual(state.started[0], ['w1', { id: 'svc-1', marker: 'a' }]);
+    assert.deepEqual(seenDuring, [true]);
+    assert.equal(ops.has('w1'), false);
+});
+
+test('T57 POST /service-stop：调用 stopService 且结果 ok false→500仍释放锁；stop 抛错也释放', async () => {
+    const { deps, state, ops } = serviceDeps({ path: '/service-stop' });
+    const r = await handleServiceToggle(deps);
+    assert.deepEqual(r, { status: 500, body: { ok: false, error: 'STOP_FAILED' } });
+    assert.equal(state.stopped.length, 1); assert.equal(state.started.length, 0);
+    assert.equal(state.stopped[0][0], 'w1'); assert.equal(ops.has('w1'), false);
+    const throwing = serviceDeps({ path: '/service-stop', stopService: async () => { throw new Error('boom'); } });
+    await assert.rejects(() => handleServiceToggle(throwing.deps), /boom/);
+    assert.equal(throwing.ops.has('w1'), false);
 });

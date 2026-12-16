@@ -1144,6 +1144,31 @@ export async function handleAgentStop({
     }
 }
 
+/** /service-start|/service-stop：只认 detectServices 的 id；worldOps 互斥，finally 释放；结果 ok→200否则500。 */
+export async function handleServiceToggle({ path, body, world, baseRoot, validId, detectServices, worldOps, startService, stopService }) {
+    if (!baseRoot())
+        return { status: 409, body: { error: 'CONFIG_REQUIRED', message: '请先指定世界根目录' } };
+    const targetWorld = String(body.world ?? world ?? '').trim();
+    const id = String(body.id ?? '').trim();
+    if (!validId(targetWorld) || !validId(id))
+        return { status: 400, body: { error: 'BAD_ID' } };
+    const service = detectServices(targetWorld).find((item) => item.id === id);
+    if (!service)
+        return { status: 404, body: { error: 'NO_SERVICE', message: '没有这个服务' } };
+    if (worldOps.has(targetWorld))
+        return { status: 409, body: { error: 'BUSY', message: '这个世界正在启停，稍等一下' } };
+    worldOps.add(targetWorld);
+    try {
+        const result = path === '/service-start'
+            ? await startService(targetWorld, service)
+            : await stopService(targetWorld, service);
+        return { status: result.ok ? 200 : 500, body: result };
+    }
+    finally {
+        worldOps.delete(targetWorld);
+    }
+}
+
 /** GET /photo：二进制/图片由 servePhoto 直接写响应；抽出仅为记录调用并便于单测路由参数。 */
 export function invokePhotoGet({ req, res, world, scope, agent, filePath, servePhoto }) {
     servePhoto(req, res, world, scope, agent, filePath);

@@ -58,7 +58,7 @@ import { mergeCityLordSection } from './lib/citylord.mjs';
 import { debtLine, mergeRulesSection } from './lib/rules.mjs';
 import { placesForOverview } from './lib/world-places.mjs';
 import { autoRoads } from './lib/map-layout.mjs';
-import { applyAgentDelete, applyAgentModel, applyBrowseMkdir, applyChroniclePromote, applyClockPost, applyConfigModel, applyFilePut, applyMapPost, applyMemorySettingsPost, applyPostCreate, applyPostDelete, applyRootConfig, applySchedulePost, buildAgentDetailResponse, buildAgentStatusResponse, buildAgentWorldResponse, buildAlbumResponse, buildAuditResponse, buildBrowseResponse, buildCheckpointResponse, buildChroniclePostResponse, buildChronicleRefResponse, buildChronicleResponse, buildClockGetResponse, buildConfigPayload, buildDiaryResponse, buildEconomyResponse, buildFileGetResponse, buildHealthPayload, buildMapGetResponse, buildMemorySettingsResponse, buildModelsPayload, buildPromptTurnResponse, buildRosterRouteResponse, buildScheduleResponse, buildServicesResponse, buildSessionHealthResponse, buildTimeResponse, buildWatchResponse, buildWorldResponse, buildWorldsResponse, handleAgentSay, handleAgentStop, handleAgentWake, handleChronicleRun, handleClockRun, handlePersona, handleScheduleRun, handleWatchPost, handleWatchWake, invokePhotoGet } from './routes.mjs';
+import { applyAgentDelete, applyAgentModel, applyBrowseMkdir, applyChroniclePromote, applyClockPost, applyConfigModel, applyFilePut, applyMapPost, applyMemorySettingsPost, applyPostCreate, applyPostDelete, applyRootConfig, applySchedulePost, buildAgentDetailResponse, buildAgentStatusResponse, buildAgentWorldResponse, buildAlbumResponse, buildAuditResponse, buildBrowseResponse, buildCheckpointResponse, buildChroniclePostResponse, buildChronicleRefResponse, buildChronicleResponse, buildClockGetResponse, buildConfigPayload, buildDiaryResponse, buildEconomyResponse, buildFileGetResponse, buildHealthPayload, buildMapGetResponse, buildMemorySettingsResponse, buildModelsPayload, buildPromptTurnResponse, buildRosterRouteResponse, buildScheduleResponse, buildServicesResponse, buildSessionHealthResponse, buildTimeResponse, buildWatchResponse, buildWorldResponse, buildWorldsResponse, handleAgentSay, handleAgentStop, handleAgentWake, handleChronicleRun, handleClockRun, handlePersona, handleScheduleRun, handleServiceToggle, handleWatchPost, handleWatchWake, invokePhotoGet } from './routes.mjs';
 import { externalChannel, primaryAgentOf } from './lib/primary.mjs';
 import {
     SUMMARY_KINDS, buildTurnFacts, packForPrompt, readSummaryForPrompt, renderTurnSummary,
@@ -5478,32 +5478,10 @@ export function apply(ctx) {
                         sendJson(res, 400, { error: 'BAD_JSON' });
                         return;
                     }
-                    const targetWorld = String(body.world ?? world ?? '').trim();
-                    const id = String(body.id ?? '').trim();
-                    if (!validId(targetWorld) || !validId(id)) {
-                        sendJson(res, 400, { error: 'BAD_ID' });
-                        return;
-                    }
-                    // 只认检测出来的服务 id：不接受请求里自带命令
-                    const service = detectServices(targetWorld).find((item) => item.id === id);
-                    if (!service) {
-                        sendJson(res, 404, { error: 'NO_SERVICE', message: '没有这个服务' });
-                        return;
-                    }
-                    if (worldOps.has(targetWorld)) {
-                        sendJson(res, 409, { error: 'BUSY', message: '这个世界正在启停，稍等一下' });
-                        return;
-                    }
-                    worldOps.add(targetWorld);
-                    try {
-                        const result = path === '/service-start'
-                            ? await startService(targetWorld, service)
-                            : await stopService(targetWorld, service);
-                        sendJson(res, result.ok ? 200 : 500, result);
-                    }
-                    finally {
-                        worldOps.delete(targetWorld);
-                    }
+                    const result = await handleServiceToggle({
+                        path, body, world, baseRoot, validId, detectServices, worldOps, startService, stopService,
+                    });
+                    sendJson(res, result.status, result.body);
                     return;
                 }
                 if (path === '/agent' && method === 'DELETE') {
