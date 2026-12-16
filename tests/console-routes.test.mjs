@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import { join } from 'node:path';
 
 import {
-    applyAgentModel, applyBrowseMkdir, applyClockPost, applyConfigModel, applyFilePut, applyMapPost, applyMemorySettingsPost, applyPostCreate, applyPostDelete, applyRootConfig, applySchedulePost, buildAgentStatusResponse, buildAgentWorldResponse, buildAlbumResponse, buildAuditResponse, buildBrowseResponse, buildCheckpointResponse, buildChroniclePostResponse, buildChronicleRefResponse, buildChronicleResponse, buildConfigPayload, buildDiaryResponse, buildEconomyResponse, buildFileGetResponse, buildHealthPayload, buildMapGetResponse, buildMemorySettingsResponse, buildModelsPayload, buildRosterRouteResponse, buildScheduleResponse, buildServicesResponse, buildSessionHealthResponse, buildTimeResponse, buildWatchResponse, buildWorldResponse, buildWorldsResponse, handleAgentSay, handleClockRun, handleScheduleRun, handleWatchPost, invokePhotoGet,
+    applyAgentDelete, applyAgentModel, applyBrowseMkdir, applyClockPost, applyConfigModel, applyFilePut, applyMapPost, applyMemorySettingsPost, applyPostCreate, applyPostDelete, applyRootConfig, applySchedulePost, buildAgentDetailResponse, buildAgentStatusResponse, buildAgentWorldResponse, buildAlbumResponse, buildAuditResponse, buildBrowseResponse, buildCheckpointResponse, buildChroniclePostResponse, buildChronicleRefResponse, buildChronicleResponse, buildConfigPayload, buildDiaryResponse, buildEconomyResponse, buildFileGetResponse, buildHealthPayload, buildMapGetResponse, buildMemorySettingsResponse, buildModelsPayload, buildRosterRouteResponse, buildScheduleResponse, buildServicesResponse, buildSessionHealthResponse, buildTimeResponse, buildWatchResponse, buildWorldResponse, buildWorldsResponse, handleAgentSay, handleClockRun, handleScheduleRun, handleWatchPost, invokePhotoGet,
 } from '../plugin/routes.mjs';
 
 const NOW = Date.parse('2026-12-15T12:00:00Z');
@@ -1164,4 +1164,34 @@ test('T57 POST /clock：tokenWorldLimit/AgentLimit 写 settings.tokens（0→und
     assert.equal(state.audits.length, 1);
     assert.equal(state.audits[0].entry.audited.field, 'tokenWorldLimit');
     assert.equal(state.audits[0].entry.audited.after, 0);
+});
+
+test('T57 DELETE /agent：非法 id 400；confirm 不匹配 400；removeAgentData false 404；成功 200 并审计 agent.delete', () => {
+    const audits = [];
+    const base = { world: 'w1', agent: 'alice', confirm: 'alice', validId: (v) => /^[\w.-]+$/.test(v), removeAgentData: () => true, auditGenesis: (ctx, entry) => audits.push({ ctx, entry }), ctx: { m: 1 } };
+    assert.equal(applyAgentDelete({ ...base, agent: '../bad' }).status, 400);
+    assert.equal(applyAgentDelete({ ...base, confirm: 'bob' }).body.error, 'CONFIRM_REQUIRED');
+    assert.equal(applyAgentDelete({ ...base, removeAgentData: () => false }).status, 404);
+    assert.equal(audits.length, 0);
+    const ok = applyAgentDelete(base);
+    assert.deepEqual(ok, { status: 200, body: { ok: true, agent: 'alice' } });
+    assert.deepEqual(audits, [{ ctx: { m: 1 }, entry: { action: 'agent.delete', world: 'w1', agent: 'alice' } }]);
+});
+
+test('T57 GET /agent：非法 agent 400；聚合 meta/session/files/posts/diary/album，photos 为相册长度', async () => {
+    const seen = [];
+    const base = {
+        world: 'w1', agent: 'alice', validId: (v) => /^[\w.-]+$/.test(v), agentDir: () => '/homes/w1/alice',
+        readJson: () => ({ id: 'alice', name: '阿狸' }), join: (...p) => p.join('/'), sessionStatus: async () => ({ valid: true }),
+        ctx: { m: 1 }, photoList: (...args) => { seen.push(args); return ['a.png', 'b.png']; }, listAgentFiles: () => ['persona.md'],
+        readPosts: () => [{ text: 'hi' }], listDiary: () => ['2026-12-16'],
+    };
+    assert.equal((await buildAgentDetailResponse({ ...base, agent: '../bad' })).status, 400);
+    const r = await buildAgentDetailResponse(base);
+    assert.equal(r.status, 200);
+    assert.deepEqual(r.body, {
+        id: 'alice', meta: { id: 'alice', name: '阿狸' }, session: { valid: true }, files: ['persona.md'],
+        posts: [{ text: 'hi' }], diary: ['2026-12-16'], photos: 2, album: ['a.png', 'b.png'],
+    });
+    assert.deepEqual(seen, [['w1', 'agent', 'alice']]);
 });

@@ -892,6 +892,44 @@ export function applyClockPost({
     return { status: 200, body: { ok: true } };
 }
 
+/** DELETE /agent：id/confirm 校验、删除数据、审计 agent.delete。 */
+export function applyAgentDelete({ world, agent, confirm, validId, removeAgentData, auditGenesis, ctx }) {
+    if (!validId(world) || !validId(agent))
+        return { status: 400, body: { error: 'world and agent required' } };
+    if (String(confirm ?? '') !== agent)
+        return { status: 400, body: { error: 'CONFIRM_REQUIRED', message: '删除需要在 confirm 里再写一次角色 id' } };
+    const removed = removeAgentData(world, agent);
+    if (!removed)
+        return { status: 404, body: { error: 'NOT_FOUND' } };
+    auditGenesis(ctx, { action: 'agent.delete', world, agent });
+    return { status: 200, body: { ok: true, agent } };
+}
+
+/** GET /agent：角色详情聚合（meta/session/文件/说说/日记/相册）。 */
+export async function buildAgentDetailResponse({
+    world, agent, validId, agentDir, readJson, join, sessionStatus, ctx, photoList, listAgentFiles, readPosts, listDiary,
+}) {
+    if (!validId(agent))
+        return { status: 400, body: { error: 'agent required' } };
+    const home = agentDir(world, agent);
+    const meta = readJson(join(home, 'agent.json')) ?? { id: agent, name: agent };
+    const session = await sessionStatus(ctx, home, meta);
+    const album = photoList(world, 'agent', agent);
+    return {
+        status: 200,
+        body: {
+            id: agent,
+            meta,
+            session,
+            files: listAgentFiles(world, agent),
+            posts: readPosts(world, agent),
+            diary: listDiary(world, agent),
+            photos: album.length,
+            album,
+        },
+    };
+}
+
 /** GET /photo：二进制/图片由 servePhoto 直接写响应；抽出仅为记录调用并便于单测路由参数。 */
 export function invokePhotoGet({ req, res, world, scope, agent, filePath, servePhoto }) {
     servePhoto(req, res, world, scope, agent, filePath);

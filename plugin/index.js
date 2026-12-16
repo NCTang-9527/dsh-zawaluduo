@@ -58,7 +58,7 @@ import { mergeCityLordSection } from './lib/citylord.mjs';
 import { debtLine, mergeRulesSection } from './lib/rules.mjs';
 import { placesForOverview } from './lib/world-places.mjs';
 import { autoRoads } from './lib/map-layout.mjs';
-import { applyAgentModel, applyBrowseMkdir, applyClockPost, applyConfigModel, applyFilePut, applyMapPost, applyMemorySettingsPost, applyPostCreate, applyPostDelete, applyRootConfig, applySchedulePost, buildAgentStatusResponse, buildAgentWorldResponse, buildAlbumResponse, buildAuditResponse, buildBrowseResponse, buildCheckpointResponse, buildChroniclePostResponse, buildChronicleRefResponse, buildChronicleResponse, buildConfigPayload, buildDiaryResponse, buildEconomyResponse, buildFileGetResponse, buildHealthPayload, buildMapGetResponse, buildMemorySettingsResponse, buildModelsPayload, buildRosterRouteResponse, buildScheduleResponse, buildServicesResponse, buildSessionHealthResponse, buildTimeResponse, buildWatchResponse, buildWorldResponse, buildWorldsResponse, handleAgentSay, handleClockRun, handleScheduleRun, handleWatchPost, invokePhotoGet } from './routes.mjs';
+import { applyAgentDelete, applyAgentModel, applyBrowseMkdir, applyClockPost, applyConfigModel, applyFilePut, applyMapPost, applyMemorySettingsPost, applyPostCreate, applyPostDelete, applyRootConfig, applySchedulePost, buildAgentDetailResponse, buildAgentStatusResponse, buildAgentWorldResponse, buildAlbumResponse, buildAuditResponse, buildBrowseResponse, buildCheckpointResponse, buildChroniclePostResponse, buildChronicleRefResponse, buildChronicleResponse, buildConfigPayload, buildDiaryResponse, buildEconomyResponse, buildFileGetResponse, buildHealthPayload, buildMapGetResponse, buildMemorySettingsResponse, buildModelsPayload, buildRosterRouteResponse, buildScheduleResponse, buildServicesResponse, buildSessionHealthResponse, buildTimeResponse, buildWatchResponse, buildWorldResponse, buildWorldsResponse, handleAgentSay, handleClockRun, handleScheduleRun, handleWatchPost, invokePhotoGet } from './routes.mjs';
 import { externalChannel, primaryAgentOf } from './lib/primary.mjs';
 import {
     SUMMARY_KINDS, buildTurnFacts, packForPrompt, readSummaryForPrompt, renderTurnSummary,
@@ -5581,22 +5581,10 @@ export function apply(ctx) {
                     return;
                 }
                 if (path === '/agent' && method === 'DELETE') {
-                    if (!validId(world) || !validId(agent)) {
-                        sendJson(res, 400, { error: 'world and agent required' });
-                        return;
-                    }
-                    if (String(url.searchParams.get('confirm') ?? '') !== agent) {
-                        sendJson(res, 400, { error: 'CONFIRM_REQUIRED', message: '删除需要在 confirm 里再写一次角色 id' });
-                        return;
-                    }
-                    const removed = removeAgentData(world, agent);
-                    if (!removed) {
-                        sendJson(res, 404, { error: 'NOT_FOUND' });
-                        return;
-                    }
-                    // T2.8：删角色不可逆（家、日记、相册一起走），必须留痕
-                    auditGenesis(ctx, { action: 'agent.delete', world, agent });
-                    sendJson(res, 200, { ok: true, agent });
+                    const result = applyAgentDelete({
+                        world, agent, confirm: url.searchParams.get('confirm'), validId, removeAgentData, auditGenesis, ctx,
+                    });
+                    sendJson(res, result.status, result.body);
                     return;
                 }
                 if (path === '/agent-stop' && method === 'POST') {
@@ -6021,24 +6009,11 @@ export function apply(ctx) {
                     return;
                 }
                 if (path === '/agent' && method === 'GET') {
-                    if (!validId(agent)) {
-                        sendJson(res, 400, { error: 'agent required' });
-                        return;
-                    }
-                    const home = agentDir(world, agent);
-                    const meta = readJson(join(home, 'agent.json')) ?? { id: agent, name: agent };
-                    const session = await sessionStatus(ctx, home, meta);
-                    const album = photoList(world, 'agent', agent);
-                    sendJson(res, 200, {
-                        id: agent,
-                        meta,
-                        session,
-                        files: listAgentFiles(world, agent),
-                        posts: readPosts(world, agent),
-                        diary: listDiary(world, agent),
-                        photos: album.length,
-                        album,
+                    const result = await buildAgentDetailResponse({
+                        world, agent, validId, agentDir, readJson, join, sessionStatus, ctx,
+                        photoList, listAgentFiles, readPosts, listDiary,
                     });
+                    sendJson(res, result.status, result.body);
                     return;
                 }
                 // 轻量轮询用：只回会话状态和 agent.json，不读日记/说说/相册
