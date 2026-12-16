@@ -583,6 +583,113 @@ export function applyMapPost({ world, body, validId, autoRoads, writeFileSync, w
     return { status: 200, body: { ok: true, places: places.length, roads: auto.roads.length, roadsAdded: auto.added.length } };
 }
 
+/** GET /roster：日校验并组装 buildRosterView 参数（根、日、世界列表、旧槽位、计划拍点）。 */
+export function buildRosterRouteResponse({
+    wantedDay, wantedWorld, localDay, baseRoot, buildRosterView, listWorlds, loadLegacySlots, loadSchedule, plannedBeats,
+}) {
+    if (!baseRoot())
+        return { status: 409, body: { error: 'CONFIG_REQUIRED' } };
+    const day = wantedDay || localDay();
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(day))
+        return { status: 400, body: { error: 'BAD_DAY', message: 'day 要写成 YYYY-MM-DD' } };
+    return {
+        status: 200,
+        body: buildRosterView({
+            root: baseRoot(),
+            day,
+            worlds: wantedWorld ? [wantedWorld] : listWorlds(),
+            legacy: loadLegacySlots(baseRoot()),
+            plannedBeats: plannedBeats(loadSchedule().times),
+        }),
+    };
+}
+
+/** POST /settings/memory：白名单键补丁 + 深合并一层写入 memory（不清掉未提交键），失败 400 BAD_MEMORY。 */
+export function applyMemorySettingsPost({ body, readJson, settingsFile, saveSettings, loadSettings, memoryConfig }) {
+    const patch = {};
+    for (const key of ['enabled', 'turns', 'windowHours', 'injectOn', 'keepDays', 'scope', 'coldHours']) {
+        if (body[key] !== undefined)
+            patch[key] = body[key];
+    }
+    try {
+        const raw = readJson(settingsFile()) ?? {};
+        const currentMemory = raw.memory && typeof raw.memory === 'object' ? raw.memory : {};
+        saveSettings({ memory: { ...currentMemory, ...patch } });
+    }
+    catch (error) {
+        return { status: 400, body: { error: 'BAD_MEMORY', message: String(error?.message ?? error) } };
+    }
+    return { status: 200, body: { ok: true, ...memoryConfig(loadSettings()) } };
+}
+
+/** GET /watch：观察者元信息、单独花费账（stepCost 折钱）与编年史天数。 */
+export function buildWatchResponse({
+    baseRoot, layoutWatchDir, layoutDataDir, join, readJsonSafe, stepCost, resolveModelSelection, chronicleDays, world,
+}) {
+    const root = baseRoot();
+    if (!root)
+        return { status: 409, body: { error: 'CONFIG_REQUIRED' } };
+    const home = layoutWatchDir(root);
+    const meta = readJsonSafe(join(home, 'agent.json')) ?? {};
+    const watchSpend = readJsonSafe(join(layoutDataDir(root), 'watch-spend.json')) ?? null;
+    const yuan = watchSpend
+        ? stepCost({
+            inputTokens: watchSpend.inputTokens,
+            outputTokens: watchSpend.outputTokens,
+            cacheReadTokens: watchSpend.cacheReadTokens,
+        }, resolveModelSelection(undefined).selection?.model)
+        : 0;
+    return {
+        status: 200,
+        body: {
+            ok: true,
+            exists: Boolean(meta.sessionId),
+            sessionId: meta.sessionId ?? null,
+            home,
+            spend: watchSpend ? { ...watchSpend, yuan: Math.round(yuan * 1e6) / 1e6 } : null,
+            chronicleDays: chronicleDays(world).length,
+        },
+    };
+}
+
+/** GET /browse：根目录选择、解析、目录列表（默认隐藏点目录）、盘符与父目录。 */
+export function buildBrowseResponse({
+    requestedPath, loadRootConfig, homedir, homeDir, includeHidden, resolve, readdirSync, existsSync, dirname, platform = process.platform,
+}) {
+    const config = loadRootConfig();
+    const raw = requestedPath || config?.root || homedir() || homeDir();
+    let target;
+    try {
+        target = resolve(raw);
+    }
+    catch {
+        return { status: 400, body: { error: 'BAD_PATH' } };
+    }
+    let entries = [];
+    try {
+        entries = readdirSync(target, { withFileTypes: true })
+            .filter((e) => e.isDirectory() && (includeHidden || !e.name.startsWith('.')))
+            .map((e) => e.name)
+            .sort((a, b) => (a.toLowerCase() < b.toLowerCase() ? -1 : 1));
+    }
+    catch {
+        return { status: 400, body: { error: 'UNREADABLE', message: `读不了这个目录：${target}` } };
+    }
+    const drives = platform === 'win32'
+        ? 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'.split('').filter((d) => existsSync(`${d}:\\`)).map((d) => `${d}:\\`)
+        : ['/'];
+    return {
+        status: 200,
+        body: {
+            path: target,
+            parent: dirname(target) === target ? null : dirname(target),
+            entries,
+            drives,
+            home: homeDir(),
+        },
+    };
+}
+
 /** GET /photo：二进制/图片由 servePhoto 直接写响应；抽出仅为记录调用并便于单测路由参数。 */
 export function invokePhotoGet({ req, res, world, scope, agent, filePath, servePhoto }) {
     servePhoto(req, res, world, scope, agent, filePath);

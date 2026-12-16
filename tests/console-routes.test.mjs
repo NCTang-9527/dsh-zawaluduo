@@ -1,4 +1,4 @@
-/**
+﻿/**
  * T57 控制台 handler 抽取起步：直接单测已抽到 plugin/routes.mjs 的纯 payload 构建器。
  * 覆盖 /health、GET /models、GET /config 三路；依赖全部注入，不需要 DSH。
  */
@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import { join } from 'node:path';
 
 import {
-    applyAgentModel, applyBrowseMkdir, applyConfigModel, applyMapPost, applyPostCreate, applyPostDelete, applyRootConfig, buildAgentStatusResponse, buildAgentWorldResponse, buildAlbumResponse, buildAuditResponse, buildCheckpointResponse, buildChroniclePostResponse, buildChronicleRefResponse, buildChronicleResponse, buildConfigPayload, buildDiaryResponse, buildEconomyResponse, buildHealthPayload, buildMapGetResponse, buildMemorySettingsResponse, buildModelsPayload, buildScheduleResponse, buildServicesResponse, buildSessionHealthResponse, buildTimeResponse, buildWorldResponse, buildWorldsResponse, handleClockRun, invokePhotoGet,
+    applyAgentModel, applyBrowseMkdir, applyConfigModel, applyMapPost, applyMemorySettingsPost, applyPostCreate, applyPostDelete, applyRootConfig, buildAgentStatusResponse, buildAgentWorldResponse, buildAlbumResponse, buildAuditResponse, buildBrowseResponse, buildCheckpointResponse, buildChroniclePostResponse, buildChronicleRefResponse, buildChronicleResponse, buildConfigPayload, buildDiaryResponse, buildEconomyResponse, buildHealthPayload, buildMapGetResponse, buildMemorySettingsResponse, buildModelsPayload, buildRosterRouteResponse, buildScheduleResponse, buildServicesResponse, buildSessionHealthResponse, buildTimeResponse, buildWatchResponse, buildWorldResponse, buildWorldsResponse, handleClockRun, invokePhotoGet,
 } from '../plugin/routes.mjs';
 
 const NOW = Date.parse('2026-12-15T12:00:00Z');
@@ -844,4 +844,98 @@ test('T57 POST /map：显式 start 保留；空地点数组可保存（start und
     const empty = mapPostDeps({ body: { places: [], roads: [] } });
     applyMapPost(empty.deps);
     assert.ok(!('start' in JSON.parse(empty.writes[0].text)));
+});
+
+test('T57 GET /roster：无根409、非法day400；默认day/全部世界，传world则仅该世界，参数传给 buildRosterView', () => {
+    const seen = [];
+    const base = {
+        wantedDay: '', wantedWorld: '', localDay: () => '2026-12-16', baseRoot: () => '/root',
+        buildRosterView: (args) => { seen.push(args); return { ok: true }; },
+        listWorlds: () => ['w1', 'w2'], loadLegacySlots: () => ['legacy'], loadSchedule: () => ({ times: ['08:00', '20:00'] }), plannedBeats: (times) => times.map((t) => `beat-${t}`),
+    };
+    assert.equal(buildRosterRouteResponse({ ...base, baseRoot: () => '' }).status, 409);
+    assert.equal(buildRosterRouteResponse({ ...base, wantedDay: '2026/12/16' }).status, 400);
+    const r = buildRosterRouteResponse(base);
+    assert.equal(r.status, 200);
+    assert.deepEqual(seen[0], { root: '/root', day: '2026-12-16', worlds: ['w1', 'w2'], legacy: ['legacy'], plannedBeats: ['beat-08:00', 'beat-20:00'] });
+    buildRosterRouteResponse({ ...base, wantedWorld: 'w2', wantedDay: '2026-12-15' });
+    assert.deepEqual(seen[1], { root: '/root', day: '2026-12-15', worlds: ['w2'], legacy: ['legacy'], plannedBeats: ['beat-08:00', 'beat-20:00'] });
+});
+
+test('T57 POST /settings/memory：白名单键取 patch；深合并保留旧键；成功回 ok + memoryConfig', () => {
+    const saved = [];
+    const result = applyMemorySettingsPost({
+        body: { turns: 6, keepDays: 12, secret: 'x', scope: undefined },
+        readJson: () => ({ memory: { injectOn: ['wake'], keepDays: 9 }, other: 1 }),
+        settingsFile: () => '/settings.json', saveSettings: (next) => saved.push(next),
+        loadSettings: () => ({ marker: 1 }), memoryConfig: (s) => ({ turns: 6, keepDays: 12, marker: s.marker }),
+    });
+    assert.deepEqual(saved, [{ memory: { injectOn: ['wake'], keepDays: 12, turns: 6 } }]);
+    assert.deepEqual(result, { status: 200, body: { ok: true, turns: 6, keepDays: 12, marker: 1 } });
+});
+
+test('T57 POST /settings/memory：saveSettings 抛错 → 400 BAD_MEMORY 带 message', () => {
+    const result = applyMemorySettingsPost({
+        body: { turns: 'bad' }, readJson: () => ({}), settingsFile: () => '/s.json',
+        saveSettings: () => { throw new Error('turns 必须是非负整数'); }, loadSettings: () => ({}), memoryConfig: () => ({}),
+    });
+    assert.equal(result.status, 400);
+    assert.equal(result.body.error, 'BAD_MEMORY');
+    assert.match(result.body.message, /turns/);
+});
+
+test('T57 GET /watch：无根409；无会话/无花费 → exists:false spend:null；有花费时 stepCost 折钱并保留原字段', () => {
+    const base = {
+        baseRoot: () => '/root', layoutWatchDir: () => '/root/watch', layoutDataDir: () => '/root/data', join: (...p) => p.join('/'),
+        readJsonSafe: () => undefined, stepCost: () => 0.1234567, resolveModelSelection: () => ({ selection: { model: 'm' } }),
+        chronicleDays: () => ['a', 'b'], world: 'w1',
+    };
+    assert.equal(buildWatchResponse({ ...base, baseRoot: () => '' }).status, 409);
+    const empty = buildWatchResponse(base);
+    assert.deepEqual(empty, { status: 200, body: { ok: true, exists: false, sessionId: null, home: '/root/watch', spend: null, chronicleDays: 2 } });
+    const withSpend = buildWatchResponse({
+        ...base,
+        readJsonSafe: (file) => (file.endsWith('agent.json') ? { sessionId: 's1' } : { inputTokens: 10, outputTokens: 2, cacheReadTokens: 0 }),
+    });
+    assert.equal(withSpend.body.exists, true);
+    assert.equal(withSpend.body.sessionId, 's1');
+    assert.deepEqual(withSpend.body.spend, { inputTokens: 10, outputTokens: 2, cacheReadTokens: 0, yuan: 0.123457 });
+});
+
+function browseGetDeps(overrides = {}) {
+    const readdirArgs = [];
+    return {
+        readdirArgs,
+        deps: {
+            requestedPath: '', loadRootConfig: () => ({ root: '/configured' }), homedir: () => '/home/u', homeDir: () => '/fallback',
+            includeHidden: false, resolve: (p) => p, readdirSync: (dir, opts) => { readdirArgs.push({ dir, opts }); return [
+                { name: 'b', isDirectory: () => true }, { name: 'A', isDirectory: () => true },
+                { name: '.hidden', isDirectory: () => true }, { name: 'file.txt', isDirectory: () => false },
+            ]; }, existsSync: (p) => p === 'C:\\' || p === 'D:\\', dirname: (p) => p === '/' ? '/' : '/parent', platform: 'win32', ...overrides,
+        },
+    };
+}
+
+test('T57 GET /browse：默认取配置根；只列目录并按不区分大小写排序；隐藏目录默认不列；Windows 盘符/父目录/home', () => {
+    const { deps, readdirArgs } = browseGetDeps();
+    const result = buildBrowseResponse(deps);
+    assert.equal(result.status, 200);
+    assert.equal(result.body.path, '/configured');
+    assert.deepEqual(result.body.entries, ['A', 'b']);
+    assert.equal(result.body.parent, '/parent');
+    assert.deepEqual(result.body.drives, ['C:\\', 'D:\\']);
+    assert.equal(result.body.home, '/fallback');
+    assert.equal(readdirArgs[0].dir, '/configured');
+    const hidden = buildBrowseResponse({ ...deps, includeHidden: true });
+    assert.deepEqual(hidden.body.entries, ['.hidden', 'A', 'b']);
+});
+
+test('T57 GET /browse：resolve 抛错→400 BAD_PATH；读目录失败→400 UNREADABLE 含目标', () => {
+    const bad = browseGetDeps({ resolve: () => { throw new Error('bad'); } });
+    assert.deepEqual(buildBrowseResponse(bad.deps), { status: 400, body: { error: 'BAD_PATH' } });
+    const unreadable = browseGetDeps({ readdirSync: () => { throw new Error('EACCES'); } });
+    const r = buildBrowseResponse(unreadable.deps);
+    assert.equal(r.status, 400);
+    assert.equal(r.body.error, 'UNREADABLE');
+    assert.match(r.body.message, /\/configured/);
 });

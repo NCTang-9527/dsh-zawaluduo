@@ -58,7 +58,7 @@ import { mergeCityLordSection } from './lib/citylord.mjs';
 import { debtLine, mergeRulesSection } from './lib/rules.mjs';
 import { placesForOverview } from './lib/world-places.mjs';
 import { autoRoads } from './lib/map-layout.mjs';
-import { applyAgentModel, applyBrowseMkdir, applyConfigModel, applyMapPost, applyPostCreate, applyPostDelete, applyRootConfig, buildAgentStatusResponse, buildAgentWorldResponse, buildAlbumResponse, buildAuditResponse, buildCheckpointResponse, buildChroniclePostResponse, buildChronicleRefResponse, buildChronicleResponse, buildConfigPayload, buildDiaryResponse, buildEconomyResponse, buildHealthPayload, buildMapGetResponse, buildMemorySettingsResponse, buildModelsPayload, buildScheduleResponse, buildServicesResponse, buildSessionHealthResponse, buildTimeResponse, buildWorldResponse, buildWorldsResponse, handleClockRun, invokePhotoGet } from './routes.mjs';
+import { applyAgentModel, applyBrowseMkdir, applyConfigModel, applyMapPost, applyMemorySettingsPost, applyPostCreate, applyPostDelete, applyRootConfig, buildAgentStatusResponse, buildAgentWorldResponse, buildAlbumResponse, buildAuditResponse, buildBrowseResponse, buildCheckpointResponse, buildChroniclePostResponse, buildChronicleRefResponse, buildChronicleResponse, buildConfigPayload, buildDiaryResponse, buildEconomyResponse, buildHealthPayload, buildMapGetResponse, buildMemorySettingsResponse, buildModelsPayload, buildRosterRouteResponse, buildScheduleResponse, buildServicesResponse, buildSessionHealthResponse, buildTimeResponse, buildWatchResponse, buildWorldResponse, buildWorldsResponse, handleClockRun, invokePhotoGet } from './routes.mjs';
 import { externalChannel, primaryAgentOf } from './lib/primary.mjs';
 import {
     SUMMARY_KINDS, buildTurnFacts, packForPrompt, readSummaryForPrompt, renderTurnSummary,
@@ -4927,38 +4927,12 @@ export function apply(ctx) {
                     return;
                 }
                 if (path === '/browse' && method === 'GET') {
-                    const config = loadRootConfig();
-                    const raw = url.searchParams.get('path') || config?.root || homedir() || homeDir();
-                    const includeHidden = url.searchParams.get('hidden') === '1';
-                    let target;
-                    try {
-                        target = resolve(raw);
-                    }
-                    catch {
-                        sendJson(res, 400, { error: 'BAD_PATH' });
-                        return;
-                    }
-                    let entries = [];
-                    try {
-                        entries = readdirSync(target, { withFileTypes: true })
-                            .filter((e) => e.isDirectory() && (includeHidden || !e.name.startsWith('.')))
-                            .map((e) => e.name)
-                            .sort((a, b) => (a.toLowerCase() < b.toLowerCase() ? -1 : 1));
-                    }
-                    catch {
-                        sendJson(res, 400, { error: 'UNREADABLE', message: `读不了这个目录：${target}` });
-                        return;
-                    }
-                    const drives = process.platform === 'win32'
-                        ? 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'.split('').filter((d) => existsSync(`${d}:\\`)).map((d) => `${d}:\\`)
-                        : ['/'];
-                    sendJson(res, 200, {
-                        path: target,
-                        parent: dirname(target) === target ? null : dirname(target),
-                        entries,
-                        drives,
-                        home: homeDir(),
+                    const result = buildBrowseResponse({
+                        requestedPath: url.searchParams.get('path'), loadRootConfig, homedir, homeDir,
+                        includeHidden: url.searchParams.get('hidden') === '1',
+                        resolve, readdirSync, existsSync, dirname,
                     });
+                    sendJson(res, result.status, result.body);
                     return;
                 }
                 if (path === '/models' && method === 'GET') {
@@ -5164,24 +5138,11 @@ export function apply(ctx) {
                 }
                 // 名册：一天里每一拍谁上了、谁没上、为什么。控制台「运行」分区用。
                 if (path === '/roster' && method === 'GET') {
-                    if (!baseRoot()) {
-                        sendJson(res, 409, { error: 'CONFIG_REQUIRED' });
-                        return;
-                    }
-                    const day = url.searchParams.get('day') || localDay();
-                    if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) {
-                        sendJson(res, 400, { error: 'BAD_DAY', message: 'day 要写成 YYYY-MM-DD' });
-                        return;
-                    }
-                    const wantWorld = url.searchParams.get('world');
-                    // 视图组装在 lib/roster.mjs 里（有单测）；这里只取参数、写响应
-                    sendJson(res, 200, buildRosterView({
-                        root: baseRoot(),
-                        day,
-                        worlds: wantWorld ? [wantWorld] : listWorlds(),
-                        legacy: loadLegacySlots(baseRoot()),
-                        plannedBeats: plannedBeats(loadSchedule().times),
-                    }));
+                    const result = buildRosterRouteResponse({
+                        wantedDay: url.searchParams.get('day'), wantedWorld: url.searchParams.get('world'), localDay, baseRoot,
+                        buildRosterView, listWorlds, loadLegacySlots, loadSchedule, plannedBeats,
+                    });
+                    sendJson(res, result.status, result.body);
                     return;
                 }
                 if (path === '/schedule' && method === 'GET') {
@@ -5420,23 +5381,8 @@ export function apply(ctx) {
                         sendJson(res, 400, { error: 'BAD_JSON' });
                         return;
                     }
-                    const patch = {};
-                    for (const key of ['enabled', 'turns', 'windowHours', 'injectOn', 'keepDays', 'scope', 'coldHours']) {
-                        if (body[key] !== undefined)
-                            patch[key] = body[key];
-                    }
-                    try {
-                        // 深合并一层：`saveSettings` 是浅合并，直接传 `{memory: patch}` 会把
-                        // 没在这次表单里的记忆键（比如 `injectOn`）整个抹掉。
-                        const raw = readJson(settingsFile()) ?? {};
-                        const currentMemory = raw.memory && typeof raw.memory === 'object' ? raw.memory : {};
-                        saveSettings({ memory: { ...currentMemory, ...patch } });
-                    }
-                    catch (error) {
-                        sendJson(res, 400, { error: 'BAD_MEMORY', message: String(error?.message ?? error) });
-                        return;
-                    }
-                    sendJson(res, 200, { ok: true, ...memoryConfig(loadSettings()) });
+                    const result = applyMemorySettingsPost({ body, readJson, settingsFile, saveSettings, loadSettings, memoryConfig });
+                    sendJson(res, result.status, result.body);
                     return;
                 }
                 // ---------- T32：观察者（D-62） ----------
@@ -5444,31 +5390,10 @@ export function apply(ctx) {
                 // 观察者是**另一个会话、另一个预设、另一个钱包**：不挂在 homes/ 下、
                 // 不进角色列表、不被钟唤醒、不进抄本、不进网关。它只有一个只读工具集。
                 if (path === '/watch' && method === 'GET') {
-                    const root = baseRoot();
-                    if (!root) {
-                        sendJson(res, 409, { error: 'CONFIG_REQUIRED' });
-                        return;
-                    }
-                    const home = layoutWatchDir(root);
-                    const meta = readJsonSafe(join(home, 'agent.json')) ?? {};
-                    // T32：观察者的花费单独一份账，**不进** `usage.json` / `spend.json`。
-                    // 这里用插件自己的 `stepCost` 把 token 折成钱——价目表只有这一处。
-                    const watchSpend = readJsonSafe(join(layoutDataDir(root), 'watch-spend.json')) ?? null;
-                    const yuan = watchSpend
-                        ? stepCost({
-                            inputTokens: watchSpend.inputTokens,
-                            outputTokens: watchSpend.outputTokens,
-                            cacheReadTokens: watchSpend.cacheReadTokens,
-                        }, resolveModelSelection(undefined).selection?.model)
-                        : 0;
-                    sendJson(res, 200, {
-                        ok: true,
-                        exists: Boolean(meta.sessionId),
-                        sessionId: meta.sessionId ?? null,
-                        home,
-                        spend: watchSpend ? { ...watchSpend, yuan: Math.round(yuan * 1e6) / 1e6 } : null,
-                        chronicleDays: chronicleDays(world).length,
+                    const result = buildWatchResponse({
+                        baseRoot, layoutWatchDir, layoutDataDir, join, readJsonSafe, stepCost, resolveModelSelection, chronicleDays, world,
                     });
+                    sendJson(res, result.status, result.body);
                     return;
                 }
                 if (path === '/watch' && method === 'POST') {
