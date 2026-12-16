@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import { join } from 'node:path';
 
 import {
-    applyAgentModel, applyBrowseMkdir, applyConfigModel, applyFilePut, applyMapPost, applyMemorySettingsPost, applyPostCreate, applyPostDelete, applyRootConfig, applySchedulePost, buildAgentStatusResponse, buildAgentWorldResponse, buildAlbumResponse, buildAuditResponse, buildBrowseResponse, buildCheckpointResponse, buildChroniclePostResponse, buildChronicleRefResponse, buildChronicleResponse, buildConfigPayload, buildDiaryResponse, buildEconomyResponse, buildFileGetResponse, buildHealthPayload, buildMapGetResponse, buildMemorySettingsResponse, buildModelsPayload, buildRosterRouteResponse, buildScheduleResponse, buildServicesResponse, buildSessionHealthResponse, buildTimeResponse, buildWatchResponse, buildWorldResponse, buildWorldsResponse, handleAgentSay, handleClockRun, handleScheduleRun, handleWatchPost, invokePhotoGet,
+    applyAgentModel, applyBrowseMkdir, applyClockPost, applyConfigModel, applyFilePut, applyMapPost, applyMemorySettingsPost, applyPostCreate, applyPostDelete, applyRootConfig, applySchedulePost, buildAgentStatusResponse, buildAgentWorldResponse, buildAlbumResponse, buildAuditResponse, buildBrowseResponse, buildCheckpointResponse, buildChroniclePostResponse, buildChronicleRefResponse, buildChronicleResponse, buildConfigPayload, buildDiaryResponse, buildEconomyResponse, buildFileGetResponse, buildHealthPayload, buildMapGetResponse, buildMemorySettingsResponse, buildModelsPayload, buildRosterRouteResponse, buildScheduleResponse, buildServicesResponse, buildSessionHealthResponse, buildTimeResponse, buildWatchResponse, buildWorldResponse, buildWorldsResponse, handleAgentSay, handleClockRun, handleScheduleRun, handleWatchPost, invokePhotoGet,
 } from '../plugin/routes.mjs';
 
 const NOW = Date.parse('2026-12-15T12:00:00Z');
@@ -1111,4 +1111,57 @@ test('T57 PUT /file：可新建 who.md 会建父目录；text 非字符串400；
     assert.deepEqual(missingText, { status: 400, body: { error: 'text required' } });
     const failed = applyFilePut(fileDeps({ writeText: () => false }).deps);
     assert.deepEqual(failed, { status: 500, body: { error: 'write failed' } });
+});
+
+function clockPostDeps(overrides = {}) {
+    const state = { saved: [], audits: [], files: [] };
+    const settings = { clock: { enabled: true, time: '00:30', prompt: '旧提示' }, dailyBudget: 5, tokenWorldLimit: 100, tokenAgentLimit: 20 };
+    return {
+        state,
+        deps: {
+            body: { enabled: false, time: ' 23:59 ', prompt: ' 记一笔 ', dailyBudget: 7, reason: '预算调整' },
+            timePattern: /^([01]\d|2[0-3]):[0-5]\d$/, loadSettings: () => settings, saveSettings: (patch) => state.saved.push(patch),
+            auditGenesis: (ctx, entry) => state.audits.push({ ctx, entry }), budgetAudit: (entry) => ({ audited: entry }),
+            readJsonSafe: () => ({ tokens: { worldLimit: 100, agentLimit: 20 }, other: 'keep' }),
+            settingsFile: () => '/settings.json', writeFileAtomic: (file, text) => state.files.push({ file, text }),
+            ctx: { marker: 1 }, worldQuery: 'w1', ...overrides,
+        },
+    };
+}
+
+test('T57 POST /clock：非法 enabled/time/prompt/budget → 400 对应错误，不保存不审计', () => {
+    for (const [body, code] of [[{ enabled: 'x' }, 'BAD_CLOCK'], [{ time: '24:00' }, 'BAD_CLOCK'], [{ prompt: '  ' }, 'BAD_CLOCK'], [{ dailyBudget: -1 }, 'BAD_BUDGET']]) {
+        const { deps, state } = clockPostDeps({ body });
+        const r = applyClockPost(deps);
+        assert.equal(r.status, 400);
+        assert.equal(r.body.error, code);
+        assert.equal(state.saved.length + state.audits.length + state.files.length, 0);
+    }
+});
+
+test('T57 POST /clock：enabled/time/prompt 合并进 patch.clock；dailyBudget 保存并审计 before/after/reason/world', () => {
+    const { deps, state } = clockPostDeps();
+    const r = applyClockPost(deps);
+    assert.deepEqual(r, { status: 200, body: { ok: true } });
+    assert.deepEqual(state.saved, [{ clock: { enabled: false, time: '23:59', prompt: '记一笔' }, dailyBudget: 7 }]);
+    assert.equal(state.audits.length, 1);
+    assert.deepEqual(state.audits[0], { ctx: { marker: 1 }, entry: { audited: { world: 'w1', field: 'dailyBudget', before: 5, after: 7, reason: '预算调整' } } });
+});
+
+test('T57 POST /clock：dailyBudget null 删除并审计 after undefined；不改其他时钟键', () => {
+    const { deps, state } = clockPostDeps({ body: { dailyBudget: null } });
+    applyClockPost(deps);
+    assert.deepEqual(state.saved, [{ dailyBudget: undefined }]);
+    assert.equal(state.audits[0].entry.audited.after, undefined);
+});
+
+test('T57 POST /clock：tokenWorldLimit/AgentLimit 写 settings.tokens（0→undefined），保留 other，并审计上限字段', () => {
+    const { deps, state } = clockPostDeps({ body: { tokenWorldLimit: 0, tokenAgentLimit: 50, reason: 'tokens' } });
+    applyClockPost(deps);
+    assert.equal(state.saved.length, 1);
+    assert.equal(state.files.length, 1);
+    assert.deepEqual(JSON.parse(state.files[0].text), { tokens: { agentLimit: 50 }, other: 'keep' });
+    assert.equal(state.audits.length, 1);
+    assert.equal(state.audits[0].entry.audited.field, 'tokenWorldLimit');
+    assert.equal(state.audits[0].entry.audited.after, 0);
 });

@@ -58,7 +58,7 @@ import { mergeCityLordSection } from './lib/citylord.mjs';
 import { debtLine, mergeRulesSection } from './lib/rules.mjs';
 import { placesForOverview } from './lib/world-places.mjs';
 import { autoRoads } from './lib/map-layout.mjs';
-import { applyAgentModel, applyBrowseMkdir, applyConfigModel, applyFilePut, applyMapPost, applyMemorySettingsPost, applyPostCreate, applyPostDelete, applyRootConfig, applySchedulePost, buildAgentStatusResponse, buildAgentWorldResponse, buildAlbumResponse, buildAuditResponse, buildBrowseResponse, buildCheckpointResponse, buildChroniclePostResponse, buildChronicleRefResponse, buildChronicleResponse, buildConfigPayload, buildDiaryResponse, buildEconomyResponse, buildFileGetResponse, buildHealthPayload, buildMapGetResponse, buildMemorySettingsResponse, buildModelsPayload, buildRosterRouteResponse, buildScheduleResponse, buildServicesResponse, buildSessionHealthResponse, buildTimeResponse, buildWatchResponse, buildWorldResponse, buildWorldsResponse, handleAgentSay, handleClockRun, handleScheduleRun, handleWatchPost, invokePhotoGet } from './routes.mjs';
+import { applyAgentModel, applyBrowseMkdir, applyClockPost, applyConfigModel, applyFilePut, applyMapPost, applyMemorySettingsPost, applyPostCreate, applyPostDelete, applyRootConfig, applySchedulePost, buildAgentStatusResponse, buildAgentWorldResponse, buildAlbumResponse, buildAuditResponse, buildBrowseResponse, buildCheckpointResponse, buildChroniclePostResponse, buildChronicleRefResponse, buildChronicleResponse, buildConfigPayload, buildDiaryResponse, buildEconomyResponse, buildFileGetResponse, buildHealthPayload, buildMapGetResponse, buildMemorySettingsResponse, buildModelsPayload, buildRosterRouteResponse, buildScheduleResponse, buildServicesResponse, buildSessionHealthResponse, buildTimeResponse, buildWatchResponse, buildWorldResponse, buildWorldsResponse, handleAgentSay, handleClockRun, handleScheduleRun, handleWatchPost, invokePhotoGet } from './routes.mjs';
 import { externalChannel, primaryAgentOf } from './lib/primary.mjs';
 import {
     SUMMARY_KINDS, buildTurnFacts, packForPrompt, readSummaryForPrompt, renderTurnSummary,
@@ -5026,73 +5026,14 @@ export function apply(ctx) {
                         sendJson(res, 400, { error: 'BAD_JSON' });
                         return;
                     }
-                    const patch = {};
-                    if (body.enabled !== undefined) {
-                        if (typeof body.enabled !== 'boolean') {
-                            sendJson(res, 400, { error: 'BAD_CLOCK', message: 'enabled 必须是布尔值' });
-                            return;
-                        }
-                        patch.clock = { ...loadSettings().clock, enabled: body.enabled };
-                    }
-                    if (body.time !== undefined) {
-                        const time = String(body.time ?? '').trim();
-                        if (!CLOCK_TIME.test(time)) {
-                            sendJson(res, 400, { error: 'BAD_CLOCK', message: '时间要写成 HH:MM（00:00–23:59）' });
-                            return;
-                        }
-                        patch.clock = { ...(patch.clock || loadSettings().clock), time };
-                    }
-                    if (body.prompt !== undefined) {
-                        const prompt = String(body.prompt ?? '').trim();
-                        if (!prompt) {
-                            sendJson(res, 400, { error: 'BAD_CLOCK', message: '记什么不能为空' });
-                            return;
-                        }
-                        patch.clock = { ...(patch.clock || loadSettings().clock), prompt };
-                    }
-                    if (body.dailyBudget !== undefined) {
-                        if (body.dailyBudget === null || body.dailyBudget === '') {
-                            patch.dailyBudget = undefined;
-                        }
-                        else {
-                            const budget = Number(body.dailyBudget);
-                            if (!Number.isFinite(budget) || budget < 0) {
-                                sendJson(res, 400, { error: 'BAD_BUDGET', message: '额度要是正数，留空表示不限' });
-                                return;
-                            }
-                            patch.dailyBudget = budget;
-                        }
-                    }
-                    // T2.8：额度是创世级设置，改了必须留痕（尤其是「恢复只能改上限」）
-                    const before = loadSettings();
-                    saveSettings(patch);
-                    if (body.dailyBudget !== undefined)
-                        auditGenesis(ctx, budgetAudit({
-                            world: url.searchParams.get('world') || null,
-                            field: 'dailyBudget',
-                            before: before.dailyBudget,
-                            after: patch.dailyBudget,
-                            reason: typeof body.reason === 'string' ? body.reason : undefined,
-                        }));
-                    if (body.tokenWorldLimit !== undefined || body.tokenAgentLimit !== undefined) {
-                        const tokens = { ...(readJsonSafe(settingsFile())?.tokens ?? {}) };
-                        if (body.tokenWorldLimit !== undefined)
-                            tokens.worldLimit = Number(body.tokenWorldLimit) || undefined;
-                        if (body.tokenAgentLimit !== undefined)
-                            tokens.agentLimit = Number(body.tokenAgentLimit) || undefined;
-                        const raw = readJsonSafe(settingsFile()) ?? {};
-                        writeFileAtomic(settingsFile(), JSON.stringify({ ...raw, tokens }, null, 2) + '\n');
-                        auditGenesis(ctx, budgetAudit({
-                            world: url.searchParams.get('world') || null,
-                            field: body.tokenWorldLimit !== undefined ? 'tokenWorldLimit' : 'tokenAgentLimit',
-                            before: before.tokenWorldLimit ?? before.tokenAgentLimit,
-                            after: body.tokenWorldLimit ?? body.tokenAgentLimit,
-                            reason: typeof body.reason === 'string' ? body.reason : undefined,
-                        }));
-                    }
-                    sendJson(res, 200, { ok: true });
+                    const result = applyClockPost({
+                        body, timePattern: CLOCK_TIME, loadSettings, saveSettings, auditGenesis, budgetAudit,
+                        readJsonSafe, settingsFile, writeFileAtomic, ctx, worldQuery: url.searchParams.get('world') || null,
+                    });
+                    sendJson(res, result.status, result.body);
                     return;
                 }
+
                 if (path === '/clock/run' && method === 'POST') {
                     // T57：审计+开钟+状态码抽到 routes.mjs#handleClockRun。
                     const result = await handleClockRun({ world: url.searchParams.get('world') || null, auditGenesis, ctx, runClock });

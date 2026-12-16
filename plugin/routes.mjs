@@ -827,6 +827,71 @@ export function applyFilePut({
     return { status: 200, body: { ok: true, path: relPath, bytes: Buffer.byteLength(body.text) } };
 }
 
+/**
+ * POST /clock：节奏/额度/提示词/令牌上限的校验与保存，额度变化必须审计。
+ * 依赖全部注入，行为与 index 内联实现一致（返回 {status, body}）。
+ */
+export function applyClockPost({
+    body, timePattern, loadSettings, saveSettings, auditGenesis, budgetAudit, readJsonSafe, settingsFile, writeFileAtomic, ctx, worldQuery,
+}) {
+    const patch = {};
+    if (body.enabled !== undefined) {
+        if (typeof body.enabled !== 'boolean')
+            return { status: 400, body: { error: 'BAD_CLOCK', message: 'enabled 必须是布尔值' } };
+        patch.clock = { ...loadSettings().clock, enabled: body.enabled };
+    }
+    if (body.time !== undefined) {
+        const time = String(body.time ?? '').trim();
+        if (!timePattern.test(time))
+            return { status: 400, body: { error: 'BAD_CLOCK', message: '时间要写成 HH:MM（00:00–23:59）' } };
+        patch.clock = { ...(patch.clock || loadSettings().clock), time };
+    }
+    if (body.prompt !== undefined) {
+        const prompt = String(body.prompt ?? '').trim();
+        if (!prompt)
+            return { status: 400, body: { error: 'BAD_CLOCK', message: '记什么不能为空' } };
+        patch.clock = { ...(patch.clock || loadSettings().clock), prompt };
+    }
+    if (body.dailyBudget !== undefined) {
+        if (body.dailyBudget === null || body.dailyBudget === '') {
+            patch.dailyBudget = undefined;
+        }
+        else {
+            const budget = Number(body.dailyBudget);
+            if (!Number.isFinite(budget) || budget < 0)
+                return { status: 400, body: { error: 'BAD_BUDGET', message: '额度要是正数，留空表示不限' } };
+            patch.dailyBudget = budget;
+        }
+    }
+    const before = loadSettings();
+    saveSettings(patch);
+    if (body.dailyBudget !== undefined)
+        auditGenesis(ctx, budgetAudit({
+            world: worldQuery || null,
+            field: 'dailyBudget',
+            before: before.dailyBudget,
+            after: patch.dailyBudget,
+            reason: typeof body.reason === 'string' ? body.reason : undefined,
+        }));
+    if (body.tokenWorldLimit !== undefined || body.tokenAgentLimit !== undefined) {
+        const tokens = { ...(readJsonSafe(settingsFile())?.tokens ?? {}) };
+        if (body.tokenWorldLimit !== undefined)
+            tokens.worldLimit = Number(body.tokenWorldLimit) || undefined;
+        if (body.tokenAgentLimit !== undefined)
+            tokens.agentLimit = Number(body.tokenAgentLimit) || undefined;
+        const raw = readJsonSafe(settingsFile()) ?? {};
+        writeFileAtomic(settingsFile(), JSON.stringify({ ...raw, tokens }, null, 2) + '\n');
+        auditGenesis(ctx, budgetAudit({
+            world: worldQuery || null,
+            field: body.tokenWorldLimit !== undefined ? 'tokenWorldLimit' : 'tokenAgentLimit',
+            before: before.tokenWorldLimit ?? before.tokenAgentLimit,
+            after: body.tokenWorldLimit ?? body.tokenAgentLimit,
+            reason: typeof body.reason === 'string' ? body.reason : undefined,
+        }));
+    }
+    return { status: 200, body: { ok: true } };
+}
+
 /** GET /photo：二进制/图片由 servePhoto 直接写响应；抽出仅为记录调用并便于单测路由参数。 */
 export function invokePhotoGet({ req, res, world, scope, agent, filePath, servePhoto }) {
     servePhoto(req, res, world, scope, agent, filePath);
