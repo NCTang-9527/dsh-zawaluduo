@@ -33,7 +33,14 @@ test('T52：/map 的 GET 与 POST 在碰 worldPath 之前各自挡一次缺 worl
     const postEnd = host.indexOf("if (path === '/economy' && method === 'GET')", postStart);
     assert.ok(postEnd > postStart);
     const postBlock = host.slice(postStart, postEnd);
-    for (const [label, block, sink] of [['GET', getBlock, "worldPath(world, 'map.json')"], ['POST', postBlock, "worldPath(world, 'map.json')"]]) {
+    // T57：GET /map 的守卫/读取抽到 routes.mjs#buildMapGetResponse；index 只注入依赖并发送。
+    assert.match(getBlock, /buildMapGetResponse\(\{ world, validId, readJsonSafe, worldPath \}\)/);
+    const getHelper = routes.slice(routes.indexOf('export function buildMapGetResponse('));
+    const getGuard = getHelper.indexOf('if (!validId(world))');
+    const getUse = getHelper.indexOf('worldPath(world, \'map.json\')');
+    assert.ok(getGuard >= 0 && getUse > getGuard, 'GET /map 应在 routes.mjs 中先挡 world 再读 map.json');
+    assert.match(getHelper.slice(getGuard, getGuard + 180), /sendJson|return \{ status: 400, body: \{ error: 'world required' \} \}/);
+    for (const [label, block, sink] of [['POST', postBlock, "worldPath(world, 'map.json')"]]) {
         const guard = block.indexOf('if (!validId(world))');
         const use = block.indexOf(sink);
         assert.ok(guard >= 0, `${label} /map 应有 validId(world) 守卫`);

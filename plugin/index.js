@@ -58,7 +58,7 @@ import { mergeCityLordSection } from './lib/citylord.mjs';
 import { debtLine, mergeRulesSection } from './lib/rules.mjs';
 import { placesForOverview } from './lib/world-places.mjs';
 import { autoRoads } from './lib/map-layout.mjs';
-import { applyAgentModel, applyBrowseMkdir, applyConfigModel, applyPostCreate, applyPostDelete, applyRootConfig, buildAgentStatusResponse, buildAgentWorldResponse, buildAuditResponse, buildCheckpointResponse, buildConfigPayload, buildDiaryResponse, buildEconomyResponse, buildHealthPayload, buildModelsPayload, buildScheduleResponse, buildServicesResponse, buildSessionHealthResponse, buildTimeResponse, buildWorldResponse, buildWorldsResponse, handleClockRun } from './routes.mjs';
+import { applyAgentModel, applyBrowseMkdir, applyConfigModel, applyPostCreate, applyPostDelete, applyRootConfig, buildAgentStatusResponse, buildAgentWorldResponse, buildAlbumResponse, buildAuditResponse, buildCheckpointResponse, buildChroniclePostResponse, buildChronicleRefResponse, buildChronicleResponse, buildConfigPayload, buildDiaryResponse, buildEconomyResponse, buildHealthPayload, buildMapGetResponse, buildMemorySettingsResponse, buildModelsPayload, buildScheduleResponse, buildServicesResponse, buildSessionHealthResponse, buildTimeResponse, buildWorldResponse, buildWorldsResponse, handleClockRun, invokePhotoGet } from './routes.mjs';
 import { externalChannel, primaryAgentOf } from './lib/primary.mjs';
 import {
     SUMMARY_KINDS, buildTurnFacts, packForPrompt, readSummaryForPrompt, renderTurnSummary,
@@ -5301,13 +5301,8 @@ export function apply(ctx) {
                     return;
                 }
                 if (path === '/map' && method === 'GET') {
-                    // T52 第 1 步：/map 在全局 ?world= 校验之前，必须自己挡一次。
-                    // 空 world 会让 layoutWorldDir 抛 BAD_WORLD 变成 500；地图屏实际需要的是 400。
-                    if (!validId(world)) {
-                        sendJson(res, 400, { error: 'world required' });
-                        return;
-                    }
-                    sendJson(res, 200, { map: readJsonSafe(worldPath(world, 'map.json')) ?? null });
+                    const result = buildMapGetResponse({ world, validId, readJsonSafe, worldPath });
+                    sendJson(res, result.status, result.body);
                     return;
                 }
                 if (path === '/map' && method === 'POST') {
@@ -5448,13 +5443,8 @@ export function apply(ctx) {
                     return;
                 }
                 if (path === '/settings/memory' && method === 'GET') {
-                    // T31 / D-61：记忆六项设置。返回的是**生效值**（含默认值），
-                    // 不是「文件里写了什么」——控制台的输入框该显示她真正在用的那个数。
-                    const settings = loadSettings();
-                    sendJson(res, 200, {
-                        ...memoryConfig(settings),
-                        note: '改完下一次注入生效（已经贴过的记忆块不会撤回）。',
-                    });
+                    const result = buildMemorySettingsResponse({ loadSettings, memoryConfig });
+                    sendJson(res, result.status, result.body);
                     return;
                 }
                 if (path === '/settings/memory' && method === 'POST') {
@@ -6186,35 +6176,21 @@ export function apply(ctx) {
                     return;
                 }
                 if (path === '/album' && method === 'GET') {
-                    const scope = url.searchParams.get('scope') === 'agent' ? 'agent' : 'world';
-                    if (scope === 'agent' && !validId(agent)) {
-                        sendJson(res, 400, { error: 'agent required' });
-                        return;
-                    }
-                    sendJson(res, 200, { scope, photos: photoList(world, scope, agent) });
+                    const result = buildAlbumResponse({ scopeParam: url.searchParams.get('scope'), agent, validId, world, photoList });
+                    sendJson(res, result.status, result.body);
                     return;
                 }
                 if (path === '/chronicle' && method === 'GET') {
-                    const days = chronicleDays(world);
-                    const wanted = url.searchParams.get('day');
-                    const day = wanted && CHRONICLE_DAY.test(wanted) ? wanted : (days[0] ?? null);
-                    const text = day ? (readChronicle(world, day) ?? '') : '';
-                    // T34：把条目也返回，列表页要按条列、升格要按锚点定位。
-                    // `text` 保留：老控制台读的是它。
-                    sendJson(res, 200, {
-                        days,
-                        day,
-                        text,
-                        entries: day ? parseEntries(text).map((entry) => ({
-                            anchor: entry.anchor, summary: entry.summary,
-                        })) : [],
-                        lastDay: readState(baseRoot(), world).lastDay ?? null,
+                    const result = buildChronicleResponse({
+                        world, wantedDay: url.searchParams.get('day'), dayPattern: CHRONICLE_DAY,
+                        chronicleDays, readChronicle, parseEntries, readState, baseRoot,
                     });
+                    sendJson(res, result.status, result.body);
                     return;
                 }
                 if (path === '/chronicle' && method === 'POST') {
-                    // 编年史只读：控制台不提供写入。观察者通过 `chronicle_append` 写（T33）。
-                    sendJson(res, 403, { error: 'READ_ONLY', message: '编年史只能读；写入由观察者负责' });
+                    const result = buildChroniclePostResponse();
+                    sendJson(res, result.status, result.body);
                     return;
                 }
                 // ---------- T33 / T34：编年史的写、跳转、升格 ----------
@@ -6244,14 +6220,8 @@ export function apply(ctx) {
                     return;
                 }
                 if (path === '/chronicle/ref' && method === 'GET') {
-                    // T34：点「证据」跳到原文。改过的正文返回 sourceChanged（T30 的同一套口径）。
-                    const ref = url.searchParams.get('ref') ?? '';
-                    const result = readByRef({ root: baseRoot(), world, ref });
-                    if (!result.ok) {
-                        sendJson(res, result.error === 'BAD_REF' ? 400 : 409, result);
-                        return;
-                    }
-                    sendJson(res, 200, result);
+                    const result = buildChronicleRefResponse({ ref: url.searchParams.get('ref') ?? '', baseRoot, world, readByRef });
+                    sendJson(res, result.status, result.body);
                     return;
                 }
                 if (path === '/chronicle/promote' && method === 'POST') {
@@ -6510,7 +6480,7 @@ export function apply(ctx) {
                     return;
                 }
                 if (path === '/photo' && method === 'GET') {
-                    servePhoto(req, res, world, scope, agent, url.searchParams.get('path') ?? '');
+                    invokePhotoGet({ req, res, world, scope, agent, filePath: url.searchParams.get('path') ?? '', servePhoto });
                     return;
                 }
                 if (path === '/posts' && method === 'POST') {

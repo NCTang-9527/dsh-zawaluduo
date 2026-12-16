@@ -1,4 +1,4 @@
-/**
+﻿/**
  * T57 控制台 handler 抽取起步：直接单测已抽到 plugin/routes.mjs 的纯 payload 构建器。
  * 覆盖 /health、GET /models、GET /config 三路；依赖全部注入，不需要 DSH。
  */
@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import { join } from 'node:path';
 
 import {
-    applyAgentModel, applyBrowseMkdir, applyConfigModel, applyPostCreate, applyPostDelete, applyRootConfig, buildAgentStatusResponse, buildAgentWorldResponse, buildAuditResponse, buildCheckpointResponse, buildConfigPayload, buildDiaryResponse, buildEconomyResponse, buildHealthPayload, buildModelsPayload, buildScheduleResponse, buildServicesResponse, buildSessionHealthResponse, buildTimeResponse, buildWorldResponse, buildWorldsResponse, handleClockRun,
+    applyAgentModel, applyBrowseMkdir, applyConfigModel, applyPostCreate, applyPostDelete, applyRootConfig, buildAgentStatusResponse, buildAgentWorldResponse, buildAlbumResponse, buildAuditResponse, buildCheckpointResponse, buildChroniclePostResponse, buildChronicleRefResponse, buildChronicleResponse, buildConfigPayload, buildDiaryResponse, buildEconomyResponse, buildHealthPayload, buildMapGetResponse, buildMemorySettingsResponse, buildModelsPayload, buildScheduleResponse, buildServicesResponse, buildSessionHealthResponse, buildTimeResponse, buildWorldResponse, buildWorldsResponse, handleClockRun, invokePhotoGet,
 } from '../plugin/routes.mjs';
 
 const NOW = Date.parse('2026-12-15T12:00:00Z');
@@ -707,4 +707,74 @@ test('T57 GET /economy：trim world、迁移/解析/预览/城主钱包聚合；
     assert.deepEqual(result.body.reconcile, { ok: true });
     assert.deepEqual(seen.migrated, ['/root/worlds/w1']);
     assert.deepEqual(seen.preview, [{ beatsPerDay: 4 }]);
+});
+
+test('T57 GET /album：scope 默认 world；agent 范围要求合法 agent，否则 400；照片列表原样', () => {
+    const calls = [];
+    const photoList = (...args) => { calls.push(args); return ['a.png']; };
+    assert.deepEqual(buildAlbumResponse({ scopeParam: null, agent: '', validId: () => true, world: 'w1', photoList }), { status: 200, body: { scope: 'world', photos: ['a.png'] } });
+    assert.deepEqual(calls[0], ['w1', 'world', '']);
+    assert.deepEqual(buildAlbumResponse({ scopeParam: 'agent', agent: '../bad', validId: (v) => /^[\w.-]+$/.test(v), world: 'w1', photoList }), { status: 400, body: { error: 'agent required' } });
+    assert.equal(calls.length, 1);
+    assert.deepEqual(buildAlbumResponse({ scopeParam: 'agent', agent: 'alice', validId: () => true, world: 'w1', photoList }).body.scope, 'agent');
+});
+
+test('T57 GET /chronicle：选日合法→用 query，否则最近一天，无天返回空；entries 只回 anchor/summary；lastDay 透传', () => {
+    const base = {
+        world: 'w1', dayPattern: /^\d{4}-\d{2}-\d{2}$/, chronicleDays: () => ['2026-12-15', '2026-12-14'],
+        readChronicle: (world, day) => day === '2026-12-15' ? '- [a] 摘要一 | 2026-12-15@08:00 | c1' : '',
+        parseEntries: (text) => text ? [{ anchor: 'c1', summary: '摘要一', secret: 'x' }] : [],
+        readState: () => ({ lastDay: '2026-12-15' }), baseRoot: () => '/root',
+    };
+    const r = buildChronicleResponse({ ...base, wantedDay: null });
+    assert.equal(r.status, 200);
+    assert.equal(r.body.day, '2026-12-15');
+    assert.equal(r.body.text, '- [a] 摘要一 | 2026-12-15@08:00 | c1');
+    assert.deepEqual(r.body.entries, [{ anchor: 'c1', summary: '摘要一' }]);
+    assert.equal(r.body.lastDay, '2026-12-15');
+    assert.ok(!JSON.stringify(r.body).includes('"secret"'));
+    const explicit = buildChronicleResponse({ ...base, wantedDay: '2026-12-14' });
+    assert.equal(explicit.body.day, '2026-12-14');
+    assert.equal(explicit.body.text, '');
+    const badDay = buildChronicleResponse({ ...base, wantedDay: 'bad' });
+    assert.equal(badDay.body.day, '2026-12-15', '非法 day 被忽略，回退最近一天');
+    const none = buildChronicleResponse({ ...base, chronicleDays: () => [], wantedDay: null });
+    assert.equal(none.body.day, null);
+    assert.deepEqual(none.body.entries, []);
+});
+
+test('T57 POST /chronicle：恒 403 READ_ONLY；GET /chronicle/ref：BAD_REF400、other409、ok200', () => {
+    assert.deepEqual(buildChroniclePostResponse(), { status: 403, body: { error: 'READ_ONLY', message: '编年史只能读；写入由观察者负责' } });
+    const base = { ref: 'bad', baseRoot: () => '/root', world: 'w1' };
+    assert.deepEqual(buildChronicleRefResponse({ ...base, readByRef: () => ({ ok: false, error: 'BAD_REF' }) }).status, 400);
+    assert.equal(buildChronicleRefResponse({ ...base, readByRef: () => ({ ok: false, error: 'sourceChanged' }) }).status, 409);
+    const ok = buildChronicleRefResponse({ ...base, readByRef: () => ({ ok: true, ref: 'bad', text: '原文', at: 't' }) });
+    assert.deepEqual(ok, { status: 200, body: { ok: true, ref: 'bad', text: '原文', at: 't' } });
+});
+
+test('T57 GET /settings/memory：返回生效设置 + 下次生效说明，settings 原样传 memoryConfig', () => {
+    const seen = [];
+    const result = buildMemorySettingsResponse({ loadSettings: () => ({ s: 1 }), memoryConfig: (s) => { seen.push(s); return { recentTurns: 5 }; } });
+    assert.equal(result.status, 200);
+    assert.equal(result.body.recentTurns, 5);
+    assert.match(result.body.note, /下一次注入生效/);
+    assert.deepEqual(seen, [{ s: 1 }]);
+});
+
+test('T57 GET /map：world 非法→400，不读盘；合法 world→map.json 原对象或 null', () => {
+    let reads = 0;
+    const base = { validId: (v) => /^[\w.-]+$/.test(v), readJsonSafe: () => { reads += 1; return { places: [], secret: 1 }; }, worldPath: (w, n) => `/${w}/${n}` };
+    assert.deepEqual(buildMapGetResponse({ ...base, world: '' }), { status: 400, body: { error: 'world required' } });
+    assert.equal(reads, 0);
+    const ok = buildMapGetResponse({ ...base, world: 'w1' });
+    assert.equal(ok.status, 200);
+    assert.deepEqual(ok.body, { map: { places: [], secret: 1 } });
+    assert.deepEqual(buildMapGetResponse({ ...base, world: 'w1', readJsonSafe: () => undefined }).body, { map: null });
+});
+
+test('T57 GET /photo：透传 req/res/world/scope/agent/path 给 servePhoto，不自行 sendJson', () => {
+    const calls = [];
+    const req = { marker: 'req' }, res = { marker: 'res' };
+    invokePhotoGet({ req, res, world: 'w1', scope: 'world', agent: 'alice', filePath: 'room/a.png', servePhoto: (...args) => calls.push(args) });
+    assert.deepEqual(calls, [[req, res, 'w1', 'world', 'alice', 'room/a.png']]);
 });

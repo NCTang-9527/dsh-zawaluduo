@@ -485,3 +485,69 @@ export function buildEconomyResponse({
         },
     };
 }
+
+/** GET /album：scope 只认 agent/world；agent 范围必须有合法 agent；照片列表由 photoList 注入。 */
+export function buildAlbumResponse({ scopeParam, agent, validId, world, photoList }) {
+    const scope = scopeParam === 'agent' ? 'agent' : 'world';
+    if (scope === 'agent' && !validId(agent))
+        return { status: 400, body: { error: 'agent required' } };
+    return { status: 200, body: { scope, photos: photoList(world, scope, agent) } };
+}
+
+/** GET /chronicle：按 day 选日（非法/缺失取最近一天），返回天数、正文、条目锚点摘要与 lastDay。 */
+export function buildChronicleResponse({
+    world, wantedDay, dayPattern, chronicleDays, readChronicle, parseEntries, readState, baseRoot,
+}) {
+    const days = chronicleDays(world);
+    const day = wantedDay && dayPattern.test(wantedDay) ? wantedDay : (days[0] ?? null);
+    const text = day ? (readChronicle(world, day) ?? '') : '';
+    return {
+        status: 200,
+        body: {
+            days,
+            day,
+            text,
+            entries: day ? parseEntries(text).map((entry) => ({
+                anchor: entry.anchor, summary: entry.summary,
+            })) : [],
+            lastDay: readState(baseRoot(), world).lastDay ?? null,
+        },
+    };
+}
+
+/** POST /chronicle：只读拒绝（写入只走观察者）。 */
+export function buildChroniclePostResponse() {
+    return { status: 403, body: { error: 'READ_ONLY', message: '编年史只能读；写入由观察者负责' } };
+}
+
+/** GET /chronicle/ref：按 ref 回读证据；坏 ref 400，其余失败 409，成功 200 原样结果。 */
+export function buildChronicleRefResponse({ ref, baseRoot, world, readByRef }) {
+    const result = readByRef({ root: baseRoot(), world, ref });
+    if (!result.ok)
+        return { status: result.error === 'BAD_REF' ? 400 : 409, body: result };
+    return { status: 200, body: result };
+}
+
+/** GET /settings/memory：生效的记忆六项设置 + 说明。 */
+export function buildMemorySettingsResponse({ loadSettings, memoryConfig }) {
+    const settings = loadSettings();
+    return {
+        status: 200,
+        body: {
+            ...memoryConfig(settings),
+            note: '改完下一次注入生效（已经贴过的记忆块不会撤回）。',
+        },
+    };
+}
+
+/** GET /map：缺/非法 world 回 400（不碰 layoutWorldDir），否则回 map.json 原对象或 null。 */
+export function buildMapGetResponse({ world, validId, readJsonSafe, worldPath }) {
+    if (!validId(world))
+        return { status: 400, body: { error: 'world required' } };
+    return { status: 200, body: { map: readJsonSafe(worldPath(world, 'map.json')) ?? null } };
+}
+
+/** GET /photo：二进制/图片由 servePhoto 直接写响应；抽出仅为记录调用并便于单测路由参数。 */
+export function invokePhotoGet({ req, res, world, scope, agent, filePath, servePhoto }) {
+    servePhoto(req, res, world, scope, agent, filePath);
+}
