@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import { join } from 'node:path';
 
 import {
-    applyAgentDelete, applyAgentModel, applyBrowseMkdir, applyChroniclePromote, applyClockPost, applyConfigModel, applyFilePut, applyMapPost, applyMemorySettingsPost, applyPostCreate, applyPostDelete, applyRootConfig, applySchedulePost, buildAgentDetailResponse, buildAgentStatusResponse, buildAgentWorldResponse, buildAlbumResponse, buildAuditResponse, buildBrowseResponse, buildCheckpointResponse, buildChroniclePostResponse, buildChronicleRefResponse, buildChronicleResponse, buildClockGetResponse, buildConfigPayload, buildDiaryResponse, buildEconomyResponse, buildFileGetResponse, buildHealthPayload, buildMapGetResponse, buildMemorySettingsResponse, buildModelsPayload, buildPromptTurnResponse, buildRosterRouteResponse, buildScheduleResponse, buildServicesResponse, buildSessionHealthResponse, buildTimeResponse, buildWatchResponse, buildWorldResponse, buildWorldsResponse, handleAgentSay, handleChronicleRun, handleClockRun, handlePersona, handleScheduleRun, handleWatchPost, invokePhotoGet,
+    applyAgentDelete, applyAgentModel, applyBrowseMkdir, applyChroniclePromote, applyClockPost, applyConfigModel, applyFilePut, applyMapPost, applyMemorySettingsPost, applyPostCreate, applyPostDelete, applyRootConfig, applySchedulePost, buildAgentDetailResponse, buildAgentStatusResponse, buildAgentWorldResponse, buildAlbumResponse, buildAuditResponse, buildBrowseResponse, buildCheckpointResponse, buildChroniclePostResponse, buildChronicleRefResponse, buildChronicleResponse, buildClockGetResponse, buildConfigPayload, buildDiaryResponse, buildEconomyResponse, buildFileGetResponse, buildHealthPayload, buildMapGetResponse, buildMemorySettingsResponse, buildModelsPayload, buildPromptTurnResponse, buildRosterRouteResponse, buildScheduleResponse, buildServicesResponse, buildSessionHealthResponse, buildTimeResponse, buildWatchResponse, buildWorldResponse, buildWorldsResponse, handleAgentSay, handleAgentWake, handleChronicleRun, handleClockRun, handlePersona, handleScheduleRun, handleWatchPost, handleWatchWake, invokePhotoGet,
 } from '../plugin/routes.mjs';
 
 const NOW = Date.parse('2026-12-15T12:00:00Z');
@@ -1345,4 +1345,51 @@ test('T57 POST /chronicle/promote：首次写入 shared/lore 并审计 chronicle
     const again = promoteDeps({ alreadyPromoted: () => true });
     assert.deepEqual(applyChroniclePromote(again.deps), { status: 200, body: { ok: true, already: true, path: 'lore/harbor.md' } });
     assert.equal(again.state.writes.length + again.state.audits.length, 0);
+});
+
+function watchWakeDeps(overrides = {}) {
+    const state = { faults: [], wakes: [] };
+    return {
+        state,
+        deps: {
+            body: {}, baseRoot: () => '/root', layoutWatchDir: () => '/root/watch', join: (...p) => p.join('/'),
+            readJsonSafe: () => ({ sessionId: 'ws1' }), localDay: () => '2026-12-16',
+            wakeAgent: async (...args) => { state.wakes.push(args); return { ok: true }; }, ctx: { m: 1 },
+            recordFault: (root, f) => state.faults.push({ root, f }), ...overrides,
+        },
+    };
+}
+
+test('T57 POST /watch/wake：无根409、无会话409；默认提示词带当天；成功200 body ok/woke', async () => {
+    const { deps, state } = watchWakeDeps();
+    assert.equal((await handleWatchWake({ ...deps, baseRoot: () => '' })).status, 409);
+    assert.equal((await handleWatchWake({ ...deps, readJsonSafe: () => ({}) })).body.error, 'NO_WATCH_SESSION');
+    const r = await handleWatchWake(deps);
+    assert.deepEqual(r, { status: 200, body: { ok: true, error: undefined, sessionId: 'ws1' } });
+    assert.equal(state.wakes[0][0], deps.ctx); assert.equal(state.wakes[0][1], 'ws1'); assert.equal(state.wakes[0][3], 0);
+    assert.match(state.wakes[0][2], /今天是 2026-12-16/);
+    const custom = watchWakeDeps({ body: { prompt: '  看看今天  ' } });
+    await handleWatchWake(custom.deps);
+    assert.equal(custom.state.wakes[0][2], '看看今天');
+});
+
+test('T57 POST /watch/wake：wake 失败 → 502、ok:false 带 error，并 recordFault(watch:wake)', async () => {
+    const { deps, state } = watchWakeDeps({ wakeAgent: async () => ({ ok: false, error: 'GATEWAY_DOWN' }) });
+    const r = await handleWatchWake(deps);
+    assert.deepEqual(r, { status: 502, body: { ok: false, error: 'GATEWAY_DOWN', sessionId: 'ws1' } });
+    assert.deepEqual(state.faults, [{ root: '/root', f: { key: 'watch:wake', text: 'GATEWAY_DOWN' } }]);
+});
+
+test('T57 POST /agent-wake：无根409、BAD_ID400、无会话409带reason；成功200含 ok/woke/error/sessionId；isManual 决定 via', async () => {
+    const wakes = [];
+    const base = { body: { world: 'w1', agent: 'alice' }, baseRoot: () => '/root', validId: (v) => /^[\w.-]+$/.test(v), agentDir: () => '/homes/w1/alice', layoutHomeFile: () => '/agent.json', readJson: () => ({}), sessionStatus: async () => ({ valid: true, id: 's1' }), ctx: { m: 1 }, wakeAgent: async (...args) => { wakes.push(args); return { ok: false, error: 'BUSY' }; }, WAKE_TEXT: '醒醒', isManual: true };
+    assert.equal((await handleAgentWake({ ...base, baseRoot: () => '' })).status, 409);
+    assert.equal((await handleAgentWake({ ...base, body: { world: '', agent: 'alice' } })).body.error, 'BAD_ID');
+    const noSess = await handleAgentWake({ ...base, sessionStatus: async () => ({ valid: false, reason: 'expired' }) });
+    assert.deepEqual(noSess, { status: 409, body: { error: 'NO_SESSION', message: '没有可用的会话：expired' } });
+    const r = await handleAgentWake(base);
+    assert.deepEqual(r, { status: 200, body: { ok: false, sessionId: 's1', woke: false, error: 'BUSY' } });
+    assert.equal(wakes[0][1], 's1'); assert.equal(wakes[0][2], '醒醒'); assert.equal(wakes[0][3], 8000); assert.equal(wakes[0][4], 'manual');
+    await handleAgentWake({ ...base, isManual: false, wakeAgent: async (...args) => { wakes.push(args); return { ok: true }; } });
+    assert.equal(wakes[1][4], 'slot');
 });

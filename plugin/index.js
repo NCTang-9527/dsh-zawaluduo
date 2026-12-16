@@ -58,7 +58,7 @@ import { mergeCityLordSection } from './lib/citylord.mjs';
 import { debtLine, mergeRulesSection } from './lib/rules.mjs';
 import { placesForOverview } from './lib/world-places.mjs';
 import { autoRoads } from './lib/map-layout.mjs';
-import { applyAgentDelete, applyAgentModel, applyBrowseMkdir, applyChroniclePromote, applyClockPost, applyConfigModel, applyFilePut, applyMapPost, applyMemorySettingsPost, applyPostCreate, applyPostDelete, applyRootConfig, applySchedulePost, buildAgentDetailResponse, buildAgentStatusResponse, buildAgentWorldResponse, buildAlbumResponse, buildAuditResponse, buildBrowseResponse, buildCheckpointResponse, buildChroniclePostResponse, buildChronicleRefResponse, buildChronicleResponse, buildClockGetResponse, buildConfigPayload, buildDiaryResponse, buildEconomyResponse, buildFileGetResponse, buildHealthPayload, buildMapGetResponse, buildMemorySettingsResponse, buildModelsPayload, buildPromptTurnResponse, buildRosterRouteResponse, buildScheduleResponse, buildServicesResponse, buildSessionHealthResponse, buildTimeResponse, buildWatchResponse, buildWorldResponse, buildWorldsResponse, handleAgentSay, handleChronicleRun, handleClockRun, handlePersona, handleScheduleRun, handleWatchPost, invokePhotoGet } from './routes.mjs';
+import { applyAgentDelete, applyAgentModel, applyBrowseMkdir, applyChroniclePromote, applyClockPost, applyConfigModel, applyFilePut, applyMapPost, applyMemorySettingsPost, applyPostCreate, applyPostDelete, applyRootConfig, applySchedulePost, buildAgentDetailResponse, buildAgentStatusResponse, buildAgentWorldResponse, buildAlbumResponse, buildAuditResponse, buildBrowseResponse, buildCheckpointResponse, buildChroniclePostResponse, buildChronicleRefResponse, buildChronicleResponse, buildClockGetResponse, buildConfigPayload, buildDiaryResponse, buildEconomyResponse, buildFileGetResponse, buildHealthPayload, buildMapGetResponse, buildMemorySettingsResponse, buildModelsPayload, buildPromptTurnResponse, buildRosterRouteResponse, buildScheduleResponse, buildServicesResponse, buildSessionHealthResponse, buildTimeResponse, buildWatchResponse, buildWorldResponse, buildWorldsResponse, handleAgentSay, handleAgentWake, handleChronicleRun, handleClockRun, handlePersona, handleScheduleRun, handleWatchPost, handleWatchWake, invokePhotoGet } from './routes.mjs';
 import { externalChannel, primaryAgentOf } from './lib/primary.mjs';
 import {
     SUMMARY_KINDS, buildTurnFacts, packForPrompt, readSummaryForPrompt, renderTurnSummary,
@@ -5271,32 +5271,15 @@ export function apply(ctx) {
                 }
                 if (path === '/watch/wake' && method === 'POST') {
                     // 手动叫醒观察者（T33 的编年史也走这条路，只是由定时器触发）。
-                    const root = baseRoot();
-                    if (!root) {
-                        sendJson(res, 409, { error: 'CONFIG_REQUIRED' });
-                        return;
-                    }
-                    const home = layoutWatchDir(root);
-                    const meta = readJsonSafe(join(home, 'agent.json')) ?? {};
-                    if (!meta.sessionId) {
-                        sendJson(res, 409, { error: 'NO_WATCH_SESSION', message: '先 POST /watch 建一个' });
-                        return;
-                    }
                     let body = {};
                     try {
                         body = await readBody(req);
                     }
                     catch { /* 空 body 用默认提示词 */ }
-                    const prompt = String(body.prompt ?? '').trim()
-                        || `请用 world_overview 看一眼今天的世界，再用一句话说今天发生了什么。今天是 ${localDay()}。`;
-                    const wake = await wakeAgent(ctx, meta.sessionId, prompt, 0);
-                    if (!wake?.ok)
-                        recordFault(root, { key: 'watch:wake', text: String(wake?.error ?? 'wake-failed') });
-                    sendJson(res, wake?.ok ? 200 : 502, {
-                        ok: Boolean(wake?.ok),
-                        error: wake?.ok ? undefined : (wake?.error ?? 'wake-failed'),
-                        sessionId: meta.sessionId,
+                    const result = await handleWatchWake({
+                        body, baseRoot, layoutWatchDir, join, readJsonSafe, localDay, wakeAgent, ctx, recordFault,
                     });
+                    sendJson(res, result.status, result.body);
                     return;
                 }
                 if (path === '/agent-wake' && method === 'POST') {
@@ -5312,22 +5295,10 @@ export function apply(ctx) {
                         sendJson(res, 400, { error: 'BAD_JSON' });
                         return;
                     }
-                    const targetWorld = String(body.world ?? 'default').trim();
-                    const targetAgent = String(body.agent ?? '').trim();
-                    if (!validId(targetWorld) || !validId(targetAgent)) {
-                        sendJson(res, 400, { error: 'BAD_ID' });
-                        return;
-                    }
-                    const home = agentDir(targetWorld, targetAgent);
-                    const meta = readJson(layoutHomeFile(baseRoot(), targetWorld, targetAgent, 'agent.json'));
-                    const status = await sessionStatus(ctx, home, meta ?? {});
-                    if (!status.valid) {
-                        sendJson(res, 409, { error: 'NO_SESSION', message: '没有可用的会话：' + (status.reason || 'missing') });
-                        return;
-                    }
-                    const wake = await wakeAgent(ctx, status.id, WAKE_TEXT, 8000, isManual ? 'manual' : 'slot');
-                    // 请求本身是成功的：唤醒失败的原因放在 body 里，别让前端只剩 "HTTP 500"
-                    sendJson(res, 200, { ok: wake.ok, sessionId: status.id, woke: wake.ok, error: wake.error });
+                    const result = await handleAgentWake({
+                        body, baseRoot, validId, agentDir, layoutHomeFile, readJson, sessionStatus, ctx, wakeAgent, WAKE_TEXT, isManual,
+                    });
+                    sendJson(res, result.status, result.body);
                     return;
                 }
                 if (path === '/persona' && (method === 'GET' || method === 'POST')) {

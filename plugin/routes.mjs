@@ -1079,6 +1079,43 @@ export function applyChroniclePromote({
     return { status: 201, body: { ok: true, path: rel, topic } };
 }
 
+/** POST /watch/wake：叫醒观察者；无会话 409；失败记 watch:wake 故障并回 502（请求本身成功）。 */
+export async function handleWatchWake({ body, baseRoot, layoutWatchDir, join, readJsonSafe, localDay, wakeAgent, ctx, recordFault }) {
+    const root = baseRoot();
+    if (!root)
+        return { status: 409, body: { error: 'CONFIG_REQUIRED' } };
+    const home = layoutWatchDir(root);
+    const meta = readJsonSafe(join(home, 'agent.json')) ?? {};
+    if (!meta.sessionId)
+        return { status: 409, body: { error: 'NO_WATCH_SESSION', message: '先 POST /watch 建一个' } };
+    const prompt = String(body?.prompt ?? '').trim()
+        || `请用 world_overview 看一眼今天的世界，再用一句话说今天发生了什么。今天是 ${localDay()}。`;
+    const wake = await wakeAgent(ctx, meta.sessionId, prompt, 0);
+    if (!wake?.ok)
+        recordFault(root, { key: 'watch:wake', text: String(wake?.error ?? 'wake-failed') });
+    return {
+        status: wake?.ok ? 200 : 502,
+        body: { ok: Boolean(wake?.ok), error: wake?.ok ? undefined : (wake?.error ?? 'wake-failed'), sessionId: meta.sessionId },
+    };
+}
+
+/** POST /agent-wake：校验 agent/会话后叫醒；请求成功即200，唤醒结果在 body 的 ok/woke/error。 */
+export async function handleAgentWake({ body, baseRoot, validId, agentDir, layoutHomeFile, readJson, sessionStatus, ctx, wakeAgent, WAKE_TEXT, isManual }) {
+    if (!baseRoot())
+        return { status: 409, body: { error: 'CONFIG_REQUIRED' } };
+    const targetWorld = String(body.world ?? 'default').trim();
+    const targetAgent = String(body.agent ?? '').trim();
+    if (!validId(targetWorld) || !validId(targetAgent))
+        return { status: 400, body: { error: 'BAD_ID' } };
+    const home = agentDir(targetWorld, targetAgent);
+    const meta = readJson(layoutHomeFile(baseRoot(), targetWorld, targetAgent, 'agent.json'));
+    const status = await sessionStatus(ctx, home, meta ?? {});
+    if (!status.valid)
+        return { status: 409, body: { error: 'NO_SESSION', message: '没有可用的会话：' + (status.reason || 'missing') } };
+    const wake = await wakeAgent(ctx, status.id, WAKE_TEXT, 8000, isManual ? 'manual' : 'slot');
+    return { status: 200, body: { ok: wake.ok, sessionId: status.id, woke: wake.ok, error: wake.error } };
+}
+
 /** GET /photo：二进制/图片由 servePhoto 直接写响应；抽出仅为记录调用并便于单测路由参数。 */
 export function invokePhotoGet({ req, res, world, scope, agent, filePath, servePhoto }) {
     servePhoto(req, res, world, scope, agent, filePath);
