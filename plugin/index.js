@@ -58,7 +58,7 @@ import { mergeCityLordSection } from './lib/citylord.mjs';
 import { debtLine, mergeRulesSection } from './lib/rules.mjs';
 import { placesForOverview } from './lib/world-places.mjs';
 import { autoRoads } from './lib/map-layout.mjs';
-import { applyAgentModel, applyBrowseMkdir, applyConfigModel, applyMapPost, applyMemorySettingsPost, applyPostCreate, applyPostDelete, applyRootConfig, applySchedulePost, buildAgentStatusResponse, buildAgentWorldResponse, buildAlbumResponse, buildAuditResponse, buildBrowseResponse, buildCheckpointResponse, buildChroniclePostResponse, buildChronicleRefResponse, buildChronicleResponse, buildConfigPayload, buildDiaryResponse, buildEconomyResponse, buildHealthPayload, buildMapGetResponse, buildMemorySettingsResponse, buildModelsPayload, buildRosterRouteResponse, buildScheduleResponse, buildServicesResponse, buildSessionHealthResponse, buildTimeResponse, buildWatchResponse, buildWorldResponse, buildWorldsResponse, handleAgentSay, handleClockRun, handleScheduleRun, handleWatchPost, invokePhotoGet } from './routes.mjs';
+import { applyAgentModel, applyBrowseMkdir, applyConfigModel, applyFilePut, applyMapPost, applyMemorySettingsPost, applyPostCreate, applyPostDelete, applyRootConfig, applySchedulePost, buildAgentStatusResponse, buildAgentWorldResponse, buildAlbumResponse, buildAuditResponse, buildBrowseResponse, buildCheckpointResponse, buildChroniclePostResponse, buildChronicleRefResponse, buildChronicleResponse, buildConfigPayload, buildDiaryResponse, buildEconomyResponse, buildFileGetResponse, buildHealthPayload, buildMapGetResponse, buildMemorySettingsResponse, buildModelsPayload, buildRosterRouteResponse, buildScheduleResponse, buildServicesResponse, buildSessionHealthResponse, buildTimeResponse, buildWatchResponse, buildWorldResponse, buildWorldsResponse, handleAgentSay, handleClockRun, handleScheduleRun, handleWatchPost, invokePhotoGet } from './routes.mjs';
 import { externalChannel, primaryAgentOf } from './lib/primary.mjs';
 import {
     SUMMARY_KINDS, buildTurnFacts, packForPrompt, readSummaryForPrompt, renderTurnSummary,
@@ -6216,33 +6216,11 @@ export function apply(ctx) {
                     return;
                 }
                 if (path === '/file' && method === 'GET') {
-                    const root = scopeRoot(world, scope, agent);
-                    const relPath = url.searchParams.get('path');
-                    // 会话、记忆、token、工作区都不给控制台看
-                    if (isHiddenPath(relPath)) {
-                        sendJson(res, 404, { error: 'no such file' });
-                        return;
-                    }
-                    const target = root ? safeJoin(resolve(root), relPath) : undefined;
-                    // 还没写过的、控制台可以新建的文件，返回空文本而不是 404。
-                    // prompt.md 也要算进来：老世界（控制台建居民不写 prompt.md 那版）
-                    // 里的居民没有这个文件，不补的话「提示词」页永远打不开。
-                    if (target && !existsSync(target) && (relPath === 'who.md'
-                        || (scope === 'agent' && relPath === 'prompt.md')
-                        || (scope === 'world' && (relPath === 'world.md' || isNewLorePath(relPath))))) {
-                        sendJson(res, 200, { path: relPath, text: '', missing: true });
-                        return;
-                    }
-                    if (!target || !existsSync(target)) {
-                        sendJson(res, 404, { error: 'no such file' });
-                        return;
-                    }
-                    const text = readText(target);
-                    if (text === undefined) {
-                        sendJson(res, 500, { error: 'read failed' });
-                        return;
-                    }
-                    sendJson(res, 200, { path: url.searchParams.get('path'), text });
+                    const result = buildFileGetResponse({
+                        world, scope, agent, relPath: url.searchParams.get('path'),
+                        scopeRoot, isHiddenPath, safeJoin, resolve, existsSync, isNewLorePath, readText,
+                    });
+                    sendJson(res, result.status, result.body);
                     return;
                 }
                 if (path === '/file' && method === 'PUT') {
@@ -6271,15 +6249,11 @@ export function apply(ctx) {
                         sendJson(res, 400, { error: 'bad json' });
                         return;
                     }
-                    if (typeof body.text !== 'string') {
-                        sendJson(res, 400, { error: 'text required' });
-                        return;
-                    }
-                    if (!writeText(target, body.text)) {
-                        sendJson(res, 500, { error: 'write failed' });
-                        return;
-                    }
-                    sendJson(res, 200, { ok: true, path: relPath, bytes: Buffer.byteLength(body.text) });
+                    const result = applyFilePut({
+                        world, scope, agent, relPath, body, scopeRoot, isHiddenPath, safeJoin, resolve,
+                        existsSync, isNewLorePath, mkdirSync, dirname, writeText,
+                    });
+                    sendJson(res, result.status, result.body);
                     return;
                 }
                 if (path === '/diary' && method === 'GET') {

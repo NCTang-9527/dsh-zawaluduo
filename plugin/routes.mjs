@@ -782,6 +782,51 @@ export async function handleWatchPost({
     };
 }
 
+/** GET /file：隐藏路径/不存在/读失败/空缺省文件/正常读取（依赖注入，路径策略保持原实现）。 */
+export function buildFileGetResponse({
+    world, scope, agent, relPath, scopeRoot, isHiddenPath, safeJoin, resolve, existsSync, isNewLorePath, readText,
+}) {
+    const root = scopeRoot(world, scope, agent);
+    if (isHiddenPath(relPath))
+        return { status: 404, body: { error: 'no such file' } };
+    const target = root ? safeJoin(resolve(root), relPath) : undefined;
+    if (target && !existsSync(target) && (relPath === 'who.md'
+        || (scope === 'agent' && relPath === 'prompt.md')
+        || (scope === 'world' && (relPath === 'world.md' || isNewLorePath(relPath)))))
+        return { status: 200, body: { path: relPath, text: '', missing: true } };
+    if (!target || !existsSync(target))
+        return { status: 404, body: { error: 'no such file' } };
+    const text = readText(target);
+    if (text === undefined)
+        return { status: 500, body: { error: 'read failed' } };
+    return { status: 200, body: { path: relPath, text } };
+}
+
+/** PUT /file：只允许可编辑/可新建的 .md；校验、建父目录、写正文并回字节数。 */
+export function applyFilePut({
+    world, scope, agent, relPath, body, scopeRoot, isHiddenPath, safeJoin, resolve, existsSync, isNewLorePath, mkdirSync, dirname, writeText,
+}) {
+    const root = scopeRoot(world, scope, agent);
+    const target = root ? safeJoin(resolve(root), relPath) : undefined;
+    const editable = typeof relPath === 'string'
+        && relPath.endsWith('.md')
+        && !isHiddenPath(relPath)
+        && !relPath.startsWith('diary/')
+        && !relPath.startsWith('space/');
+    const creatable = relPath === 'who.md'
+        || (scope === 'agent' && relPath === 'prompt.md')
+        || (scope === 'world' && (relPath === 'world.md' || isNewLorePath(relPath)));
+    if (!target || !editable || (!existsSync(target) && !creatable))
+        return { status: 404, body: { error: 'not editable' } };
+    if (!existsSync(target))
+        mkdirSync(dirname(target), { recursive: true });
+    if (typeof body?.text !== 'string')
+        return { status: 400, body: { error: 'text required' } };
+    if (!writeText(target, body.text))
+        return { status: 500, body: { error: 'write failed' } };
+    return { status: 200, body: { ok: true, path: relPath, bytes: Buffer.byteLength(body.text) } };
+}
+
 /** GET /photo：二进制/图片由 servePhoto 直接写响应；抽出仅为记录调用并便于单测路由参数。 */
 export function invokePhotoGet({ req, res, world, scope, agent, filePath, servePhoto }) {
     servePhoto(req, res, world, scope, agent, filePath);

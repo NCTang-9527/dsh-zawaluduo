@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import { join } from 'node:path';
 
 import {
-    applyAgentModel, applyBrowseMkdir, applyConfigModel, applyMapPost, applyMemorySettingsPost, applyPostCreate, applyPostDelete, applyRootConfig, applySchedulePost, buildAgentStatusResponse, buildAgentWorldResponse, buildAlbumResponse, buildAuditResponse, buildBrowseResponse, buildCheckpointResponse, buildChroniclePostResponse, buildChronicleRefResponse, buildChronicleResponse, buildConfigPayload, buildDiaryResponse, buildEconomyResponse, buildHealthPayload, buildMapGetResponse, buildMemorySettingsResponse, buildModelsPayload, buildRosterRouteResponse, buildScheduleResponse, buildServicesResponse, buildSessionHealthResponse, buildTimeResponse, buildWatchResponse, buildWorldResponse, buildWorldsResponse, handleAgentSay, handleClockRun, handleScheduleRun, handleWatchPost, invokePhotoGet,
+    applyAgentModel, applyBrowseMkdir, applyConfigModel, applyFilePut, applyMapPost, applyMemorySettingsPost, applyPostCreate, applyPostDelete, applyRootConfig, applySchedulePost, buildAgentStatusResponse, buildAgentWorldResponse, buildAlbumResponse, buildAuditResponse, buildBrowseResponse, buildCheckpointResponse, buildChroniclePostResponse, buildChronicleRefResponse, buildChronicleResponse, buildConfigPayload, buildDiaryResponse, buildEconomyResponse, buildFileGetResponse, buildHealthPayload, buildMapGetResponse, buildMemorySettingsResponse, buildModelsPayload, buildRosterRouteResponse, buildScheduleResponse, buildServicesResponse, buildSessionHealthResponse, buildTimeResponse, buildWatchResponse, buildWorldResponse, buildWorldsResponse, handleAgentSay, handleClockRun, handleScheduleRun, handleWatchPost, invokePhotoGet,
 } from '../plugin/routes.mjs';
 
 const NOW = Date.parse('2026-12-15T12:00:00Z');
@@ -1055,4 +1055,60 @@ test('T57 POST /watch：createAgentSession 抛错 → 500 WATCH_SESSION_FAILED�
     assert.deepEqual(result, { status: 500, body: { error: 'WATCH_SESSION_FAILED', message: 'boom' } });
     assert.deepEqual(state.faults, [{ root: '/root', fault: { key: 'watch:session', text: 'boom' } }]);
     assert.equal(state.written.length, 0);
+});
+
+function fileDeps(overrides = {}) {
+    const state = { made: [], wrote: [] };
+    return {
+        state,
+        deps: {
+            world: 'w1', scope: 'agent', agent: 'alice', relPath: 'persona.md', body: { text: '# 阿狸\n' },
+            scopeRoot: () => '/root/homes/alice', isHiddenPath: (p) => typeof p === 'string' && (p.includes('.dsh/') || p.includes('.gateway-token') || p.startsWith('memory/')),
+            safeJoin: (base, rel) => `${base}/${rel}`, resolve: (p) => p, existsSync: () => true, isNewLorePath: (p) => p.startsWith('lore/'),
+            readText: () => '# 阿狸\n', writeText: (target, text) => { state.wrote.push({ target, text }); return true; },
+            mkdirSync: (dir, opts) => state.made.push({ dir, opts }), dirname: (p) => p.slice(0, p.lastIndexOf('/')), ...overrides,
+        },
+    };
+}
+
+test('T57 GET /file：隐藏路径 404；可新建但缺失回空文本 missing:true；其它缺失404；读取失败500；成功原样', () => {
+    assert.equal(buildFileGetResponse(fileDeps({ relPath: '.dsh/x.md' }).deps).status, 404);
+    const missing = buildFileGetResponse(fileDeps({ relPath: 'who.md', existsSync: () => false }).deps);
+    assert.deepEqual(missing, { status: 200, body: { path: 'who.md', text: '', missing: true } });
+    assert.equal(buildFileGetResponse(fileDeps({ relPath: 'other.md', existsSync: () => false }).deps).status, 404);
+    assert.equal(buildFileGetResponse(fileDeps({ readText: () => undefined }).deps).status, 500);
+    const ok = buildFileGetResponse(fileDeps().deps);
+    assert.deepEqual(ok, { status: 200, body: { path: 'persona.md', text: '# 阿狸\n' } });
+});
+
+test('T57 GET /file：world 范围新建 lore/、agent 范围新建 prompt.md 放行；world.md 放行', () => {
+    for (const [scope, relPath, isNew] of [['world', 'lore/新设定.md', true], ['world', 'world.md', false], ['agent', 'prompt.md', false]]) {
+        const { deps } = fileDeps({ scope, relPath, existsSync: () => false, isNewLorePath: () => isNew });
+        assert.equal(buildFileGetResponse(deps).status, 200, `${scope}:${relPath}`);
+    }
+});
+
+test('T57 PUT /file：隐藏/diary/space/非md/非可新建缺失 → 404 not editable，不写盘', () => {
+    const cases = [
+        { relPath: '.dsh/x.md' }, { relPath: 'diary/2026-12-16.md' }, { relPath: 'space/a.md' },
+        { relPath: 'persona.txt' }, { relPath: 'other.md', existsSync: () => false },
+    ];
+    for (const override of cases) {
+        const { deps, state } = fileDeps(override);
+        const result = applyFilePut(deps);
+        assert.deepEqual(result, { status: 404, body: { error: 'not editable' } });
+        assert.equal(state.made.length + state.wrote.length, 0);
+    }
+});
+
+test('T57 PUT /file：可新建 who.md 会建父目录；text 非字符串400；writeText 失败500；成功回字节数', () => {
+    const make = fileDeps({ relPath: 'who.md', existsSync: () => false });
+    const ok = applyFilePut(make.deps);
+    assert.deepEqual(ok, { status: 200, body: { ok: true, path: 'who.md', bytes: Buffer.byteLength('# 阿狸\n') } });
+    assert.deepEqual(make.state.made, [{ dir: '/root/homes/alice', opts: { recursive: true } }]);
+    assert.equal(make.state.wrote.length, 1);
+    const missingText = applyFilePut(fileDeps({ body: {} }).deps);
+    assert.deepEqual(missingText, { status: 400, body: { error: 'text required' } });
+    const failed = applyFilePut(fileDeps({ writeText: () => false }).deps);
+    assert.deepEqual(failed, { status: 500, body: { error: 'write failed' } });
 });
