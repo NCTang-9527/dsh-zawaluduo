@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import { join } from 'node:path';
 
 import {
-    applyAgentDelete, applyAgentModel, applyBrowseMkdir, applyChroniclePromote, applyClockPost, applyConfigModel, applyFilePut, applyMapPost, applyMemorySettingsPost, applyPostCreate, applyPostDelete, applyRootConfig, applySchedulePost, buildAgentDetailResponse, buildAgentStatusResponse, buildAgentWorldResponse, buildAlbumResponse, buildAuditResponse, buildBrowseResponse, buildCheckpointResponse, buildChroniclePostResponse, buildChronicleRefResponse, buildChronicleResponse, buildClockGetResponse, buildConfigPayload, buildDiaryResponse, buildEconomyResponse, buildFileGetResponse, buildHealthPayload, buildMapGetResponse, buildMemorySettingsResponse, buildModelsPayload, buildPromptResponse, buildPromptTurnResponse, buildRosterRouteResponse, buildScheduleResponse, buildServicesResponse, buildSessionHealthResponse, buildTimeResponse, buildWatchResponse, buildWorldResponse, buildWorldsResponse, handleAgentSay, handleAgentStop, handleAgentWake, handleChronicleRun, handleClockRun, handlePersona, handleScheduleRun, handleServiceToggle, handleWatchPost, handleWatchWake, handleWorldStart, handleWorldStop, invokePhotoGet,
+    applyAgentDelete, applyAgentModel, applyBrowseMkdir, applyChroniclePromote, applyClockPost, applyConfigModel, applyEconomyPost, applyFilePut, applyMapPost, applyMemorySettingsPost, applyPostCreate, applyPostDelete, applyRootConfig, applySchedulePost, buildAgentDetailResponse, buildAgentStatusResponse, buildAgentWorldResponse, buildAlbumResponse, buildAuditResponse, buildBrowseResponse, buildCheckpointResponse, buildChroniclePostResponse, buildChronicleRefResponse, buildChronicleResponse, buildClockGetResponse, buildConfigPayload, buildDiaryResponse, buildEconomyResponse, buildFileGetResponse, buildHealthPayload, buildMapGetResponse, buildMemorySettingsResponse, buildModelsPayload, buildPromptResponse, buildPromptTurnResponse, buildRosterRouteResponse, buildScheduleResponse, buildServicesResponse, buildSessionHealthResponse, buildTimeResponse, buildWatchResponse, buildWorldResponse, buildWorldsResponse, handleAgentSay, handleAgentStop, handleAgentWake, handleChronicleRun, handleClockRun, handlePersona, handleScheduleRun, handleServiceToggle, handleWatchPost, handleWatchWake, handleWorldStart, handleWorldStop, invokePhotoGet,
 } from '../plugin/routes.mjs';
 
 const NOW = Date.parse('2026-12-15T12:00:00Z');
@@ -1666,4 +1666,59 @@ test('T57 POST /world-start：createAgentSession 抛错记入 results.error，�
     assert.deepEqual(r.body.results, [{ agent: 'alice', sessions: 0, wakes: [], error: 'create-boom' }]);
     assert.equal(state.wakes.length, 0);
     assert.deepEqual(state.worldStates, [{ world: 'w1', s: 'running' }]);
+});
+
+function economyPostDeps(overrides = {}) {
+    const state = { migrated: [], economy: [], shops: [], previews: [] };
+    return {
+        state,
+        deps: {
+            body: { world: ' w1 ', allowance: '10', ricePrice: 0, stampPrice: null, rentPerDay: '', ap: '3', riceStock: '20', stampStock: 5, stockRice: '50', stockStamp: 0, unknown: 'ignored' },
+            world: '', baseRoot: () => '/root', validId: (v) => /^[\w.-]+$/.test(v), layoutWorldDir: (root, world) => `${root}/worlds/${world}`,
+            migrateEconomyShape: (dir) => state.migrated.push(dir), updateEconomy: (dir, patch) => state.economy.push({ dir, patch }),
+            updateShops: (dir, patch) => state.shops.push({ dir, patch }), resolveEconomy: (dir) => ({ allowance: 10, ricePrice: 0, dir }),
+            readJsonSafe: (file) => (file.endsWith('settings.json') ? { beatTimes: ['08:00', '14:00', '20:00', '22:00'] } : {}),
+            layoutWorldFile: (root, world, file) => `${root}/${world}/${file}`, economyPreview: (economy, opts) => { state.previews.push({ economy, opts }); return { sample: true }; }, ...overrides,
+        },
+    };
+}
+
+test('T57 POST /economy：无根409；world非法400；非数字经济键400 BAD_ECONOMY，不调用写引擎', () => {
+    assert.equal(applyEconomyPost(economyPostDeps({ baseRoot: () => '' }).deps).status, 409);
+    assert.equal(applyEconomyPost(economyPostDeps({ body: { world: '../bad' } }).deps).status, 400);
+    const { deps, state } = economyPostDeps({ body: { world: 'w1', allowance: 'abc' } });
+    const r = applyEconomyPost(deps);
+    assert.equal(r.status, 400); assert.equal(r.body.error, 'BAD_ECONOMY'); assert.match(r.body.message, /allowance 必须是数字/);
+    // 原实现先迁移再解析数字补丁；迁移可发生，但不得调用写引擎。
+    assert.equal(state.migrated.length, 1);
+    assert.equal(state.economy.length + state.shops.length, 0);
+});
+
+test('T57 POST /economy：空/缺省键跳过；数字字符串转数；updateEconomy/updateShops 库存补丁；回生效值+预览', () => {
+    const { deps, state } = economyPostDeps();
+    const r = applyEconomyPost(deps);
+    assert.equal(r.status, 200);
+    assert.deepEqual(state.migrated, ['/root/worlds/w1']);
+    assert.deepEqual(state.economy, [{ dir: '/root/worlds/w1', patch: { allowance: 10, ricePrice: 0, ap: 3, riceStock: 20, stampStock: 5 } }]);
+    assert.deepEqual(state.shops, [{ dir: '/root/worlds/w1', patch: { rice: { stock: 50 }, stamp: { stock: 0 } } }]);
+    assert.deepEqual(state.previews[0].opts, { beatsPerDay: 4 });
+    assert.deepEqual(r.body, { ok: true, allowance: 10, ricePrice: 0, dir: '/root/worlds/w1', preview: { sample: true } });
+});
+
+test('T57 POST /economy：无库存修改不调用 updateShops；beatTimes 缺失默认3拍', () => {
+    const { deps, state } = economyPostDeps({ body: { world: 'w1', allowance: 7 }, readJsonSafe: () => ({}) });
+    const r = applyEconomyPost(deps);
+    assert.equal(r.status, 200);
+    assert.deepEqual(state.economy[0].patch, { allowance: 7 });
+    assert.equal(state.shops.length, 0);
+    assert.deepEqual(state.previews[0].opts, { beatsPerDay: 3 });
+});
+
+test('T57 POST /economy：写引擎抛错→400 BAD_ECONOMY 带原因；updateShops 抛错也捕获', () => {
+    const a = economyPostDeps({ updateEconomy: () => { throw new Error('allowance 超出范围'); } });
+    const ra = applyEconomyPost(a.deps);
+    assert.equal(ra.status, 400); assert.match(ra.body.message, /超出范围/);
+    const b = economyPostDeps({ updateShops: () => { throw new Error('stock invalid'); } });
+    const rb = applyEconomyPost(b.deps);
+    assert.deepEqual(rb, { status: 400, body: { error: 'BAD_ECONOMY', message: 'stock invalid' } });
 });

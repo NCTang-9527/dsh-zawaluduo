@@ -58,7 +58,7 @@ import { mergeCityLordSection } from './lib/citylord.mjs';
 import { debtLine, mergeRulesSection } from './lib/rules.mjs';
 import { placesForOverview } from './lib/world-places.mjs';
 import { autoRoads } from './lib/map-layout.mjs';
-import { applyAgentDelete, applyAgentModel, applyBrowseMkdir, applyChroniclePromote, applyClockPost, applyConfigModel, applyFilePut, applyMapPost, applyMemorySettingsPost, applyPostCreate, applyPostDelete, applyRootConfig, applySchedulePost, buildAgentDetailResponse, buildAgentStatusResponse, buildAgentWorldResponse, buildAlbumResponse, buildAuditResponse, buildBrowseResponse, buildCheckpointResponse, buildChroniclePostResponse, buildChronicleRefResponse, buildChronicleResponse, buildClockGetResponse, buildConfigPayload, buildDiaryResponse, buildEconomyResponse, buildFileGetResponse, buildHealthPayload, buildMapGetResponse, buildMemorySettingsResponse, buildModelsPayload, buildPromptResponse, buildPromptTurnResponse, buildRosterRouteResponse, buildScheduleResponse, buildServicesResponse, buildSessionHealthResponse, buildTimeResponse, buildWatchResponse, buildWorldResponse, buildWorldsResponse, handleAgentSay, handleAgentStop, handleAgentWake, handleChronicleRun, handleClockRun, handlePersona, handleScheduleRun, handleServiceToggle, handleWatchPost, handleWatchWake, handleWorldStart, handleWorldStop, invokePhotoGet } from './routes.mjs';
+import { applyAgentDelete, applyAgentModel, applyBrowseMkdir, applyChroniclePromote, applyClockPost, applyConfigModel, applyEconomyPost, applyFilePut, applyMapPost, applyMemorySettingsPost, applyPostCreate, applyPostDelete, applyRootConfig, applySchedulePost, buildAgentDetailResponse, buildAgentStatusResponse, buildAgentWorldResponse, buildAlbumResponse, buildAuditResponse, buildBrowseResponse, buildCheckpointResponse, buildChroniclePostResponse, buildChronicleRefResponse, buildChronicleResponse, buildClockGetResponse, buildConfigPayload, buildDiaryResponse, buildEconomyResponse, buildFileGetResponse, buildHealthPayload, buildMapGetResponse, buildMemorySettingsResponse, buildModelsPayload, buildPromptResponse, buildPromptTurnResponse, buildRosterRouteResponse, buildScheduleResponse, buildServicesResponse, buildSessionHealthResponse, buildTimeResponse, buildWatchResponse, buildWorldResponse, buildWorldsResponse, handleAgentSay, handleAgentStop, handleAgentWake, handleChronicleRun, handleClockRun, handlePersona, handleScheduleRun, handleServiceToggle, handleWatchPost, handleWatchWake, handleWorldStart, handleWorldStop, invokePhotoGet } from './routes.mjs';
 import { externalChannel, primaryAgentOf } from './lib/primary.mjs';
 import {
     SUMMARY_KINDS, buildTurnFacts, packForPrompt, readSummaryForPrompt, renderTurnSummary,
@@ -5171,68 +5171,13 @@ export function apply(ctx) {
                         sendJson(res, 400, { error: 'BAD_JSON' });
                         return;
                     }
-                    const root = baseRoot();
-                    if (!root) {
-                        sendJson(res, 409, { error: 'CONFIG_REQUIRED' });
-                        return;
-                    }
-                    // 控制台的 `post()` 不带查询串，所以 world 从 body 里拿；
-                    // 直接 curl 的人用 `?world=` 也照样能用。
-                    const targetWorld = String(body.world ?? world ?? '').trim();
-                    if (!validId(targetWorld)) {
-                        sendJson(res, 400, { error: 'world required' });
-                        return;
-                    }
-                    const dir = layoutWorldDir(root, targetWorld);
-                    // 先摊平老口径，再写补丁：否则「只改房租」会把没写进 economy 的
-                    // allowance / ricePrice 一起落回默认值（旧键被删、新键又没写）。
-                    try {
-                        migrateEconomyShape(dir);
-                    }
-                    catch { /* 迁移失败就在后面按默认值写，至少不会崩 */ }
-                    /**
-                     * **写入口收口到引擎**（T16 的并发口径）。
-                     *
-                     * 以前这里直接 `writeFileSync(shops.json)` + `writeFileSync(settings.json)`，
-                     * 和回合里的 `buy`（读改写同一份 shops.json）不共锁——加了 5 个字段之后，
-                     * 「控制台保存」和「回合买米」会互相盖掉。现在一律走
-                     * `updateEconomy` / `updateShops`，由引擎负责合并与夹取。
-                     */
-                    const ECONOMY_KEYS = ['allowance', 'ricePrice', 'stampPrice', 'rentPerDay', 'mealsPerTurn', 'ap', 'riceStock', 'stampStock'];
-                    const patch = {};
-                    for (const key of ECONOMY_KEYS) {
-                        const value = body[key];
-                        if (value === undefined || value === null || value === '')
-                            continue;
-                        const n = Number(value);
-                        if (!Number.isFinite(n)) {
-                            sendJson(res, 400, { error: 'BAD_ECONOMY', message: `${key} 必须是数字` });
-                            return;
-                        }
-                        patch[key] = n;
-                    }
-                    try {
-                        updateEconomy(dir, patch);
-                        // 直接调库存（0–999），和「补货上限」是两件事：
-                        // 上限管明天补到多少，库存管现在货架上还有几袋。
-                        const stockPatch = {};
-                        if (body.stockRice !== undefined && body.stockRice !== null && body.stockRice !== '')
-                            stockPatch.rice = { stock: Number(body.stockRice) };
-                        if (body.stockStamp !== undefined && body.stockStamp !== null && body.stockStamp !== '')
-                            stockPatch.stamp = { stock: Number(body.stockStamp) };
-                        if (Object.keys(stockPatch).length)
-                            updateShops(dir, stockPatch);
-                    }
-                    catch (error) {
-                        sendJson(res, 400, { error: 'BAD_ECONOMY', message: String(error?.message ?? error) });
-                        return;
-                    }
-                    const economy = resolveEconomy(dir);
-                    const beatTimes = readJsonSafe(layoutWorldFile(root, targetWorld, 'settings.json'))?.beatTimes;
-                    const beatsPerDay = Array.isArray(beatTimes) && beatTimes.length ? beatTimes.length : 3;
-                    sendJson(res, 200, { ok: true, ...economy, preview: economyPreview(economy, { beatsPerDay }) });
+                    const result = applyEconomyPost({
+                        body, world, baseRoot, validId, layoutWorldDir, migrateEconomyShape, updateEconomy, updateShops, resolveEconomy, readJsonSafe, layoutWorldFile, economyPreview,
+                    });
+                    sendJson(res, result.status, result.body);
                     return;
                 }
+
                 if (path === '/settings/memory' && method === 'GET') {
                     const result = buildMemorySettingsResponse({ loadSettings, memoryConfig });
                     sendJson(res, result.status, result.body);

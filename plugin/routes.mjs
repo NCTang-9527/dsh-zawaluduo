@@ -1345,6 +1345,51 @@ export async function handleWorldStart({
     return { status: 200, body: { ok: true, state: 'running', services: started.results, wake: shouldWake, results } };
 }
 
+/** POST /economy：迁移+数字校验+引擎 updateEconomy/updateShops，最后回生效经济与预览。 */
+export function applyEconomyPost({
+    body, world, baseRoot, validId, layoutWorldDir, migrateEconomyShape, updateEconomy, updateShops, resolveEconomy, readJsonSafe, layoutWorldFile, economyPreview,
+}) {
+    const root = baseRoot();
+    if (!root)
+        return { status: 409, body: { error: 'CONFIG_REQUIRED' } };
+    const targetWorld = String(body?.world ?? world ?? '').trim();
+    if (!validId(targetWorld))
+        return { status: 400, body: { error: 'world required' } };
+    const dir = layoutWorldDir(root, targetWorld);
+    try {
+        migrateEconomyShape(dir);
+    }
+    catch { /* 迁移失败就在后面按默认值写，至少不会崩 */ }
+    const ECONOMY_KEYS = ['allowance', 'ricePrice', 'stampPrice', 'rentPerDay', 'mealsPerTurn', 'ap', 'riceStock', 'stampStock'];
+    const patch = {};
+    for (const key of ECONOMY_KEYS) {
+        const value = body[key];
+        if (value === undefined || value === null || value === '')
+            continue;
+        const n = Number(value);
+        if (!Number.isFinite(n))
+            return { status: 400, body: { error: 'BAD_ECONOMY', message: `${key} 必须是数字` } };
+        patch[key] = n;
+    }
+    try {
+        updateEconomy(dir, patch);
+        const stockPatch = {};
+        if (body.stockRice !== undefined && body.stockRice !== null && body.stockRice !== '')
+            stockPatch.rice = { stock: Number(body.stockRice) };
+        if (body.stockStamp !== undefined && body.stockStamp !== null && body.stockStamp !== '')
+            stockPatch.stamp = { stock: Number(body.stockStamp) };
+        if (Object.keys(stockPatch).length)
+            updateShops(dir, stockPatch);
+    }
+    catch (error) {
+        return { status: 400, body: { error: 'BAD_ECONOMY', message: String(error?.message ?? error) } };
+    }
+    const economy = resolveEconomy(dir);
+    const beatTimes = readJsonSafe(layoutWorldFile(root, targetWorld, 'settings.json'))?.beatTimes;
+    const beatsPerDay = Array.isArray(beatTimes) && beatTimes.length ? beatTimes.length : 3;
+    return { status: 200, body: { ok: true, ...economy, preview: economyPreview(economy, { beatsPerDay }) } };
+}
+
 /** GET /photo：二进制/图片由 servePhoto 直接写响应；抽出仅为记录调用并便于单测路由参数。 */
 export function invokePhotoGet({ req, res, world, scope, agent, filePath, servePhoto }) {
     servePhoto(req, res, world, scope, agent, filePath);
