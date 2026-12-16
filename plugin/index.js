@@ -58,7 +58,7 @@ import { mergeCityLordSection } from './lib/citylord.mjs';
 import { debtLine, mergeRulesSection } from './lib/rules.mjs';
 import { placesForOverview } from './lib/world-places.mjs';
 import { autoRoads } from './lib/map-layout.mjs';
-import { applyAgentModel, applyBrowseMkdir, applyConfigModel, applyMapPost, applyMemorySettingsPost, applyPostCreate, applyPostDelete, applyRootConfig, applySchedulePost, buildAgentStatusResponse, buildAgentWorldResponse, buildAlbumResponse, buildAuditResponse, buildBrowseResponse, buildCheckpointResponse, buildChroniclePostResponse, buildChronicleRefResponse, buildChronicleResponse, buildConfigPayload, buildDiaryResponse, buildEconomyResponse, buildHealthPayload, buildMapGetResponse, buildMemorySettingsResponse, buildModelsPayload, buildRosterRouteResponse, buildScheduleResponse, buildServicesResponse, buildSessionHealthResponse, buildTimeResponse, buildWatchResponse, buildWorldResponse, buildWorldsResponse, handleAgentSay, handleClockRun, handleScheduleRun, invokePhotoGet } from './routes.mjs';
+import { applyAgentModel, applyBrowseMkdir, applyConfigModel, applyMapPost, applyMemorySettingsPost, applyPostCreate, applyPostDelete, applyRootConfig, applySchedulePost, buildAgentStatusResponse, buildAgentWorldResponse, buildAlbumResponse, buildAuditResponse, buildBrowseResponse, buildCheckpointResponse, buildChroniclePostResponse, buildChronicleRefResponse, buildChronicleResponse, buildConfigPayload, buildDiaryResponse, buildEconomyResponse, buildHealthPayload, buildMapGetResponse, buildMemorySettingsResponse, buildModelsPayload, buildRosterRouteResponse, buildScheduleResponse, buildServicesResponse, buildSessionHealthResponse, buildTimeResponse, buildWatchResponse, buildWorldResponse, buildWorldsResponse, handleAgentSay, handleClockRun, handleScheduleRun, handleWatchPost, invokePhotoGet } from './routes.mjs';
 import { externalChannel, primaryAgentOf } from './lib/primary.mjs';
 import {
     SUMMARY_KINDS, buildTurnFacts, packForPrompt, readSummaryForPrompt, renderTurnSummary,
@@ -5351,45 +5351,10 @@ export function apply(ctx) {
                     return;
                 }
                 if (path === '/watch' && method === 'POST') {
-                    const root = baseRoot();
-                    if (!root) {
-                        sendJson(res, 409, { error: 'CONFIG_REQUIRED' });
-                        return;
-                    }
-                    const home = layoutWatchDir(root);
-                    const metaFile = join(home, 'agent.json');
-                    const meta = readJsonSafe(metaFile) ?? {};
-                    if (meta.sessionId) {
-                        // 已经有就复用：反复点按钮不该在同一个目录上挂第二条工作区记录
-                        sendJson(res, 200, { ok: true, created: false, sessionId: meta.sessionId, home });
-                        return;
-                    }
-                    mkdirSync(home, { recursive: true });
-                    let created;
-                    try {
-                        created = await createAgentSession(ctx, home, '观察者', 'watch');
-                    }
-                    catch (error) {
-                        const reason = String(error?.message ?? error);
-                        recordFault(root, { key: 'watch:session', text: reason });
-                        sendJson(res, 500, { error: 'WATCH_SESSION_FAILED', message: reason });
-                        return;
-                    }
-                    writeFileAtomic(metaFile, JSON.stringify({
-                        ...meta,
-                        name: '观察者',
-                        presetId: 'watch',
-                        workspaceId: created.workspaceId,
-                        sessionId: created.sessionId,
-                        createdAt: new Date().toISOString(),
-                    }, null, 2) + '\n');
-                    sendJson(res, 201, {
-                        ok: true,
-                        created: true,
-                        sessionId: created.sessionId ?? null,
-                        workspaceId: created.workspaceId ?? null,
-                        home,
+                    const result = await handleWatchPost({
+                        baseRoot, layoutWatchDir, join, readJsonSafe, mkdirSync, createAgentSession, recordFault, writeFileAtomic, ctx,
                     });
+                    sendJson(res, result.status, result.body);
                     return;
                 }
                 if (path === '/watch/wake' && method === 'POST') {

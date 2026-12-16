@@ -740,6 +740,48 @@ export async function handleScheduleRun({ body, validId, runSlot, ctx }) {
     return { status: failed ? 409 : 200, body: result };
 }
 
+/** POST /watch：建观察者会话；已有 sessionId 复用返回 created:false；失败记故障。 */
+export async function handleWatchPost({
+    baseRoot, layoutWatchDir, join, readJsonSafe, mkdirSync, createAgentSession, recordFault, writeFileAtomic, ctx, now = Date.now(),
+}) {
+    const root = baseRoot();
+    if (!root)
+        return { status: 409, body: { error: 'CONFIG_REQUIRED' } };
+    const home = layoutWatchDir(root);
+    const metaFile = join(home, 'agent.json');
+    const meta = readJsonSafe(metaFile) ?? {};
+    if (meta.sessionId)
+        return { status: 200, body: { ok: true, created: false, sessionId: meta.sessionId, home } };
+    mkdirSync(home, { recursive: true });
+    let created;
+    try {
+        created = await createAgentSession(ctx, home, '观察者', 'watch');
+    }
+    catch (error) {
+        const reason = String(error?.message ?? error);
+        recordFault(root, { key: 'watch:session', text: reason });
+        return { status: 500, body: { error: 'WATCH_SESSION_FAILED', message: reason } };
+    }
+    writeFileAtomic(metaFile, JSON.stringify({
+        ...meta,
+        name: '观察者',
+        presetId: 'watch',
+        workspaceId: created.workspaceId,
+        sessionId: created.sessionId,
+        createdAt: new Date(now).toISOString(),
+    }, null, 2) + '\n');
+    return {
+        status: 201,
+        body: {
+            ok: true,
+            created: true,
+            sessionId: created.sessionId ?? null,
+            workspaceId: created.workspaceId ?? null,
+            home,
+        },
+    };
+}
+
 /** GET /photo：二进制/图片由 servePhoto 直接写响应；抽出仅为记录调用并便于单测路由参数。 */
 export function invokePhotoGet({ req, res, world, scope, agent, filePath, servePhoto }) {
     servePhoto(req, res, world, scope, agent, filePath);

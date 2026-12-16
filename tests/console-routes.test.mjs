@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import { join } from 'node:path';
 
 import {
-    applyAgentModel, applyBrowseMkdir, applyConfigModel, applyMapPost, applyMemorySettingsPost, applyPostCreate, applyPostDelete, applyRootConfig, applySchedulePost, buildAgentStatusResponse, buildAgentWorldResponse, buildAlbumResponse, buildAuditResponse, buildBrowseResponse, buildCheckpointResponse, buildChroniclePostResponse, buildChronicleRefResponse, buildChronicleResponse, buildConfigPayload, buildDiaryResponse, buildEconomyResponse, buildHealthPayload, buildMapGetResponse, buildMemorySettingsResponse, buildModelsPayload, buildRosterRouteResponse, buildScheduleResponse, buildServicesResponse, buildSessionHealthResponse, buildTimeResponse, buildWatchResponse, buildWorldResponse, buildWorldsResponse, handleAgentSay, handleClockRun, handleScheduleRun, invokePhotoGet,
+    applyAgentModel, applyBrowseMkdir, applyConfigModel, applyMapPost, applyMemorySettingsPost, applyPostCreate, applyPostDelete, applyRootConfig, applySchedulePost, buildAgentStatusResponse, buildAgentWorldResponse, buildAlbumResponse, buildAuditResponse, buildBrowseResponse, buildCheckpointResponse, buildChroniclePostResponse, buildChronicleRefResponse, buildChronicleResponse, buildConfigPayload, buildDiaryResponse, buildEconomyResponse, buildHealthPayload, buildMapGetResponse, buildMemorySettingsResponse, buildModelsPayload, buildRosterRouteResponse, buildScheduleResponse, buildServicesResponse, buildSessionHealthResponse, buildTimeResponse, buildWatchResponse, buildWorldResponse, buildWorldsResponse, handleAgentSay, handleClockRun, handleScheduleRun, handleWatchPost, invokePhotoGet,
 } from '../plugin/routes.mjs';
 
 const NOW = Date.parse('2026-12-15T12:00:00Z');
@@ -1011,4 +1011,48 @@ test('T57 POST /schedule/run：缺 agent→400 AGENT_REQUIRED；传 manual/kind/
     assert.equal(quota.status, 409);
     const noAgent = await handleScheduleRun({ ...base, body: { agent: 'alice' }, runSlot: async () => ({ results: [{ agent: 'alice', error: 'NO_SUCH_AGENT' }] }) });
     assert.equal(noAgent.status, 409);
+});
+
+function watchPostDeps(overrides = {}) {
+    const state = { mkdirs: [], written: [], faults: [], sessions: [] };
+    return {
+        state,
+        deps: {
+            baseRoot: () => '/root', layoutWatchDir: () => '/root/watch', join: (...p) => p.join('/'),
+            readJsonSafe: () => ({}), mkdirSync: (dir, opts) => state.mkdirs.push({ dir, opts }),
+            createAgentSession: async (...args) => { state.sessions.push(args); return { sessionId: 's1', workspaceId: 'wk1' }; },
+            recordFault: (root, fault) => state.faults.push({ root, fault }),
+            writeFileAtomic: (file, text) => state.written.push({ file, text }), ctx: { marker: 1 }, now: Date.parse('2026-12-16T01:00:00Z'),
+            ...overrides,
+        },
+    };
+}
+
+test('T57 POST /watch：无根409；已有 sessionId → 200 created:false 复用，不建目录不创建会话', async () => {
+    const { deps, state } = watchPostDeps();
+    assert.equal((await handleWatchPost({ ...deps, baseRoot: () => '' })).status, 409);
+    const reused = await handleWatchPost({ ...deps, readJsonSafe: () => ({ sessionId: 'old', name: '观察者' }) });
+    assert.deepEqual(reused, { status: 200, body: { ok: true, created: false, sessionId: 'old', home: '/root/watch' } });
+    assert.equal(state.mkdirs.length + state.sessions.length + state.written.length, 0);
+});
+
+test('T57 POST /watch：新会话成功 → 201，写 agent.json 含 presetId/workspaceId/sessionId/createdAt；会话调用参数正确', async () => {
+    const { deps, state } = watchPostDeps({ readJsonSafe: () => ({ old: 1 }) });
+    const result = await handleWatchPost(deps);
+    assert.deepEqual(result, { status: 201, body: { ok: true, created: true, sessionId: 's1', workspaceId: 'wk1', home: '/root/watch' } });
+    assert.deepEqual(state.mkdirs, [{ dir: '/root/watch', opts: { recursive: true } }]);
+    assert.deepEqual(state.sessions, [[{ marker: 1 }, '/root/watch', '观察者', 'watch']]);
+    assert.equal(state.written.length, 1);
+    assert.equal(state.written[0].file, '/root/watch/agent.json');
+    assert.deepEqual(JSON.parse(state.written[0].text), {
+        old: 1, name: '观察者', presetId: 'watch', workspaceId: 'wk1', sessionId: 's1', createdAt: '2026-12-16T01:00:00.000Z',
+    });
+});
+
+test('T57 POST /watch：createAgentSession 抛错 → 500 WATCH_SESSION_FAILED，recordFault(watch:session)，不写 meta', async () => {
+    const { deps, state } = watchPostDeps({ createAgentSession: async () => { throw new Error('boom'); } });
+    const result = await handleWatchPost(deps);
+    assert.deepEqual(result, { status: 500, body: { error: 'WATCH_SESSION_FAILED', message: 'boom' } });
+    assert.deepEqual(state.faults, [{ root: '/root', fault: { key: 'watch:session', text: 'boom' } }]);
+    assert.equal(state.written.length, 0);
 });
