@@ -6,7 +6,7 @@
  * 强调色取当前角色自己的颜色，只用于边框、圆点、下划线；文字一律用主题 ink。
  */
 window.__ModuleLoader__.load({
-    id: 'dsh-zawaluduo',
+    id: 'dsh-zawaluduo-console',
     factory(require) {
         const React = require('react');
         const h = React.createElement;

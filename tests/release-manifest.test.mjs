@@ -24,6 +24,10 @@ test('T58 命名：根保持 dsh-zawaluduo 私有工作区；console 与 agent �
     assert.equal(plugin.private, undefined);
     assert.equal(agent.private, undefined);
     assert.ok(!('private' in plugin) && !('private' in agent));
+    // T58 改包名回归：WebUI 客户端 bundle 的 ModuleLoader id 必须跟包名一致，
+    // 否则 HTML 引用了新 bundle，模块却注册成旧 id，侧栏 THE WORLD 不出现。
+    const client = readFileSync(join(REPO, 'plugin/client.js'), 'utf8');
+    assert.match(client, /window\.__ModuleLoader__\.load\(\{\s*id: 'dsh-zawaluduo-console'/);
 });
 
 test('T58 版本线：三包同号为 0.1.0，CHANGELOG 从 0.1.0 起', () => {
