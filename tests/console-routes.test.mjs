@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import { join } from 'node:path';
 
 import {
-    applyAgentDelete, applyAgentModel, applyBrowseMkdir, applyChroniclePromote, applyClockPost, applyConfigModel, applyEconomyPost, applyFilePut, applyMapPost, applyMemorySettingsPost, applyPostCreate, applyPostDelete, applyRootConfig, applySchedulePost, buildAgentDetailResponse, buildAgentStatusResponse, buildAgentWorldResponse, buildAlbumResponse, buildAuditResponse, buildBrowseResponse, buildCheckpointResponse, buildChroniclePostResponse, buildChronicleRefResponse, buildChronicleResponse, buildClockGetResponse, buildConfigPayload, buildDiaryResponse, buildEconomyResponse, buildFileGetResponse, buildHealthPayload, buildMapGetResponse, buildMemorySettingsResponse, buildModelsPayload, buildPromptResponse, buildPromptTurnResponse, buildRosterRouteResponse, buildScheduleResponse, buildServicesResponse, buildSessionHealthResponse, buildTimeResponse, buildWatchResponse, buildWorldResponse, buildWorldsResponse, handleAgentCreate, handleAgentSay, handleAgentSession, handleAgentStop, handleAgentWake, handleChronicleRun, handleClockRun, handlePersona, handleScheduleRun, handleServiceToggle, handleWatchPost, handleWatchWake, handleWorldStart, handleWorldStop, invokePhotoGet,
+    applyAgentDelete, applyAgentModel, applyBrowseMkdir, applyChroniclePromote, applyClockPost, applyConfigModel, applyEconomyPost, applyFilePut, applyMapPost, applyMemorySettingsPost, applyPostCreate, applyPostDelete, applyRootConfig, applySchedulePost, buildAgentDetailResponse, buildAgentStatusResponse, buildAgentWorldResponse, buildAlbumResponse, buildAuditResponse, buildBrowseResponse, buildCheckpointResponse, buildChroniclePostResponse, buildChronicleRefResponse, buildChronicleResponse, buildClockGetResponse, buildConfigPayload, buildDiaryResponse, buildEconomyResponse, buildFileGetResponse, buildHealthPayload, buildMapGetResponse, buildMemorySettingsResponse, buildModelsPayload, buildPromptResponse, buildPromptTurnResponse, buildRosterRouteResponse, buildScheduleResponse, buildServicesResponse, buildSessionHealthResponse, buildTimeResponse, buildWatchResponse, buildWorldResponse, buildWorldsResponse, handleAgentCreate, handleAgentSay, handleAgentSession, handleAgentStop, handleAgentWake, handleChronicleRun, handleClockRun, handlePersona, handleScheduleRun, handleServiceToggle, handleWatchPost, handleWatchWake, handleWorldCreate, handleWorldStart, handleWorldStop, invokePhotoGet,
 } from '../plugin/routes.mjs';
 
 const NOW = Date.parse('2026-12-15T12:00:00Z');
@@ -1844,4 +1844,86 @@ test('T57 POST /agents：唤醒失败仍201；meta 保留 wakeError/events 且 w
     assert.equal(r.body.woke, false); assert.equal(r.body.wakeError, 'BUSY'); assert.deepEqual(r.body.wakeEvents, ['ev-fail']);
     const meta = JSON.parse(state.writes[0].text);
     assert.equal(meta.woke, false); assert.equal(meta.wakeError, 'BUSY'); assert.deepEqual(meta.wakeEvents, ['ev-fail']); assert.ok(!('wokeAt' in meta));
+});
+
+function worldCreateDeps(overrides = {}) {
+    const state = { mkdirs: [], writes: [], atomics: [], cities: [], rules: [], layouts: [], sessions: [], wakes: [], audits: [] };
+    return {
+        state,
+        deps: {
+            body: { id: 'newworld', name: '新世界' }, baseRoot: () => '/root', validId: (v) => /^[\w.-]+$/.test(v), worldDir: (id) => `/root/worlds/${id}`,
+            existsSync: () => false, layoutWorldMetaFile: (root, id) => `${root}/worlds/${id}/world.json`, join: (...p) => p.join('/'),
+            mkdirSync: (dir, opts) => state.mkdirs.push({ dir, opts }), writeFileSync: (file, text) => state.writes.push({ file, text }),
+            ensureCityLord: (id) => state.cities.push(id), ensureWorldRules: (id) => state.rules.push(id),
+            createAgentLayout: (...args) => { state.layouts.push(args); return { id: args[1], name: args[2], token: 'tok', home: `/root/worlds/${args[0]}/homes/${args[1]}`, workspace: `/root/ws/${args[0]}/${args[1]}` }; },
+            worldPath: (id, file) => `/root/worlds/${id}/${file}`, readJsonSafe: () => ({}), writeFileAtomic: (file, text) => state.atomics.push({ file, text }),
+            ctx: { marker: 1 }, createAgentSession: async (...args) => { state.sessions.push(args); return { sessionId: 's1', workspaceId: 'wk1' }; },
+            wakeAgent: async (...args) => { state.wakes.push(args); return { ok: true, events: ['ev1'] }; }, WAKE_TEXT: '醒醒',
+            readJson: () => ({ id: 'alice', name: '阿狸' }), auditGenesis: (ctx, entry) => state.audits.push({ ctx, entry }), now: Date.parse('2026-12-16T04:00:00Z'), ...overrides,
+        },
+    };
+}
+
+test('T57 POST /worlds：无根409；非法世界/角色id→400 BAD_ID；已存在409 ALREADY_EXISTS（都不建目录）', async () => {
+    const root = worldCreateDeps({ baseRoot: () => '' });
+    assert.equal((await handleWorldCreate(root.deps)).status, 409);
+    for (const body of [{ id: '../bad' }, { id: 'ok', agentId: '../bad' }]) {
+        const { deps, state } = worldCreateDeps({ body });
+        const r = await handleWorldCreate(deps);
+        assert.equal(r.status, 400); assert.equal(r.body.error, 'BAD_ID'); assert.equal(state.mkdirs.length, 0);
+    }
+    const exists = worldCreateDeps({ existsSync: () => true });
+    const r = await handleWorldCreate(exists.deps);
+    assert.equal(r.status, 409); assert.equal(r.body.error, 'ALREADY_EXISTS');
+    assert.equal(exists.state.mkdirs.length + exists.state.writes.length + exists.state.audits.length, 0);
+});
+
+test('T57 POST /worlds：无 agentId →建4子目录+world.json+ensureCityLord/rules+仅 world.create 审计；201 agent undefined', async () => {
+    const { deps, state } = worldCreateDeps();
+    const r = await handleWorldCreate(deps);
+    assert.equal(r.status, 201);
+    assert.deepEqual(r.body.world, { id: 'newworld', name: '新世界' });
+    assert.equal(r.body.agent, undefined);
+    assert.deepEqual(state.mkdirs.map((m) => m.dir), ['/root/worlds/newworld/shared/lore', '/root/worlds/newworld/shared/room', '/root/worlds/newworld/shared/album', '/root/worlds/newworld/homes']);
+    assert.ok(state.mkdirs.every((m) => m.opts.recursive === true));
+    assert.equal(state.writes.length, 1);
+    assert.equal(state.writes[0].file, '/root/worlds/newworld/world.json');
+    assert.deepEqual(JSON.parse(state.writes[0].text), { schemaVersion: 2, id: 'newworld', name: '新世界', createdAt: '2026-12-16T04:00:00.000Z' });
+    assert.deepEqual(state.cities, ['newworld']); assert.deepEqual(state.rules, ['newworld']);
+    assert.deepEqual(state.audits, [{ ctx: { marker: 1 }, entry: { action: 'world.create', world: 'newworld', name: '新世界' } }]);
+    assert.equal(state.layouts.length + state.sessions.length + state.atomics.length, 0);
+});
+
+test('T57 POST /worlds：带首个角色→默认名、写 primaryAgent、建会话/唤醒/写meta、201带agent）+两条审计', async () => {
+    const { deps, state } = worldCreateDeps({ body: { id: 'newworld', name: '', agentId: 'alice', agentName: '' } });
+    const r = await handleWorldCreate(deps);
+    assert.equal(r.status, 201);
+    assert.deepEqual(r.body.world, { id: 'newworld', name: 'newworld' });
+    assert.deepEqual(r.body.agent, { id: 'alice', name: 'alice', token: 'tok', home: '/root/worlds/newworld/homes/alice', workspace: '/root/ws/newworld/alice', workspaceId: 'wk1', sessionId: 's1', woke: true, wakeError: undefined, sessionError: undefined });
+    assert.deepEqual(state.layouts, [['newworld', 'alice', 'alice']]);
+    assert.equal(state.atomics.length, 1);
+    assert.equal(state.atomics[0].file, '/root/worlds/newworld/settings.json');
+    assert.deepEqual(JSON.parse(state.atomics[0].text), { primaryAgent: 'alice' });
+    assert.deepEqual(state.sessions[0], [{ marker: 1 }, '/root/worlds/newworld/homes/alice', 'alice']);
+    assert.deepEqual(state.wakes[0], [{ marker: 1 }, 's1', '醒醒']);
+    const metaWrite = state.writes.find((w) => w.file.endsWith('/alice/agent.json'));
+    assert.ok(metaWrite);
+    assert.deepEqual(JSON.parse(metaWrite.text), { id: 'alice', name: '阿狸', workspaceId: 'wk1', sessionId: 's1', woke: true, wokeAt: '2026-12-16T04:00:00.000Z' });
+    assert.deepEqual(state.audits.map((a) => a.entry), [{ action: 'world.create', world: 'newworld', name: 'newworld' }, { action: 'agent.create', world: 'newworld', agent: 'alice', name: 'alice' }]);
+});
+
+test('T57 POST /worlds：已配 primaryAgent 不重写 settings；agent layout失败→500 AGENT_FAILED 不审计；会话失败→201 agent.sessionError', async () => {
+    const existing = worldCreateDeps({ body: { id: 'newworld', name: 'x', agentId: 'alice' }, readJsonSafe: () => ({ primaryAgent: 'bob' }) });
+    await handleWorldCreate(existing.deps);
+    assert.equal(existing.state.atomics.length, 0);
+    const bad = worldCreateDeps({ body: { id: 'newworld', agentId: 'alice' }, createAgentLayout: () => { throw new Error('layout-boom'); } });
+    const rb = await handleWorldCreate(bad.deps);
+    assert.deepEqual(rb, { status: 500, body: { error: 'AGENT_FAILED', message: 'layout-boom' } });
+    assert.equal(bad.state.audits.length, 0);
+    const session = worldCreateDeps({ body: { id: 'newworld', agentId: 'alice' }, createAgentSession: async () => { throw new Error('session-boom'); } });
+    const rs = await handleWorldCreate(session.deps);
+    assert.equal(rs.status, 201);
+    assert.equal(rs.body.agent.sessionError, 'session-boom'); assert.equal(rs.body.agent.sessionId, undefined);
+    assert.ok(!session.state.writes.some((w) => w.file.endsWith('/alice/agent.json')));
+    assert.equal(session.state.audits.length, 2);
 });

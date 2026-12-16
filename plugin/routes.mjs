@@ -1537,6 +1537,88 @@ export async function handleAgentCreate({
     };
 }
 
+/**
+ * POST /worlds：建世界目录/meta→ensureCityLord→ensureWorldRules→可选首个角色（默认主 agent、
+ * 建会话/唤醒写回，失败保留 sessionError）→创世审计→201。now 可注入。
+ */
+export async function handleWorldCreate({
+    body, baseRoot, validId, worldDir, existsSync, layoutWorldMetaFile, join, mkdirSync, writeFileSync,
+    ensureCityLord, ensureWorldRules, createAgentLayout, worldPath, readJsonSafe, writeFileAtomic, ctx,
+    createAgentSession, wakeAgent, WAKE_TEXT, readJson, auditGenesis, now = Date.now(),
+}) {
+    if (!baseRoot())
+        return { status: 409, body: { error: 'CONFIG_REQUIRED', message: '请先指定世界根目录' } };
+    const id = String(body?.id ?? '').trim();
+    const name = String(body?.name ?? '').trim();
+    const agentId = String(body?.agentId ?? '').trim();
+    const agentName = String(body?.agentName ?? '').trim();
+    if (!validId(id))
+        return { status: 400, body: { error: 'BAD_ID', message: '世界 id 只能用小写字母、数字、-、_' } };
+    if (agentId && !validId(agentId))
+        return { status: 400, body: { error: 'BAD_ID', message: '角色 id 不合法' } };
+    const dir = worldDir(id);
+    if (existsSync(layoutWorldMetaFile(baseRoot(), id)))
+        return { status: 409, body: { error: 'ALREADY_EXISTS', message: '这个世界已经存在' } };
+    for (const sub of ['shared/lore', 'shared/room', 'shared/album', 'homes'])
+        mkdirSync(join(dir, sub), { recursive: true });
+    writeFileSync(layoutWorldMetaFile(baseRoot(), id), JSON.stringify({ schemaVersion: 2, id, name: name || id, createdAt: new Date(now).toISOString() }, null, 2) + '\n');
+    ensureCityLord(id);
+    ensureWorldRules(id);
+    let createdAgent;
+    if (agentId) {
+        try {
+            createdAgent = createAgentLayout(id, agentId, agentName || agentId);
+        }
+        catch (error) {
+            return { status: 500, body: { error: 'AGENT_FAILED', message: String(error.message || error) } };
+        }
+        try {
+            const settingsPath = worldPath(id, 'settings.json');
+            const worldSettings = readJsonSafe(settingsPath) ?? {};
+            if (!worldSettings.primaryAgent) {
+                worldSettings.primaryAgent = agentId;
+                writeFileAtomic(settingsPath, JSON.stringify(worldSettings, null, 2) + '\n');
+            }
+        }
+        catch { /* 写不进去就等控制台配，不影响建角色 */ }
+        try {
+            const first = await createAgentSession(ctx, createdAgent.home, createdAgent.name);
+            const wake = first.sessionId ? await wakeAgent(ctx, first.sessionId, WAKE_TEXT) : { ok: false, error: 'no-session' };
+            const woke = wake.ok;
+            const metaFile = join(createdAgent.home, 'agent.json');
+            const meta = readJson(metaFile) ?? {};
+            writeFileSync(metaFile, JSON.stringify({
+                ...meta,
+                workspaceId: first.workspaceId,
+                sessionId: first.sessionId,
+                woke,
+                wokeAt: woke ? new Date(now).toISOString() : undefined,
+                wakeError: wake.ok ? undefined : wake.error,
+            }, null, 2) + '\n');
+            createdAgent = { ...createdAgent, workspaceId: first.workspaceId, sessionId: first.sessionId, woke, wakeError: wake.ok ? undefined : wake.error };
+        }
+        catch (error) {
+            createdAgent = { ...createdAgent, sessionError: String(error && error.message || error) };
+        }
+    }
+    auditGenesis(ctx, { action: 'world.create', world: id, name: name || id });
+    if (createdAgent)
+        auditGenesis(ctx, { action: 'agent.create', world: id, agent: createdAgent.id, name: createdAgent.name });
+    return {
+        status: 201,
+        body: {
+            ok: true,
+            world: { id, name: name || id },
+            agent: createdAgent ? {
+                id: createdAgent.id, name: createdAgent.name, token: createdAgent.token,
+                home: createdAgent.home, workspace: createdAgent.workspace,
+                workspaceId: createdAgent.workspaceId, sessionId: createdAgent.sessionId, woke: createdAgent.woke,
+                wakeError: createdAgent.wakeError, sessionError: createdAgent.sessionError,
+            } : undefined,
+        },
+    };
+}
+
 /** GET /photo：二进制/图片由 servePhoto 直接写响应；抽出仅为记录调用并便于单测路由参数。 */
 export function invokePhotoGet({ req, res, world, scope, agent, filePath, servePhoto }) {
     servePhoto(req, res, world, scope, agent, filePath);

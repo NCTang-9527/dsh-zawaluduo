@@ -58,7 +58,7 @@ import { mergeCityLordSection } from './lib/citylord.mjs';
 import { debtLine, mergeRulesSection } from './lib/rules.mjs';
 import { placesForOverview } from './lib/world-places.mjs';
 import { autoRoads } from './lib/map-layout.mjs';
-import { applyAgentDelete, applyAgentModel, applyBrowseMkdir, applyChroniclePromote, applyClockPost, applyConfigModel, applyEconomyPost, applyFilePut, applyMapPost, applyMemorySettingsPost, applyPostCreate, applyPostDelete, applyRootConfig, applySchedulePost, buildAgentDetailResponse, buildAgentStatusResponse, buildAgentWorldResponse, buildAlbumResponse, buildAuditResponse, buildBrowseResponse, buildCheckpointResponse, buildChroniclePostResponse, buildChronicleRefResponse, buildChronicleResponse, buildClockGetResponse, buildConfigPayload, buildDiaryResponse, buildEconomyResponse, buildFileGetResponse, buildHealthPayload, buildMapGetResponse, buildMemorySettingsResponse, buildModelsPayload, buildPromptResponse, buildPromptTurnResponse, buildRosterRouteResponse, buildScheduleResponse, buildServicesResponse, buildSessionHealthResponse, buildTimeResponse, buildWatchResponse, buildWorldResponse, buildWorldsResponse, handleAgentSay, handleAgentSession, handleAgentStop, handleAgentCreate, handleAgentWake, handleChronicleRun, handleClockRun, handlePersona, handleScheduleRun, handleServiceToggle, handleWatchPost, handleWatchWake, handleWorldStart, handleWorldStop, invokePhotoGet } from './routes.mjs';
+import { applyAgentDelete, applyAgentModel, applyBrowseMkdir, applyChroniclePromote, applyClockPost, applyConfigModel, applyEconomyPost, applyFilePut, applyMapPost, applyMemorySettingsPost, applyPostCreate, applyPostDelete, applyRootConfig, applySchedulePost, buildAgentDetailResponse, buildAgentStatusResponse, buildAgentWorldResponse, buildAlbumResponse, buildAuditResponse, buildBrowseResponse, buildCheckpointResponse, buildChroniclePostResponse, buildChronicleRefResponse, buildChronicleResponse, buildClockGetResponse, buildConfigPayload, buildDiaryResponse, buildEconomyResponse, buildFileGetResponse, buildHealthPayload, buildMapGetResponse, buildMemorySettingsResponse, buildModelsPayload, buildPromptResponse, buildPromptTurnResponse, buildRosterRouteResponse, buildScheduleResponse, buildServicesResponse, buildSessionHealthResponse, buildTimeResponse, buildWatchResponse, buildWorldResponse, buildWorldsResponse, handleAgentSay, handleAgentSession, handleAgentStop, handleAgentCreate, handleAgentWake, handleChronicleRun, handleClockRun, handlePersona, handleScheduleRun, handleServiceToggle, handleWatchPost, handleWatchWake, handleWorldCreate, handleWorldStart, handleWorldStop, invokePhotoGet } from './routes.mjs';
 import { externalChannel, primaryAgentOf } from './lib/primary.mjs';
 import {
     SUMMARY_KINDS, buildTurnFacts, packForPrompt, readSummaryForPrompt, renderTurnSummary,
@@ -5408,87 +5408,15 @@ export function apply(ctx) {
                         sendJson(res, 400, { error: 'BAD_JSON' });
                         return;
                     }
-                    const id = String(body.id ?? '').trim();
-                    const name = String(body.name ?? '').trim();
-                    const agentId = String(body.agentId ?? '').trim();
-                    const agentName = String(body.agentName ?? '').trim();
-                    if (!validId(id)) {
-                        sendJson(res, 400, { error: 'BAD_ID', message: '世界 id 只能用小写字母、数字、-、_' });
-                        return;
-                    }
-                    if (agentId && !validId(agentId)) {
-                        sendJson(res, 400, { error: 'BAD_ID', message: '角色 id 不合法' });
-                        return;
-                    }
-                    const dir = worldDir(id);
-                    if (existsSync(layoutWorldMetaFile(baseRoot(), id))) {
-                        sendJson(res, 409, { error: 'ALREADY_EXISTS', message: '这个世界已经存在' });
-                        return;
-                    }
-                    for (const sub of ['shared/lore', 'shared/room', 'shared/album', 'homes'])
-                        mkdirSync(join(dir, sub), { recursive: true });
-                    writeFileSync(layoutWorldMetaFile(baseRoot(), id), JSON.stringify({ schemaVersion: 2, id, name: name || id, createdAt: new Date().toISOString() }, null, 2) + '\n');
-                    // T3.4：建世界就把城主那一段写进 shared/world.md，居民一入住就有世界观。
-                    ensureCityLord(id);
-                    // T44：建世界同时生成 shared/rules.md；之后升级走块内版本替换。
-                    ensureWorldRules(id);
-                    let createdAgent;
-                    if (agentId) {
-                        try {
-                            createdAgent = createAgentLayout(id, agentId, agentName || agentId);
-                        }
-                        catch (error) {
-                            sendJson(res, 500, { error: 'AGENT_FAILED', message: String(error.message || error) });
-                            return;
-                        }
-                        // 第一个角色默认就是主 agent：他拿到城外通道（信 / 以后的外部通讯）。
-                        // 只在没配过的时候写，避免「建第二个角色把主 agent 抢走」。
-                        try {
-                            const settingsPath = worldPath(id, 'settings.json');
-                            const worldSettings = readJsonSafe(settingsPath) ?? {};
-                            if (!worldSettings.primaryAgent) {
-                                worldSettings.primaryAgent = agentId;
-                                writeFileAtomic(settingsPath, JSON.stringify(worldSettings, null, 2) + '\n');
-                            }
-                        }
-                        catch { /* 写不进去就等控制台配，不影响建角色 */ }
-                        try {
-                            const first = await createAgentSession(ctx, createdAgent.home, createdAgent.name);
-                            const wake = first.sessionId ? await wakeAgent(ctx, first.sessionId, WAKE_TEXT) : { ok: false, error: 'no-session' };
-                            const woke = wake.ok;
-                            const metaFile = join(createdAgent.home, 'agent.json');
-                            const meta = readJson(metaFile) ?? {};
-                            writeFileSync(metaFile, JSON.stringify({
-                                ...meta,
-                                workspaceId: first.workspaceId,
-                                sessionId: first.sessionId,
-                                woke,
-                                wokeAt: woke ? new Date().toISOString() : undefined,
-                                wakeError: wake.ok ? undefined : wake.error,
-                            }, null, 2) + '\n');
-                            createdAgent = { ...createdAgent, workspaceId: first.workspaceId, sessionId: first.sessionId, woke, wakeError: wake.ok ? undefined : wake.error };
-                        }
-                        catch (error) {
-                            // 世界和家都建好了，只是 DSH 侧没接上；把原因带回去
-                            createdAgent = { ...createdAgent, sessionError: String(error && error.message || error) };
-                        }
-                    }
-                    // T2.8：建世界是创世动作（连带的首个角色也记一笔）
-                    auditGenesis(ctx, { action: 'world.create', world: id, name: name || id });
-                    if (createdAgent)
-                        auditGenesis(ctx, { action: 'agent.create', world: id, agent: createdAgent.id, name: createdAgent.name });
-                    sendJson(res, 201, {
-                        ok: true,
-                        world: { id, name: name || id },
-                        agent: createdAgent ? {
-                            id: createdAgent.id, name: createdAgent.name, token: createdAgent.token,
-                            home: createdAgent.home, workspace: createdAgent.workspace,
-                            workspaceId: createdAgent.workspaceId, sessionId: createdAgent.sessionId, woke: createdAgent.woke,
-                            wakeError: createdAgent.wakeError, sessionError: createdAgent.sessionError,
-                        } : undefined,
+                    const result = await handleWorldCreate({
+                        body, baseRoot, validId, worldDir, existsSync, layoutWorldMetaFile, join, mkdirSync, writeFileSync,
+                        ensureCityLord, ensureWorldRules, createAgentLayout, worldPath, readJsonSafe, writeFileAtomic, ctx,
+                        createAgentSession, wakeAgent, WAKE_TEXT, readJson, auditGenesis,
                     });
+                    sendJson(res, result.status, result.body);
                     return;
                 }
+
                 if (path === '/worlds' && method === 'GET') {
                     // 世界列表只回元信息 + 成员数；服务是运行层的事，不在这里查
                     sendJson(res, 200, buildWorldsResponse({ baseRoot, listWorlds, worldMeta, listAgents }));
