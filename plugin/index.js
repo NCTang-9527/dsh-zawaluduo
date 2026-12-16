@@ -58,7 +58,7 @@ import { mergeCityLordSection } from './lib/citylord.mjs';
 import { debtLine, mergeRulesSection } from './lib/rules.mjs';
 import { placesForOverview } from './lib/world-places.mjs';
 import { autoRoads } from './lib/map-layout.mjs';
-import { applyAgentDelete, applyAgentModel, applyBrowseMkdir, applyChroniclePromote, applyClockPost, applyConfigModel, applyFilePut, applyMapPost, applyMemorySettingsPost, applyPostCreate, applyPostDelete, applyRootConfig, applySchedulePost, buildAgentDetailResponse, buildAgentStatusResponse, buildAgentWorldResponse, buildAlbumResponse, buildAuditResponse, buildBrowseResponse, buildCheckpointResponse, buildChroniclePostResponse, buildChronicleRefResponse, buildChronicleResponse, buildClockGetResponse, buildConfigPayload, buildDiaryResponse, buildEconomyResponse, buildFileGetResponse, buildHealthPayload, buildMapGetResponse, buildMemorySettingsResponse, buildModelsPayload, buildPromptResponse, buildPromptTurnResponse, buildRosterRouteResponse, buildScheduleResponse, buildServicesResponse, buildSessionHealthResponse, buildTimeResponse, buildWatchResponse, buildWorldResponse, buildWorldsResponse, handleAgentSay, handleAgentStop, handleAgentWake, handleChronicleRun, handleClockRun, handlePersona, handleScheduleRun, handleServiceToggle, handleWatchPost, handleWatchWake, invokePhotoGet } from './routes.mjs';
+import { applyAgentDelete, applyAgentModel, applyBrowseMkdir, applyChroniclePromote, applyClockPost, applyConfigModel, applyFilePut, applyMapPost, applyMemorySettingsPost, applyPostCreate, applyPostDelete, applyRootConfig, applySchedulePost, buildAgentDetailResponse, buildAgentStatusResponse, buildAgentWorldResponse, buildAlbumResponse, buildAuditResponse, buildBrowseResponse, buildCheckpointResponse, buildChroniclePostResponse, buildChronicleRefResponse, buildChronicleResponse, buildClockGetResponse, buildConfigPayload, buildDiaryResponse, buildEconomyResponse, buildFileGetResponse, buildHealthPayload, buildMapGetResponse, buildMemorySettingsResponse, buildModelsPayload, buildPromptResponse, buildPromptTurnResponse, buildRosterRouteResponse, buildScheduleResponse, buildServicesResponse, buildSessionHealthResponse, buildTimeResponse, buildWatchResponse, buildWorldResponse, buildWorldsResponse, handleAgentSay, handleAgentStop, handleAgentWake, handleChronicleRun, handleClockRun, handlePersona, handleScheduleRun, handleServiceToggle, handleWatchPost, handleWatchWake, handleWorldStop, invokePhotoGet } from './routes.mjs';
 import { externalChannel, primaryAgentOf } from './lib/primary.mjs';
 import {
     SUMMARY_KINDS, buildTurnFacts, packForPrompt, readSummaryForPrompt, renderTurnSummary,
@@ -5418,53 +5418,13 @@ export function apply(ctx) {
                         stopBody = await readBody(req);
                     }
                     catch { /* 空 body 也能用 query */ }
-                    const targetWorld = String(stopBody.world ?? world ?? '');
-                    if (!validId(targetWorld)) {
-                        sendJson(res, 400, { error: 'world required' });
-                        return;
-                    }
-                    // 先停世界自己的服务，再取消角色回合
-                    const stopped = await stopServicesLocked(targetWorld);
-                    if (stopped.busy) {
-                        sendJson(res, 409, { error: 'BUSY', message: '这个世界正在启停，稍等一下' });
-                        return;
-                    }
-                    const results = [];
-                    const sessions = ctx.get('sessionController');
-                    for (const item of listAgents(targetWorld)) {
-                        const home = agentDir(targetWorld, item.id);
-                        const meta = readJson(layoutHomeFile(baseRoot(), targetWorld, item.id, 'agent.json')) ?? { id: item.id };
-                        let status;
-                        try {
-                            status = await sessionStatus(ctx, home, meta);
-                        }
-                        catch {
-                            status = { valid: false, id: null };
-                        }
-                        if (!status.valid || !status.id) {
-                            results.push({ agent: item.id, stopped: false, reason: 'no-session' });
-                            continue;
-                        }
-                        try {
-                            const found = await sessions.resolveAgent(status.id);
-                            const target = found && !found.error ? found.agent : undefined;
-                            if (target && typeof target.cancel === 'function') {
-                                target.cancel({ kind: 'user' });
-                                trackState(status.id, 'idle');
-                                results.push({ agent: item.id, stopped: true });
-                            }
-                            else {
-                                results.push({ agent: item.id, stopped: false, reason: 'no-agent' });
-                            }
-                        }
-                        catch (error) {
-                            results.push({ agent: item.id, stopped: false, reason: String(error && error.message || error) });
-                        }
-                    }
-                    setWorldState(targetWorld, 'stopped');
-                    sendJson(res, 200, { ok: true, state: 'stopped', services: stopped.results, results });
+                    const result = await handleWorldStop({
+                        stopBody, world, validId, stopServicesLocked, ctx, listAgents, agentDir, readJson, layoutHomeFile, baseRoot, sessionStatus, trackState, setWorldState,
+                    });
+                    sendJson(res, result.status, result.body);
                     return;
                 }
+
                 if ((path === '/service-start' || path === '/service-stop') && method === 'POST') {
                     if (!baseRoot()) {
                         sendJson(res, 409, { error: 'CONFIG_REQUIRED', message: '请先指定世界根目录' });

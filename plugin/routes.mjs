@@ -1232,6 +1232,52 @@ export async function buildPromptResponse({
     };
 }
 
+/** POST /world-stop：先停服务（busy→409），再尽力取消每个角色回合，最后标记 stopped。 */
+export async function handleWorldStop({
+    stopBody, world, validId, stopServicesLocked, ctx, listAgents, agentDir, readJson, layoutHomeFile, baseRoot, sessionStatus, trackState, setWorldState,
+}) {
+    const targetWorld = String(stopBody?.world ?? world ?? '');
+    if (!validId(targetWorld))
+        return { status: 400, body: { error: 'world required' } };
+    const stopped = await stopServicesLocked(targetWorld);
+    if (stopped.busy)
+        return { status: 409, body: { error: 'BUSY', message: '这个世界正在启停，稍等一下' } };
+    const results = [];
+    const sessions = ctx.get('sessionController');
+    for (const item of listAgents(targetWorld)) {
+        const home = agentDir(targetWorld, item.id);
+        const meta = readJson(layoutHomeFile(baseRoot(), targetWorld, item.id, 'agent.json')) ?? { id: item.id };
+        let status;
+        try {
+            status = await sessionStatus(ctx, home, meta);
+        }
+        catch {
+            status = { valid: false, id: null };
+        }
+        if (!status.valid || !status.id) {
+            results.push({ agent: item.id, stopped: false, reason: 'no-session' });
+            continue;
+        }
+        try {
+            const found = await sessions.resolveAgent(status.id);
+            const target = found && !found.error ? found.agent : undefined;
+            if (target && typeof target.cancel === 'function') {
+                target.cancel({ kind: 'user' });
+                trackState(status.id, 'idle');
+                results.push({ agent: item.id, stopped: true });
+            }
+            else {
+                results.push({ agent: item.id, stopped: false, reason: 'no-agent' });
+            }
+        }
+        catch (error) {
+            results.push({ agent: item.id, stopped: false, reason: String(error && error.message || error) });
+        }
+    }
+    setWorldState(targetWorld, 'stopped');
+    return { status: 200, body: { ok: true, state: 'stopped', services: stopped.results, results } };
+}
+
 /** GET /photo：二进制/图片由 servePhoto 直接写响应；抽出仅为记录调用并便于单测路由参数。 */
 export function invokePhotoGet({ req, res, world, scope, agent, filePath, servePhoto }) {
     servePhoto(req, res, world, scope, agent, filePath);

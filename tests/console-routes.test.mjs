@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import { join } from 'node:path';
 
 import {
-    applyAgentDelete, applyAgentModel, applyBrowseMkdir, applyChroniclePromote, applyClockPost, applyConfigModel, applyFilePut, applyMapPost, applyMemorySettingsPost, applyPostCreate, applyPostDelete, applyRootConfig, applySchedulePost, buildAgentDetailResponse, buildAgentStatusResponse, buildAgentWorldResponse, buildAlbumResponse, buildAuditResponse, buildBrowseResponse, buildCheckpointResponse, buildChroniclePostResponse, buildChronicleRefResponse, buildChronicleResponse, buildClockGetResponse, buildConfigPayload, buildDiaryResponse, buildEconomyResponse, buildFileGetResponse, buildHealthPayload, buildMapGetResponse, buildMemorySettingsResponse, buildModelsPayload, buildPromptResponse, buildPromptTurnResponse, buildRosterRouteResponse, buildScheduleResponse, buildServicesResponse, buildSessionHealthResponse, buildTimeResponse, buildWatchResponse, buildWorldResponse, buildWorldsResponse, handleAgentSay, handleAgentStop, handleAgentWake, handleChronicleRun, handleClockRun, handlePersona, handleScheduleRun, handleServiceToggle, handleWatchPost, handleWatchWake, invokePhotoGet,
+    applyAgentDelete, applyAgentModel, applyBrowseMkdir, applyChroniclePromote, applyClockPost, applyConfigModel, applyFilePut, applyMapPost, applyMemorySettingsPost, applyPostCreate, applyPostDelete, applyRootConfig, applySchedulePost, buildAgentDetailResponse, buildAgentStatusResponse, buildAgentWorldResponse, buildAlbumResponse, buildAuditResponse, buildBrowseResponse, buildCheckpointResponse, buildChroniclePostResponse, buildChronicleRefResponse, buildChronicleResponse, buildClockGetResponse, buildConfigPayload, buildDiaryResponse, buildEconomyResponse, buildFileGetResponse, buildHealthPayload, buildMapGetResponse, buildMemorySettingsResponse, buildModelsPayload, buildPromptResponse, buildPromptTurnResponse, buildRosterRouteResponse, buildScheduleResponse, buildServicesResponse, buildSessionHealthResponse, buildTimeResponse, buildWatchResponse, buildWorldResponse, buildWorldsResponse, handleAgentSay, handleAgentStop, handleAgentWake, handleChronicleRun, handleClockRun, handlePersona, handleScheduleRun, handleServiceToggle, handleWatchPost, handleWatchWake, handleWorldStop, invokePhotoGet,
 } from '../plugin/routes.mjs';
 
 const NOW = Date.parse('2026-12-15T12:00:00Z');
@@ -1540,4 +1540,55 @@ test('T57 GET /prompt：install 失败用 identityErrors(liveAgent.id)；assembl
     assert.equal(rr.body.assembleError, 'assemble-boom');
     assert.equal(rr.body.identityInPrompt, false);
     assert.equal(rr.body.injection.error, 'install-failed');
+});
+
+function worldStopDeps(overrides = {}) {
+    const state = { canceled: [], tracks: [], worldStates: [] };
+    return {
+        state,
+        deps: {
+            stopBody: { world: 'w1' }, world: '', validId: (v) => /^[\w.-]+$/.test(v),
+            stopServicesLocked: async () => ({ busy: false, results: [{ id: 'svc1', stopped: true }] }),
+            ctx: { get: () => ({ resolveAgent: async (sid) => ({ agent: { cancel: (arg) => state.canceled.push({ sid, arg }) } }) }) },
+            listAgents: () => [{ id: 'alice' }], agentDir: (world, id) => `/homes/${world}/${id}`, readJson: (file) => ({ id: file.split('/').slice(-2)[0] }),
+            layoutHomeFile: (root, world, agent, file) => `${root}/${world}/${agent}/${file}`, baseRoot: () => '/root',
+            sessionStatus: async () => ({ valid: true, id: 's1' }), trackState: (id, s) => state.tracks.push({ id, s }),
+            setWorldState: (world, s) => state.worldStates.push({ world, s }), ...overrides,
+        },
+    };
+}
+
+test('T57 POST /world-stop：world非法400；stopServices busy→409 BUSY，不列角色不标记状态', async () => {
+    let listed = 0;
+    assert.equal((await handleWorldStop(worldStopDeps({ stopBody: { world: '../bad' } }).deps)).body.error, 'world required');
+    const { deps, state } = worldStopDeps({ stopServicesLocked: async () => ({ busy: true }), listAgents: () => { listed += 1; return []; } });
+    const r = await handleWorldStop(deps);
+    assert.equal(r.status, 409); assert.equal(r.body.error, 'BUSY');
+    assert.equal(listed, 0); assert.equal(state.worldStates.length, 0);
+});
+
+test('T57 POST /world-stop：成功停每个角色：取消成功/无会话/无 agent/取消抛错分别记录，最终 stopped + services原样', async () => {
+    const statusMap = { alice: { valid: true, id: 's1' }, bob: null, carol: { valid: true, id: 's2' }, dave: { valid: true, id: 's3' } };
+    const canceled = [];
+    const resolveMap = { s1: { agent: { cancel: (arg) => canceled.push({ sid: 's1', arg }) } }, s2: { error: 'gone' }, s3: 'throw' };
+    const { deps, state } = worldStopDeps({
+        listAgents: () => ['alice', 'bob', 'carol', 'dave'].map((id) => ({ id })),
+        sessionStatus: async (ctx, home, meta) => { if (meta.id === 'bob') throw new Error('status-boom'); return statusMap[meta.id]; },
+        ctx: { get: () => ({ resolveAgent: async (sid) => { if (resolveMap[sid] === 'throw') throw new Error('resolve-boom'); return resolveMap[sid]; } }) },
+    });
+    const r = await handleWorldStop(deps);
+    assert.equal(r.status, 200);
+    assert.deepEqual(r.body, {
+        ok: true, state: 'stopped', services: [{ id: 'svc1', stopped: true }],
+        results: [
+            { agent: 'alice', stopped: true },
+            { agent: 'bob', stopped: false, reason: 'no-session' },
+            { agent: 'carol', stopped: false, reason: 'no-agent' },
+            { agent: 'dave', stopped: false, reason: 'resolve-boom' },
+        ],
+    });
+    assert.equal(canceled.length, 1);
+    assert.deepEqual(canceled[0], { sid: 's1', arg: { kind: 'user' } });
+    assert.deepEqual(state.tracks, [{ id: 's1', s: 'idle' }]);
+    assert.deepEqual(state.worldStates, [{ world: 'w1', s: 'stopped' }]);
 });
