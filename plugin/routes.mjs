@@ -625,6 +625,7 @@ export function applyMemorySettingsPost({ body, readJson, settingsFile, saveSett
 /** GET /watch：观察者元信息、单独花费账（stepCost 折钱）与编年史天数。 */
 export function buildWatchResponse({
     baseRoot, layoutWatchDir, layoutDataDir, join, readJsonSafe, stepCost, resolveModelSelection, chronicleDays, world,
+    today = new Intl.DateTimeFormat('sv-SE').format(new Date()),
 }) {
     const root = baseRoot();
     if (!root)
@@ -632,7 +633,10 @@ export function buildWatchResponse({
     const home = layoutWatchDir(root);
     const meta = readJsonSafe(join(home, 'agent.json')) ?? {};
     const watchSpend = readJsonSafe(join(layoutDataDir(root), 'watch-spend.json')) ?? null;
-    const yuan = watchSpend
+    // watch-spend 只保留当日汇总；跨天后旧文件不能继续冒充「今天」。测试/旧数据
+    // 没有 day 字段时按兼容口径保留（老单测用最小对象）。
+    const currentSpend = watchSpend && (!watchSpend.day || watchSpend.day === today);
+    const yuan = currentSpend
         ? stepCost({
             inputTokens: watchSpend.inputTokens,
             outputTokens: watchSpend.outputTokens,
@@ -646,7 +650,7 @@ export function buildWatchResponse({
             exists: Boolean(meta.sessionId),
             sessionId: meta.sessionId ?? null,
             home,
-            spend: watchSpend ? { ...watchSpend, yuan: Math.round(yuan * 1e6) / 1e6 } : null,
+            spend: currentSpend ? { ...watchSpend, yuan: Math.round(yuan * 1e6) / 1e6 } : null,
             chronicleDays: chronicleDays(world).length,
         },
     };

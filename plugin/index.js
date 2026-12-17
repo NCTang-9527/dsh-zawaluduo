@@ -1767,7 +1767,7 @@ function resolveModelSelection(agentModel) {
     return chooseModel({ agentModel, settings: loadSettings(), rootConfig: loadRootConfig()?.model });
 }
 
-function loadSettings() {
+export function loadSettings() {
     const raw = readJson(settingsFile()) ?? {};
     const clock = raw.clock && typeof raw.clock === 'object' ? raw.clock : {};
     const tokens = raw.tokens && typeof raw.tokens === 'object' ? raw.tokens : {};
@@ -1794,6 +1794,9 @@ function loadSettings() {
         rotateSession: raw.rotateSession !== false,
         // T07：每几天换一次（默认 1 = 每天）。排队时才判断，兑现时机见 applyPendingRotations。
         rotateEveryDays: Number.isFinite(raw.rotateEveryDays) && raw.rotateEveryDays > 0 ? Math.floor(raw.rotateEveryDays) : 1,
+        // T31：记忆设置原样带出，交给 memoryConfig() 归一。以前这里漏了 memory，
+        // 于是保存成功、原文也在 settings.json 里，读回/生效却永远落回默认值。
+        memory: raw.memory && typeof raw.memory === 'object' ? raw.memory : {},
         // T08：会话卫生（每日 00:20 + 启动各一次）
         archiveSessions: raw.archiveSessions !== false,
         archiveKeepDays: Number.isFinite(raw.archiveKeepDays) && raw.archiveKeepDays > 0 ? Math.floor(raw.archiveKeepDays) : 30,
@@ -2839,7 +2842,7 @@ function memoryDue(world, agent, sessionId, { now = new Date(), settings } = {})
 }
 
 /** 记忆设置的默认值（T31：六项，写在根 settings 的 `memory` 段）。 */
-function memoryConfig(settings) {
+export function memoryConfig(settings) {
     const raw = (settings && settings.memory && typeof settings.memory === 'object') ? settings.memory : {};
     const num = (value, fallback, min, max) => {
         const n = Number(value);
@@ -5241,7 +5244,8 @@ export function apply(ctx) {
                         return;
                     }
                     const result = await handleAgentWake({
-                        body, baseRoot, validId, agentDir, layoutHomeFile, readJson, sessionStatus, ctx, wakeAgent, WAKE_TEXT, isManual,
+                        // 控制台点「唤醒」是主人手动触发；原先漏传 isManual，route 直接 ReferenceError → INTERNAL。
+                        body, baseRoot, validId, agentDir, layoutHomeFile, readJson, sessionStatus, ctx, wakeAgent, WAKE_TEXT, isManual: true,
                     });
                     sendJson(res, result.status, result.body);
                     return;

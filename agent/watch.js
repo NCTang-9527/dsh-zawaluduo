@@ -169,10 +169,17 @@ function readableName(name) {
     return READABLE.some((pattern) => pattern.test(value)) ? value : undefined;
 }
 
+/**
+ * 与居民工具插件相同：tools / workingDirectory 静态注入，直接在 apply 的
+ * 作用域注册。`ctx.inject` 的子作用域注册对 agent 不可见，会导致观察者
+ * 三个工具都报 unknown tool。
+ */
+export const inject = ['tools', 'workingDirectory'];
+
 export function apply(ctx) {
-    ctx.inject(['tools', 'workingDirectory'], (scoped) => {
-        const tools = scoped.tools;
-        const ctxRef = scoped;
+    {
+        const tools = ctx.tools;
+        const ctxRef = ctx;
 
         const reg = (definition) => tools.register(definition);
 
@@ -220,7 +227,15 @@ export function apply(ctx) {
                 const events = readJsonl(join(worldDir(root, world), 'events.jsonl'), 200)
                     .filter((event) => String(event?.at ?? '').slice(0, 10) === day)
                     .slice(-EVENT_TAIL)
-                    .map((event) => ({ kind: event.kind, agent: event.agent, to: event.to, place: event.place, at: event.at }));
+                    // DSH 要求工具 canonical output 是 lossless JSON；undefined 字段会被判
+                    // INVALID_TOOL_OUTPUT（world_overview 曾因此完全不可用）。缺失值显式写 null。
+                    .map((event) => ({
+                        kind: event.kind ?? null,
+                        agent: event.agent ?? null,
+                        to: event.to ?? null,
+                        place: event.place ?? null,
+                        at: event.at ?? null,
+                    }));
 
                 return {
                     world,
@@ -316,7 +331,7 @@ export function apply(ctx) {
                 return { ok: true, day, anchor: result.anchor, seq: result.seq, file: result.file };
             },
         }));
-    });
+    }
 
     /**
      * 观察者的花费单独记一份。

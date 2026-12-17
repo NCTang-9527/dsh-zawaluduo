@@ -1,16 +1,15 @@
 /**
- * 工具隔离（T03 / D-41）。
+ * 工具隔离（T03 / D-41）：宿主工具不该让居民看见/执行，自家工具必须可见。
  *
- * 为什么单独一个文件：这段判断是「居民能不能看见宿主工具」的唯一闸门，
- * 而它最容易被写成**快照**——以前是「激活时算一次 deny 列表」，之后任何插件
- * 再注册的工具都不在名单里，居民立刻可见。这里改成 allow 列表，并允许用假
- * tools 服务把三种降级路径全测一遍。
+ * DSH 0.2.2-rc.5 实测：preset 插件里 `restrict({ allow: [] })` 会把同一作用域
+ * 注册的自家工具也一起藏掉，模型只能得到 unknown tool。因此这里改成：
+ *   1. 先列出全局（宿主）工具，排除 OWN_TOOLS，得到本次要隐藏的宿主工具名；
+ *   2. `restrict({ deny: 宿主工具名 })`——只拒绝宿主，不碰自家注册；
+ *   3. 同时装 `guard`：执行期硬拒任何不在 OWN_TOOLS 的调用，给未来才注册的
+ *      宿主工具兜底（schema 可能仍可见，但执行必被拒）。
  *
- * 三层降级（从强到弱）：
- *   1. `restrict({ allow: [] })`：只保留列出的全局工具，空列表 = 全隐。
- *      自己的工具是 scoped registration，**不受 restriction 影响**。
- *   2. `guard`：执行期硬拒；schema 仍会发给模型（费 token、模型会试），次优。
- *   3. 两者都没有：由调用方决定 strict（拒绝激活）还是 degraded（继续跑并留痕）。
+ * 若没有 restrict，只有 guard 时退到 guard；两者都没有则由调用方决定 strict
+ * 拒绝激活，或 degraded 继续并留痕。返回的 leaked 是仍可能被模型看见的宿主工具。
  */
 
 /** 这个世界只留这些工具；其它一律不该被居民看见。 */
@@ -24,15 +23,16 @@ export const OWN_TOOLS = [
 
 /**
  * @param {object} options
- * @param {any} options.tools  Cordis 的 tools 服务（只用到 restrict / guard / definitions / get）
- * @param {any} [options.scope] 传给 definitions/get 的作用域（通常是插件的 ctx）
- * @returns {{mode: 'restrict'|'guard'|'none', verified: boolean, leaked: string[], inherited: number}}
+ * @param {any} options.tools Cordis 的 tools 服务（只用到 restrict / guard / definitions）
+ * @returns {{mode: 'restrict'|'guard'|'none', verified: boolean, leaked: string[], inherited: number, guarded: boolean}}
  */
-export function isolateTools({ tools, scope } = {}) {
+export function isolateTools({ tools } = {}) {
     const own = new Set(OWN_TOOLS);
-    const listVisible = () => {
+    const listGlobal = () => {
         try {
-            const defs = typeof tools?.definitions === 'function' ? tools.definitions(scope) : [];
+            // 不传 scope：读取全局（宿主）注册。自家工具尚未注册/在 preset 作用域，
+            // 不属于全局层；再按 OWN_TOOLS 过滤一次，防止同名/已注册场景误伤。
+            const defs = typeof tools?.definitions === 'function' ? tools.definitions() : [];
             return (Array.isArray(defs) ? defs : []).map((def) => def && def.name).filter(Boolean);
         }
         catch {
@@ -40,36 +40,40 @@ export function isolateTools({ tools, scope } = {}) {
         }
     };
 
-    const before = listVisible();
-    const inherited = before.filter((name) => !own.has(name));
+    const inherited = listGlobal().filter((name) => !own.has(name));
 
-    if (typeof tools?.restrict === 'function') {
-        tools.restrict({ allow: [] });
-        // 复核：优先用 `get(name, scope)`（按作用域算 restriction），没有再退回 definitions。
-        // 只信「调用没报错」是不够的——DSH 换了 restriction 语义时，那会变成静默失效。
-        let leaked;
-        if (typeof tools.get === 'function') {
-            leaked = inherited.filter((name) => {
-                try {
-                    return Boolean(tools.get(name, scope));
-                }
-                catch {
-                    return false;
-                }
-            });
-        }
-        else {
-            leaked = listVisible().filter((name) => !own.has(name));
-        }
-        return { mode: 'restrict', verified: leaked.length === 0, leaked, inherited: inherited.length };
-    }
-
+    let guarded = false;
     if (typeof tools?.guard === 'function') {
-        tools.guard((exec) => (own.has(exec && exec.name) ? undefined : '这个世界里没有这个工具'));
-        return { mode: 'guard', verified: true, leaked: [], inherited: inherited.length };
+        try {
+            tools.guard((exec) => (own.has(exec && exec.name) ? undefined : '这个世界里没有这个工具'));
+            guarded = true;
+        }
+        catch { /* 没有 guard 就只靠 restrict；下面如实报告 */ }
     }
 
-    return { mode: 'none', verified: false, leaked: inherited, inherited: inherited.length };
+    let restricted = false;
+    if (typeof tools?.restrict === 'function') {
+        try {
+            tools.restrict({ deny: inherited });
+            restricted = true;
+        }
+        catch { restricted = false; }
+    }
+
+    if (restricted) {
+        // guard 是执行期的硬闸门；有它兜底即可视为已收紧。若只有 restrict，
+        // 无法在无真实 agent scope 的情况下复核时诚实报 verified=false。
+        return {
+            mode: 'restrict',
+            verified: guarded || inherited.length === 0,
+            leaked: guarded ? [] : inherited,
+            inherited: inherited.length,
+            guarded,
+        };
+    }
+    if (guarded)
+        return { mode: 'guard', verified: true, leaked: [], inherited: inherited.length, guarded: true };
+    return { mode: 'none', verified: false, leaked: inherited, inherited: inherited.length, guarded: false };
 }
 
 /**

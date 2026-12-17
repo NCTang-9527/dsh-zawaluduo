@@ -900,6 +900,16 @@ test('T57 GET /watch：无根409；无会话/无花费 → exists:false spend:nu
     assert.equal(withSpend.body.exists, true);
     assert.equal(withSpend.body.sessionId, 's1');
     assert.deepEqual(withSpend.body.spend, { inputTokens: 10, outputTokens: 2, cacheReadTokens: 0, yuan: 0.123457 });
+    const stale = buildWatchResponse({
+        ...base, today: '2026-12-18',
+        readJsonSafe: (file) => (file.endsWith('agent.json') ? { sessionId: 's1' } : { day: '2026-12-17', inputTokens: 10, outputTokens: 2, cacheReadTokens: 0 }),
+    });
+    assert.equal(stale.body.spend, null, '跨天后旧 watch-spend 不能冒充今天');
+    const fresh = buildWatchResponse({
+        ...base, today: '2026-12-17',
+        readJsonSafe: (file) => (file.endsWith('agent.json') ? { sessionId: 's1' } : { day: '2026-12-17', inputTokens: 10, outputTokens: 2, cacheReadTokens: 0 }),
+    });
+    assert.equal(fresh.body.spend.day, '2026-12-17');
 });
 
 function browseGetDeps(overrides = {}) {

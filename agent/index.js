@@ -221,6 +221,15 @@ let ctxRef;
  */
 const IDENTITY_VARIABLE = 'zawaluduo_identity';
 
+/**
+ * DSH 的 Cordis 插件声明：tools / workingDirectory 是 apply 的前置服务。
+ *
+ * 不能在 apply 里用 `ctx.inject([...], cb)` 再注册工具：那会创建一个子作用域，
+ * 工具虽注册成功，却不在 agent 的可见作用域里；模型看到的是「unknown tool」。
+ * 官方工具插件也是静态声明 inject，然后在 apply 的 ctx 上直接 register。
+ */
+export const inject = ['tools', 'workingDirectory'];
+
 export function apply(ctx) {
     // 默认身份变量：空串。必须注册，否则 complete 段里的 {{zawaluduo_identity}}
     // 会以 "unknown prompt variable" 抛错、整个 system prompt 组装失败。
@@ -237,10 +246,10 @@ export function apply(ctx) {
     }
     catch { /* 没有 systemPrompt 服务时，控制台插件会补注册 */ }
 
-    ctx.inject(['tools', 'workingDirectory'], (scoped) => {
-        // 工具执行时要用这个 scoped 上下文取工作目录，外层 ctx 上没有注入的服务
-        ctxRef = scoped;
-        const tools = scoped.tools;
+    {
+        // 工具执行时用插件自己的上下文取工作目录；静态 inject 已保证服务就绪。
+        ctxRef = ctx;
+        const tools = ctx.tools;
 
         /**
          * T06：注册时带上「按回合裁」的条件。
@@ -263,17 +272,17 @@ export function apply(ctx) {
 
         // T03：先隔离，再注册自己的工具。
         // 顺序有意为之——strict 模式下抛错时，一个工具都还没注册，不会留下半个世界。
-        const isolation = isolateTools({ tools, scope: ctx });
+        const isolation = isolateTools({ tools });
         isolationStatus = isolation;
         if (isolation.mode === 'restrict' && isolation.verified) {
-            ctx.logger?.info?.(`dsh-zawaluduo-agent: 工具隔离已生效（restrict allow=[]，继承 ${isolation.inherited} 个已全部隐藏）`);
+            ctx.logger?.info?.(`dsh-zawaluduo-agent: 工具隔离已生效（隐藏 ${isolation.inherited} 个宿主工具，guard=${isolation.guarded ? 'on' : 'off'}）`);
         }
         else if (isolation.mode === 'guard') {
             ctx.logger?.warn?.(`dsh-zawaluduo-agent: tools.restrict 不可用，退到 guard（执行期拒绝；schema 仍会发给模型，见 T03）`);
         }
         else if (isolation.mode === 'restrict') {
-            // restrict 调了但复核仍有泄漏：多半是 DSH 改了 restriction 语义
-            ctx.logger?.error?.(`dsh-zawaluduo-agent: 隔离复核失败，仍有 ${isolation.leaked.length} 个宿主工具可见：${isolation.leaked.slice(0, 5).join(', ')}`);
+            // restrict 调了但没有 guard 兜底/无法确认：如实报告可能泄漏的宿主工具
+            ctx.logger?.error?.(`dsh-zawaluduo-agent: 隔离未完全确认，仍有 ${isolation.leaked.length} 个宿主工具可能可见：${isolation.leaked.slice(0, 5).join(', ')}`);
         }
         else {
             const degraded = String(process.env.DSH_ZAWALUDUO_TOOL_ISOLATION ?? '').trim() === 'degraded';
@@ -464,5 +473,5 @@ export function apply(ctx) {
             }
             throw new Error(`未知 action：${action}`);
         }));
-    });
+    }
 }

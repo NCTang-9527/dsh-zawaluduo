@@ -313,3 +313,31 @@ test('T30：读不到的 ref 返回 NOT_FOUND，不抛', () => {
     }
     finally { rmSync(root, { recursive: true, force: true }); }
 });
+
+test('T31：memory 设置保存后能读回生效值，loadSettings 不得丢掉 memory 段', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'zawaluduo-mem-settings-'));
+    const before = process.env.DSH_ZAWALUDUO_HOME;
+    process.env.DSH_ZAWALUDUO_HOME = root;
+    try {
+        writeFileSync(join(root, 'settings.json'), JSON.stringify({
+            memory: {
+                enabled: true, turns: 7, windowHours: 12, keepDays: 90,
+                scope: 'world', injectOn: ['session', 'compaction'],
+            },
+        }), 'utf8');
+        const { loadSettings, memoryConfig } = await import('../plugin/index.js');
+        const cfg = memoryConfig(loadSettings());
+        assert.equal(cfg.turns, 7);
+        assert.equal(cfg.windowHours, 12);
+        assert.equal(cfg.keepDays, 90);
+        assert.equal(cfg.scope, 'world');
+        assert.deepEqual(cfg.injectOn, ['session', 'compaction']);
+    }
+    finally {
+        if (before === undefined)
+            delete process.env.DSH_ZAWALUDUO_HOME;
+        else
+            process.env.DSH_ZAWALUDUO_HOME = before;
+        rmSync(root, { recursive: true, force: true });
+    }
+});

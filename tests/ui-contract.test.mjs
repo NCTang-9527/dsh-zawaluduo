@@ -163,3 +163,10 @@ test('T2.5 真机回归：runSlot 用 slotAgentMeta 读取居民 meta，不再�
     assert.match(host, /const meta = slotAgentMeta\(\{ root: baseRoot\(\), world, item, layoutHomeFile, readJsonSafe \}\);/);
     assert.ok(!host.includes("layoutHomeFile(baseRoot(), world, agents.find((a) => a.id === item.agent), 'agent.json')"), '传对象会抛错，留下空 entries 的开拍');
 });
+
+test('控制台唤醒路由必须把 isManual 传给 handleAgentWake（否则 ReferenceError → INTERNAL）', () => {
+    const at = host.indexOf("if (path === '/agent-wake'");
+    assert.ok(at >= 0);
+    const block = host.slice(at, host.indexOf('if (path ===', at + 10));
+    assert.ok(block.includes('WAKE_TEXT, isManual: true'), '手动唤醒要显式传 isManual');
+});

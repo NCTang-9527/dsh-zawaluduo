@@ -6,25 +6,25 @@
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
 import { OWN_TOOLS, TURN_PROFILES, allowsInTurn, isolateTools } from '../agent/isolation.mjs';
+import { apply as applyAgent, inject as agentInject } from '../agent/index.js';
+import { apply as applyWatch, inject as watchInject } from '../agent/watch.js';
 
-/** 造一个假 tools 服务：definitions 返回给定工具，restrict/get 的行为可注入。 */
-function fakeTools({ visible, restrictWorks = true, withRestrict = true, withGuard = true }) {
+/** 造一个假 tools 服务：definitions 返回给定工具，restrict/guard 的行为可注入。 */
+function fakeTools({ visible, restrictThrows = false, withRestrict = true, withGuard = true }) {
     const state = { restricted: undefined, guard: undefined };
     const tools = {
         definitions: () => visible.map((name) => ({ name })),
     };
     if (withRestrict) {
-        tools.restrict = (filter) => { state.restricted = filter; };
-        tools.get = (name) => {
-            if (!state.restricted)
-                return { name };
-            const allowed = state.restricted.allow ?? [];
-            if (allowed.includes(name))
-                return { name };
-            // restrictWorks=false 模拟「调了但没生效」——DSH 改了语义时的样子
-            return restrictWorks ? undefined : { name };
+        tools.restrict = (filter) => {
+            if (restrictThrows)
+                throw new Error('restrict failed');
+            state.restricted = filter;
         };
     }
     if (withGuard) {
@@ -33,28 +33,105 @@ function fakeTools({ visible, restrictWorks = true, withRestrict = true, withGua
     return { tools, state };
 }
 
+test('agent 两个插件静态 inject tools/workingDirectory，并在 apply 的 ctx 上注册全部工具', () => {
+    assert.deepEqual(agentInject, ['tools', 'workingDirectory']);
+    assert.deepEqual(watchInject, ['tools', 'workingDirectory']);
+
+    const registered = [];
+    const tools = {
+        definitions: () => [{ name: 'working_directory' }],
+        register(definition) { registered.push(definition.name); return () => {}; },
+        restrict() {},
+        guard() {},
+    };
+    const ctx = {
+        tools,
+        workingDirectory: { ensure: async () => '/tmp' },
+        logger: { info() {}, warn() {}, error() {} },
+        inject() {},
+        on() {},
+    };
+    applyAgent(ctx);
+    assert.equal(registered.length, OWN_TOOLS.length);
+    assert.ok(registered.includes('world'));
+    assert.ok(registered.includes('memory_find'));
+
+    const watchRegistered = [];
+    const watchTools = {
+        ...tools,
+        register(definition) { watchRegistered.push(definition.name); return () => {}; },
+    };
+    applyWatch({ ...ctx, tools: watchTools });
+    assert.deepEqual(watchRegistered, ['world_overview', 'read_agent', 'chronicle_append']);
+});
+
+test('watch world_overview 的输出是 lossless JSON：缺失的事件字段不得留 undefined', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'zw-watch-output-'));
+    try {
+        mkdirSync(join(root, 'watch', 'workspace'), { recursive: true });
+        const home = join(root, 'worlds', 'default', 'homes', 'a');
+        mkdirSync(home, { recursive: true });
+        writeFileSync(join(home, 'agent.json'), JSON.stringify({ id: 'a', name: 'A' }));
+        writeFileSync(join(root, 'worlds', 'default', 'presence.json'), JSON.stringify({ a: { place: 'home-a' } }));
+        writeFileSync(join(root, 'worlds', 'default', 'events.jsonl'), [
+            JSON.stringify({ at: new Date().toISOString(), kind: 'turn/open', agent: 'a', place: 'home-a' }),
+            JSON.stringify({ at: new Date().toISOString(), kind: 'arrive', agent: 'a' }),
+        ].join('\n') + '\n');
+
+        const defs = [];
+        const tools = {
+            definitions: () => [],
+            register(definition) { defs.push(definition); return () => {}; },
+            restrict() {},
+            guard() {},
+        };
+        const ctx = {
+            tools,
+            workingDirectory: { ensure: async () => join(root, 'watch', 'workspace') },
+            logger: { info() {}, warn() {}, error() {} },
+            inject() {},
+            on() {},
+        };
+        applyWatch(ctx);
+        const overview = defs.find((def) => def.name === 'world_overview');
+        const result = await overview.execute({}, { agent: {} });
+        assert.deepEqual(result, JSON.parse(JSON.stringify(result)));
+        assert.ok(result.recentEvents.every((event) => event.to === null || typeof event.to === 'string'));
+        assert.ok(result.recentEvents.every((event) => event.place === null || typeof event.place === 'string'));
+    }
+    finally {
+        rmSync(root, { recursive: true, force: true });
+    }
+});
+
 test('restrict 生效：继承的工具全隐，复核通过', () => {
     const { tools, state } = fakeTools({ visible: [...OWN_TOOLS, 'bash', 'read_file_host', 'run_code'] });
-    const result = isolateTools({ tools, scope: {} });
-    assert.deepEqual(state.restricted, { allow: [] }, '必须用 allow 列表，不是 deny 快照');
+    const result = isolateTools({ tools });
+    assert.deepEqual(state.restricted, { deny: ['bash', 'read_file_host', 'run_code'] }, '只 deny 宿主工具，不能把自家工具也藏掉');
     assert.equal(result.mode, 'restrict');
     assert.equal(result.verified, true);
+    assert.equal(result.guarded, true);
+    assert.equal(typeof state.guard, 'function');
     assert.deepEqual(result.leaked, []);
     assert.equal(result.inherited, 3);
 });
 
-test('restrict 调了但没生效：复核必须报出来（不能静默）', () => {
-    const { tools } = fakeTools({ visible: [...OWN_TOOLS, 'bash'], restrictWorks: false });
-    const result = isolateTools({ tools, scope: {} });
-    assert.equal(result.mode, 'restrict');
-    assert.equal(result.verified, false);
-    assert.deepEqual(result.leaked, ['bash']);
+test('restrict 抛错时退到 guard，执行期仍拒绝宿主工具', () => {
+    const { tools, state } = fakeTools({ visible: [...OWN_TOOLS, 'bash'], restrictThrows: true });
+    const result = isolateTools({ tools });
+    assert.equal(result.mode, 'guard');
+    assert.equal(result.verified, true);
+    assert.equal(result.guarded, true);
+    assert.equal(result.leaked.includes('bash'), false);
+    assert.equal(state.guard({ name: 'bash' }), '这个世界里没有这个工具');
+    assert.equal(state.guard({ name: 'world' }), undefined);
 });
 
 test('没有 restrict：退到 guard，执行期拒绝非自家工具', () => {
     const { tools, state } = fakeTools({ visible: ['bash'], withRestrict: false });
-    const result = isolateTools({ tools, scope: {} });
+    const result = isolateTools({ tools });
     assert.equal(result.mode, 'guard');
+    assert.equal(result.guarded, true);
     assert.equal(typeof state.guard, 'function');
     assert.equal(state.guard({ name: 'bash' }), '这个世界里没有这个工具');
     assert.equal(state.guard({ name: 'world' }), undefined);
@@ -62,17 +139,18 @@ test('没有 restrict：退到 guard，执行期拒绝非自家工具', () => {
 
 test('两者都没有：mode=none，泄漏清单就是全部继承工具', () => {
     const { tools } = fakeTools({ visible: [...OWN_TOOLS, 'bash', 'web_search'], withRestrict: false, withGuard: false });
-    const result = isolateTools({ tools, scope: {} });
+    const result = isolateTools({ tools });
     assert.equal(result.mode, 'none');
     assert.equal(result.verified, false);
+    assert.equal(result.guarded, false);
     assert.deepEqual(result.leaked, ['bash', 'web_search']);
     assert.equal(result.inherited, 2);
 });
 
 test('只有自家工具时也照样收紧（为将来注册的工具兜底）', () => {
     const { tools, state } = fakeTools({ visible: OWN_TOOLS });
-    const result = isolateTools({ tools, scope: {} });
-    assert.deepEqual(state.restricted, { allow: [] });
+    const result = isolateTools({ tools });
+    assert.deepEqual(state.restricted, { deny: [] });
     assert.equal(result.inherited, 0);
     assert.equal(result.verified, true);
 });
@@ -83,7 +161,7 @@ test('definitions 抛错时不炸，按「看不见继承工具」处理', () =>
         restrict: () => {},
         get: () => undefined,
     };
-    const result = isolateTools({ tools, scope: {} });
+    const result = isolateTools({ tools });
     assert.equal(result.mode, 'restrict');
     assert.equal(result.inherited, 0);
     assert.equal(result.verified, true);
