@@ -9,6 +9,7 @@
 - **到点开拍修复**：`runSlot` 改用 `slotAgentMeta` 正确传居民 id；付费 `--beat` 真实跑成（两位居民 `ran attempts=1 ap=10`）；验收不再接受空 entries/全 skipped 假绿，并正确还原 world `beatTimes`、识别空回合摘要不注入的规则。
 - **验证基线**：本地/VM 709/709 单测、VM run8 退出码0、WebUI 客户端 bundle 3/3、真机浏览器已打开控制台。GitHub 已推送；npm 未发布（用户决定暂缓）。详见 [报告 39](docs/39-开发报告-2026-12-17.md)。
 - **第一版范围收窄（D-88，文档/路线图调整，无代码行为变化）**：治理扩展、经济与社会闭环、朋友圈 M2/M3、浏览器与手工验收、世界模型/呈现优化共16项改为后续待定，不阻塞第一版；T35–T39机器层与T43公网也不属于第一版。计划统计更新为 ✅45 · 🔨5 · 🟡1 · ⬜0 · ⏸16 · ❌1。
+- **VM WebUI 稳定入口代理**：`scripts/vm/webui-proxy.mjs` 固定私钥鉴权、自动读取 DSH 新 token 登录并反向代理 HTTP/SSE/WebSocket；systemd 用户服务+linger 自启。新增 `tests/webui-proxy.test.mjs` 2例，本地/VM 单测升至711；使用见 [docs/40](docs/40-WebUI稳定入口代理.md)。
 
 ## 0.1.0 — 2026-12-15
 
