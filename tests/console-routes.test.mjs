@@ -910,6 +910,45 @@ test('T57 GET /watch：无根409；无会话/无花费 → exists:false spend:nu
         readJsonSafe: (file) => (file.endsWith('agent.json') ? { sessionId: 's1' } : { day: '2026-12-17', inputTokens: 10, outputTokens: 2, cacheReadTokens: 0 }),
     });
     assert.equal(fresh.body.spend.day, '2026-12-17');
+
+    // 逐次明细：每次按自己的时刻与模型计价，而不是查询时刻
+    const calls = [];
+    const perCall = buildWatchResponse({
+        ...base,
+        today: '2026-12-17',
+        stepCost: (usage, model, at) => { calls.push({ model, at: at instanceof Date ? at.toISOString() : at }); return 0.5; },
+        readJsonSafe: (file) => (file.endsWith('agent.json') ? { sessionId: 's1' } : {
+            day: '2026-12-17',
+            inputTokens: 20, outputTokens: 4, cacheReadTokens: 0, calls: 2,
+            calls_detail: [
+                { at: '2026-12-17T01:00:00.000Z', model: 'm-flash', inputTokens: 10, outputTokens: 2, cacheReadTokens: 0 },
+                { at: '2026-12-17T06:00:00.000Z', model: 'm-pro', inputTokens: 10, outputTokens: 2, cacheReadTokens: 0 },
+            ],
+        }),
+    });
+    assert.equal(perCall.body.spend.yuan, 1);
+    assert.deepEqual(calls.map((c) => c.model), ['m-flash', 'm-pro'], '每次用自己的模型');
+    assert.deepEqual(calls.map((c) => c.at), ['2026-12-17T01:00:00.000Z', '2026-12-17T06:00:00.000Z'], '每次用调用时刻，不用查询时刻');
+
+    // 升级前的调用只有汇总、没有明细：差额必须补算，不能被漏掉
+    const mixed = [];
+    const withLegacy = buildWatchResponse({
+        ...base,
+        today: '2026-12-17',
+        stepCost: (usage, model, at) => {
+            mixed.push({ usage, at: at === undefined ? 'query-time' : (at instanceof Date ? at.toISOString() : at) });
+            return (Number(usage.inputTokens) || 0) / 1000;
+        },
+        readJsonSafe: (file) => (file.endsWith('agent.json') ? { sessionId: 's1' } : {
+            day: '2026-12-17',
+            inputTokens: 100, outputTokens: 0, cacheReadTokens: 0, calls: 3,
+            calls_detail: [{ at: '2026-12-17T01:00:00.000Z', model: 'm', inputTokens: 40, outputTokens: 0, cacheReadTokens: 0 }],
+        }),
+    });
+    // 明细 40 按调用时刻 + 余数 60 按查询时刻 = 0.1
+    assert.equal(withLegacy.body.spend.yuan, 0.1);
+    assert.deepEqual(mixed.map((m) => m.usage.inputTokens), [40, 60], '明细与差额分别计价');
+    assert.equal(mixed[1].at, 'query-time', '差额沿用查询时刻的旧口径');
 });
 
 function browseGetDeps(overrides = {}) {

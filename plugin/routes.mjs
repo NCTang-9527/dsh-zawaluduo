@@ -636,12 +636,44 @@ export function buildWatchResponse({
     // watch-spend 只保留当日汇总；跨天后旧文件不能继续冒充「今天」。测试/旧数据
     // 没有 day 字段时按兼容口径保留（老单测用最小对象）。
     const currentSpend = watchSpend && (!watchSpend.day || watchSpend.day === today);
+    /**
+     * 折算口径：**明细按每次自己的时刻与模型算，明细之外的总量按查询时刻算**。
+     *
+     * 为什么必须这样：观察者的调用可能跨峰谷（一天里 09:00–12:00 是峰），也可能
+     * 建会话后改过默认模型；用查询时刻一刀切，结果会和逐次账单对不上。逐次明细
+     * 由 `agent/watch.js` 在收到 usage 事件时写入，字段是 `calls_detail[]`。
+     *
+     * **必须补差额**：`calls_detail` 是这次升级后才有的，之前的调用只进了汇总。
+     * 只按明细求和会把老调用整个漏掉（2026-12-17 实测：7 次调用只算了 2 次）。
+     * 所以「总量 − 明细合计」的余数照旧按查询时刻折一次，负数按 0 处理（明细
+     * 可能因保留上限被截断，截断后总量反而更大，差额同样是真实发生的用量）。
+     */
+    const fallbackModel = resolveModelSelection(undefined).selection?.model;
+    const details = currentSpend && Array.isArray(watchSpend.calls_detail)
+        ? watchSpend.calls_detail.filter((item) => item && typeof item === 'object')
+        : [];
+    const detailSum = details.reduce((acc, item) => ({
+        inputTokens: acc.inputTokens + (Number(item.inputTokens) || 0),
+        outputTokens: acc.outputTokens + (Number(item.outputTokens) || 0),
+        cacheReadTokens: acc.cacheReadTokens + (Number(item.cacheReadTokens) || 0),
+    }), { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0 });
+    const rest = {
+        inputTokens: Math.max(0, (Number(watchSpend?.inputTokens) || 0) - detailSum.inputTokens),
+        outputTokens: Math.max(0, (Number(watchSpend?.outputTokens) || 0) - detailSum.outputTokens),
+        cacheReadTokens: Math.max(0, (Number(watchSpend?.cacheReadTokens) || 0) - detailSum.cacheReadTokens),
+    };
+    const hasRest = rest.inputTokens > 0 || rest.outputTokens > 0 || rest.cacheReadTokens > 0;
     const yuan = currentSpend
-        ? stepCost({
-            inputTokens: watchSpend.inputTokens,
-            outputTokens: watchSpend.outputTokens,
-            cacheReadTokens: watchSpend.cacheReadTokens,
-        }, resolveModelSelection(undefined).selection?.model)
+        ? (details.reduce((sum, item) => {
+            const at = new Date(item.at ?? Date.now());
+            const when = Number.isNaN(at.getTime()) ? new Date() : at;
+            return sum + stepCost({
+                inputTokens: item.inputTokens,
+                outputTokens: item.outputTokens,
+                cacheReadTokens: item.cacheReadTokens,
+            }, item.model ?? fallbackModel, when);
+        }, 0)
+        + (hasRest ? stepCost(rest, fallbackModel) : 0))
         : 0;
     return {
         status: 200,

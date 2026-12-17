@@ -6,7 +6,7 @@
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -98,6 +98,54 @@ test('watch world_overview 的输出是 lossless JSON：缺失的事件字段不
         assert.deepEqual(result, JSON.parse(JSON.stringify(result)));
         assert.ok(result.recentEvents.every((event) => event.to === null || typeof event.to === 'string'));
         assert.ok(result.recentEvents.every((event) => event.place === null || typeof event.place === 'string'));
+    }
+    finally {
+        rmSync(root, { recursive: true, force: true });
+    }
+});
+
+test('观察者花费按次留档：记下每次的模型与时刻，跨峰谷折算才可能对得上', () => {
+    const root = mkdtempSync(join(tmpdir(), 'zw-watch-spend-'));
+    const saved = [];
+    try {
+        mkdirSync(join(root, 'watch', 'workspace'), { recursive: true });
+        const handlers = {};
+        const ctx = {
+            tools: { definitions: () => [], register: () => () => {}, restrict() {}, guard() {} },
+            workingDirectory: { ensure: async () => join(root, 'watch', 'workspace') },
+            logger: { info() {}, warn() {}, error() {} },
+            inject() {},
+            on(name, fn) { handlers[name] = fn; },
+        };
+        applyWatch(ctx);
+        const emit = handlers['session/event'];
+        assert.equal(typeof emit, 'function', '必须订阅 session/event');
+
+        const session = { header: { cwd: join(root, 'watch', 'workspace') } };
+        emit(session, {
+            type: 'assistant/message',
+            time: Date.parse('2026-12-17T01:00:00.000Z'),
+            data: {
+                usage: { inputTokens: 10, outputTokens: 2, cacheReadTokens: 0 },
+                source: { kind: 'model', provider: 'p', model: 'deepseek-v4.1-flash' },
+            },
+        });
+        emit(session, {
+            type: 'assistant/message',
+            time: Date.parse('2026-12-17T06:00:00.000Z'),
+            data: {
+                usage: { inputTokens: 5, outputTokens: 1, cacheReadTokens: 3 },
+                source: { kind: 'model', provider: 'p', model: 'deepseek-v4.1-pro' },
+            },
+        });
+
+        const file = join(root, 'data', 'watch-spend.json');
+        const spend = JSON.parse(readFileSync(file, 'utf8'));
+        assert.equal(spend.calls, 2);
+        assert.equal(spend.calls_detail.length, 2);
+        assert.deepEqual(spend.calls_detail.map((c) => c.model), ['deepseek-v4.1-flash', 'deepseek-v4.1-pro']);
+        assert.deepEqual(spend.calls_detail.map((c) => c.at), ['2026-12-17T01:00:00.000Z', '2026-12-17T06:00:00.000Z']);
+        assert.equal(spend.calls_detail[1].cacheReadTokens, 3);
     }
     finally {
         rmSync(root, { recursive: true, force: true });

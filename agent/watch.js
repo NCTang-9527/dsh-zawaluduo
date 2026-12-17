@@ -28,6 +28,8 @@ import { appendEntry } from '../plugin/lib/chronicle.mjs';
 
 /** 观察者一次最多列几条事件。 */
 const EVENT_TAIL = 5;
+/** 观察者花费账里保留最近几次逐次明细（够一天用，且不让文件无限长）。 */
+const WATCH_CALL_TAIL = 50;
 
 function toJsonSchema(spec) {
     const properties = {};
@@ -365,12 +367,36 @@ export function apply(ctx) {
                  */
                 const usage = event.data.usage;
                 const add = (value) => (Number.isFinite(Number(value)) ? Number(value) : 0);
+                /**
+                 * **按次记下模型与调用时刻**，而不是只留一个当日汇总。
+                 *
+                 * 为什么：`/watch` 折算时如果拿「查询时刻」判峰谷，同一天里跨了峰谷
+                 * （或建会话后改过默认模型）就必然和逐次账单对不上。这里把每次调用的
+                 * 时刻、模型、token 一起留档，折算方按**调用时刻**计价即可，口径和居民
+                 * 的 `spend.json` 一致。
+                 *
+                 * 只留最近 `WATCH_CALL_TAIL` 条：观察者一天调用个位数，留太多只会让
+                 * 文件无限长；汇总字段仍然照旧，旧读取方不受影响。
+                 */
+                const source = event.data?.source ?? event.data?.message?.source;
+                const model = source && typeof source.model === 'string' ? source.model : undefined;
+                const at = typeof event.time === 'number' ? new Date(event.time).toISOString() : new Date().toISOString();
+                const call = {
+                    at,
+                    ...(model ? { model } : {}),
+                    inputTokens: add(usage.inputTokens),
+                    outputTokens: add(usage.outputTokens),
+                    cacheReadTokens: add(usage.cacheReadTokens),
+                };
+                const calls = sameDay && Array.isArray(current.calls_detail) ? current.calls_detail.slice() : [];
+                calls.push(call);
                 const next = {
                     day,
                     inputTokens: (sameDay ? add(current.inputTokens) : 0) + add(usage.inputTokens),
                     outputTokens: (sameDay ? add(current.outputTokens) : 0) + add(usage.outputTokens),
                     cacheReadTokens: (sameDay ? add(current.cacheReadTokens) : 0) + add(usage.cacheReadTokens),
                     calls: (sameDay ? add(current.calls) : 0) + 1,
+                    calls_detail: calls.slice(-WATCH_CALL_TAIL),
                     updatedAt: new Date().toISOString(),
                 };
                 writeFileSync(file, `${JSON.stringify(next, null, 2)}\n`, 'utf8');
