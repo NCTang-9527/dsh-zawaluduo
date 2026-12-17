@@ -40,6 +40,9 @@ export const GENESIS_ACTIONS = new Set([
     'reconnect.toggle',    // 开关自动续接（会自动花钱）
     'world.start',         // 启动世界（会起服务）
     'world.stop',          // 停止世界
+    // T34 升格：把一条编年史永久搬进 `shared/lore/`。写进去就是世界设定，
+    // 会进之后所有居民的提示词；以前 `auditGenesis` 因为不在清单里而静默丢弃。
+    'chronicle.promote',
 ]);
 
 /** 这个动作要不要审计。 */

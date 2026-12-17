@@ -42,6 +42,10 @@ test('额度与 token 上限的改动必须审计（T2.8 恢复只能改上限�
         assert.equal(needsAudit(action), true);
 });
 
+test('编年史升格必须审计：它把内容永久写进 shared/lore，影响之后所有提示词', () => {
+    assert.equal(needsAudit('chronicle.promote'), true);
+});
+
 test('日常动作**不**进审计（噪声会淹掉关键条目）', () => {
     for (const action of ['file.read', 'file.write', 'post.create', 'roster.read', 'checkpoint.read'])
         assert.equal(needsAudit(action), false, `${action} 不该进审计`);
