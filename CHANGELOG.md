@@ -2,6 +2,13 @@
 
 本项目三个包（根 `dsh-zawaluduo` 工作区、`dsh-zawaluduo-console`、`dsh-zawaluduo-agent`）同号。每个版本一行，详细变更见各版本对应的项目文档与提交记录。
 
+## Unreleased — 2026-12-16 / 2026-12-17（尚未发布）
+
+- **T57 完成**：59/59 条控制台路由条件分支抽为注入依赖 helper 并由 index 调用；`console-routes` 130 例，真实网关 HTTP、审计、E2E、UI 契约与 VM 复验齐全。
+- **真机与升级修复**：旧 VM profile 从 `dsh-zawaluduo` 自动迁到 `dsh-zawaluduo-console`；修正客户端 ModuleLoader id，恢复 THE WORLD 控制台；VM 推送补齐 docs/CHANGELOG/moments 等测试输入。
+- **到点开拍修复**：`runSlot` 改用 `slotAgentMeta` 正确传居民 id；付费 `--beat` 真实跑成（两位居民 `ran attempts=1 ap=10`）；验收不再接受空 entries/全 skipped 假绿，并正确还原 world `beatTimes`、识别空回合摘要不注入的规则。
+- **验证基线**：本地/VM 709/709 单测、VM run8 退出码0、WebUI 客户端 bundle 3/3、真机浏览器已打开控制台。GitHub 已推送；npm 未发布（用户决定暂缓）。详见 [报告 39](docs/39-开发报告-2026-12-17.md)。
+
 ## 0.1.0 — 2026-12-15
 
 首个可发布的未正式上线版本线：控制台、Agent 工具（含独立观察者）、网关、只读窗户与朋友圈 M1；一阶安全地基、二阶经济/记忆/编年史、T44 规则后果、T51 死信面板、T52 地图格子视图、T55 建筑卡、T56 MCP 14 工具、T57 部分测试基建与 T59 冒烟负例已落地。尚未发布到 npm。
