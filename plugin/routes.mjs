@@ -1507,9 +1507,31 @@ export async function handleAgentSession({
  * POST /agents：建角色数据→建 DSH 会话（失败记 agent:session 故障）→可选唤醒并写回 meta→审计→201。
  * 行为保持一致；now 可注入用于 wokeAt。
  */
+/**
+ * 创建角色时顺手写人设（新建角色/新建世界带首角色都走这里）。
+ * fields 与 /persona 的 fields 同形（PERSONA_LAYERS 的 key），prompt 写 prompt.md。
+ * 返回 false 表示这次没带人设（旧行为不变）；写盘抛错由调用方按创建失败处理。
+ */
+function applyCreationPersona({ fields, prompt, home, world, id, name, savePersonaFields, readJson, join, writeFileSync }) {
+    const hasFields = fields && typeof fields === 'object' && !Array.isArray(fields);
+    const promptText = typeof prompt === 'string' ? prompt : '';
+    if (!hasFields && !promptText.trim())
+        return false;
+    if (hasFields) {
+        const meta = readJson(join(home, 'agent.json')) ?? { id, name };
+        const merged = { ...fields, 名字: String(fields.名字 ?? '').trim() || meta.name || name || id };
+        if (typeof savePersonaFields === 'function')
+            savePersonaFields(world, id, meta, merged);
+        writeFileSync(join(home, 'who.md'), `# ${merged.名字}\n\n${merged.她是谁 || ''}\n`, 'utf8');
+    }
+    if (promptText.trim())
+        writeFileSync(join(home, 'prompt.md'), promptText.endsWith('\n') ? promptText : promptText + '\n', 'utf8');
+    return true;
+}
+
 export async function handleAgentCreate({
     body, baseRoot, validId, createAgentLayout, readJson, join, createAgentSession, ctx, recordFault, wakeAgent, WAKE_TEXT,
-    writeFileSync, auditGenesis, now = Date.now(),
+    writeFileSync, auditGenesis, savePersonaFields, now = Date.now(),
 }) {
     const id = String(body?.id ?? '').trim();
     const name = String(body?.name ?? '').trim();
@@ -1517,11 +1539,15 @@ export async function handleAgentCreate({
     const wantedModel = body?.model && typeof body.model.provider === 'string' && typeof body.model.model === 'string'
         ? { provider: body.model.provider, model: body.model.model, ...(body.model.reasoningEffort ? { reasoningEffort: String(body.model.reasoningEffort) } : {}) }
         : undefined;
+    const fields = body?.fields && typeof body.fields === 'object' && !Array.isArray(body.fields) ? body.fields : undefined;
+    const prompt = typeof body?.prompt === 'string' ? body.prompt : '';
     if (!validId(id) || !validId(targetWorld))
         return { status: 400, body: { error: 'BAD_ID', message: 'id 只能用小写字母、数字、-、_' } };
     let created;
     try {
         created = createAgentLayout(targetWorld, id, name, wantedModel);
+        // 人设先落盘，再建会话/唤醒：否则第一次开口用的是占位人设。
+        applyCreationPersona({ fields, prompt, home: created.home, world: targetWorld, id: created.id, name: created.name, savePersonaFields, readJson, join, writeFileSync });
     }
     catch (error) {
         return { status: 500, body: { error: 'CREATE_FAILED', message: String(error?.message || error) } };
@@ -1580,7 +1606,7 @@ export async function handleAgentCreate({
 export async function handleWorldCreate({
     body, baseRoot, validId, worldDir, existsSync, layoutWorldMetaFile, join, mkdirSync, writeFileSync,
     ensureCityLord, ensureWorldRules, createAgentLayout, worldPath, readJsonSafe, writeFileAtomic, ctx,
-    createAgentSession, wakeAgent, WAKE_TEXT, readJson, auditGenesis, now = Date.now(),
+    createAgentSession, wakeAgent, WAKE_TEXT, readJson, auditGenesis, savePersonaFields, now = Date.now(),
 }) {
     if (!baseRoot())
         return { status: 409, body: { error: 'CONFIG_REQUIRED', message: '请先指定世界根目录' } };
@@ -1604,6 +1630,13 @@ export async function handleWorldCreate({
     if (agentId) {
         try {
             createdAgent = createAgentLayout(id, agentId, agentName || agentId);
+            // 和 POST /agents 一样：带人设就在建会话/唤醒之前先写盘。
+            applyCreationPersona({
+                fields: body?.fields && typeof body.fields === 'object' && !Array.isArray(body.fields) ? body.fields : undefined,
+                prompt: typeof body?.prompt === 'string' ? body.prompt : '',
+                home: createdAgent.home, world: id, id: createdAgent.id, name: createdAgent.name,
+                savePersonaFields, readJson, join, writeFileSync,
+            });
         }
         catch (error) {
             return { status: 500, body: { error: 'AGENT_FAILED', message: String(error.message || error) } };

@@ -1039,22 +1039,58 @@ animation:none}
                 browsing ? h(DirBrowser, { onPick: (p) => { setRoot(p); setBrowsing(false); }, onClose: () => setBrowsing(false) }) : null);
         }
 
+        /** 新建角色时就填的人设层：与 index.js 的 PERSONA_LAYERS 同 key（「名字」用显示名，不重复问）。 */
+        const CREATE_PERSONA_LAYERS = [
+            { key: '她是谁', hint: '一句话：她是什么样的存在。', rows: 2 },
+            { key: '性格', hint: '她的脾气、偏好和小习惯。', rows: 4 },
+            { key: '说话方式', hint: '口吻、句子长短、会不会用表情。', rows: 3 },
+            { key: '愿景', hint: '你希望她成为什么样子。', rows: 4 },
+            { key: '补充', hint: '其他想让她知道的：底线、默契、约定。', rows: 3 },
+        ];
+
+        /** 创建角色表单用的人设输入（与「她是谁」标签同一组字段，写进 persona.json / persona.md）。 */
+        function CreatePersonaFields({ fields, onChange }) {
+            return CREATE_PERSONA_LAYERS.map((layer) => h('div', { key: layer.key, className: 'zw-card' },
+                h('div', { className: 'zw-label' }, layer.key),
+                h('div', { className: 'zw-meta' }, layer.hint),
+                h('textarea', {
+                    className: 'zw-text',
+                    'aria-label': '人设：' + layer.key,
+                    placeholder: layer.hint,
+                    style: { minHeight: 22 + layer.rows * 22 },
+                    value: fields[layer.key] || '',
+                    spellCheck: false,
+                    onChange: (e) => onChange(layer.key, e.target.value),
+                })));
+        }
+
         function CreateWorld({ onDone, onCancel }) {
             const [id, setId] = React.useState('default');
             const [name, setName] = React.useState('我的世界');
             const [agentId, setAgentId] = React.useState('');
             const [agentName, setAgentName] = React.useState('');
+            const [fields, setFields] = React.useState({});
+            const [promptText, setPromptText] = React.useState('');
             const [busy, setBusy] = React.useState(false);
             const [error, setError] = React.useState('');
             const [result, setResult] = React.useState(null);
 
             const submit = async () => {
                 if (!id.trim() || busy) return;
+                const firstAgent = agentId.trim();
+                if (firstAgent && !String(fields.她是谁 || '').trim()) {
+                    setError('给第一个角色填上「她是谁」——不填的话她建出来就是空白的（也可以把角色 id 留空，稍后再建）。');
+                    return;
+                }
                 setBusy(true); setError('');
                 try {
                     const json = await post('/worlds', {
                         id: id.trim(), name: name.trim() || id.trim(),
-                        agentId: agentId.trim(), agentName: agentName.trim(),
+                        agentId: firstAgent, agentName: agentName.trim(),
+                        ...(firstAgent ? {
+                            fields: { ...fields, 名字: agentName.trim() || firstAgent },
+                            ...(promptText.trim() ? { prompt: promptText } : {}),
+                        } : {}),
                     });
                     setResult(json);
                     onDone && onDone(json && json.world ? json.world.id : id.trim());
@@ -1079,6 +1115,13 @@ animation:none}
                     h('div', { className: 'zw-bar' },
                         h('input', { className: 'zw-input', style: { flex: 1 }, placeholder: '角色 id', 'aria-label': '角色 id', value: agentId, onChange: (e) => setAgentId(e.target.value) }),
                         h('input', { className: 'zw-input', style: { flex: 1 }, placeholder: '角色名', 'aria-label': '角色名', value: agentName, onChange: (e) => setAgentName(e.target.value) })),
+                    agentId.trim() ? h('div', null,
+                        h('div', { className: 'zw-meta' }, '第一个角色的人设：创建时一起填，写进 persona.json / persona.md。「她是谁」必填。'),
+                        h(CreatePersonaFields, { fields, onChange: (key, value) => setFields((s) => ({ ...s, [key]: value })) }),
+                        h('div', { className: 'zw-card' },
+                            h('div', { className: 'zw-label' }, '提示词（她眼里的世界）'),
+                            h('div', { className: 'zw-meta' }, '可选：她自己的视角——规则、地名、人物，写进 prompt.md。留空就用默认模板。'),
+                            h('textarea', { className: 'zw-text', 'aria-label': '提示词（她眼里的世界）', style: { minHeight: 120 }, value: promptText, spellCheck: false, onChange: (e) => setPromptText(e.target.value) }))) : null,
                     h('div', { className: 'zw-bar' },
                         h('button', { className: 'zw-btn primary', onClick: submit, disabled: busy || !id.trim() }, busy ? '创建中…' : '创建世界')),
                     error ? h('p', { className: 'zw-error', role: 'alert' }, error) : null,
@@ -1091,25 +1134,34 @@ animation:none}
                     result && result.agent && result.agent.wakeError ? h('p', { className: 'zw-error' }, '唤醒失败：' + result.agent.wakeError) : null));
         }
 
-        function NewAgent({ world, models, onCreated }) {
+        function NewAgent({ world, models, onCreated, onCancel }) {
             const [id, setId] = React.useState('');
             const [name, setName] = React.useState('');
             const [modelChoice, setModelChoice] = React.useState('');
+            const [fields, setFields] = React.useState({});
+            const [promptText, setPromptText] = React.useState('');
             const [busy, setBusy] = React.useState(false);
             const [error, setError] = React.useState('');
             const [result, setResult] = React.useState(null);
 
             const submit = async () => {
                 if (!id.trim() || busy) return;
+                if (!String(fields.她是谁 || '').trim()) {
+                    setError('先填「她是谁」——这一句不填，建出来的人设就是空白。');
+                    return;
+                }
                 setBusy(true); setError('');
                 try {
                     const [provider, model] = modelChoice.split('::');
+                    const displayName = name.trim() || id.trim();
                     const json = await post('/agents', {
-                        world, id: id.trim(), name: name.trim() || id.trim(),
+                        world, id: id.trim(), name: displayName,
                         ...(provider && model ? { model: { provider, model } } : {}),
+                        fields: { ...fields, 名字: displayName },
+                        ...(promptText.trim() ? { prompt: promptText } : {}),
                     });
                     setResult(json);
-                    setId(''); setName('');
+                    setId(''); setName(''); setFields({}); setPromptText('');
                     onCreated && onCreated();
                 }
                 catch (e) {
@@ -1120,22 +1172,35 @@ animation:none}
                 }
             };
 
-            return h('div', { className: 'zw-card' },
-                h('div', { className: 'zw-label' }, '新建角色'),
-                h('div', { className: 'zw-bar' },
-                    h('input', { className: 'zw-input', style: { flex: 1 }, placeholder: 'id（小写字母/数字/-）', 'aria-label': '角色 id', value: id, onChange: (e) => setId(e.target.value) }),
-                    h('input', { className: 'zw-input', style: { flex: 1 }, placeholder: '显示名', 'aria-label': '角色显示名', value: name, onChange: (e) => setName(e.target.value) })),
-                h('select', { className: 'zw-input', 'aria-label': '角色模型', value: modelChoice, onChange: (e) => setModelChoice(e.target.value) },
-                    h('option', { value: '' }, '模型：跟随世界默认'),
-                    models.map((m) => h('option', { key: m.provider + '::' + m.model, value: m.provider + '::' + m.model }, `${m.provider} / ${m.name || m.model}`))),
-                h('div', { className: 'zw-bar' },
-                    h('button', { className: 'zw-btn primary', onClick: submit, disabled: busy || !id.trim() }, busy ? '创建中…' : '创建')),
-                error ? h('p', { className: 'zw-error', role: 'alert' }, error) : null,
-                result ? h('div', null,
-                    h('p', { className: 'zw-meta', style: { margin: '4px 0' } }, `已创建 ${result.agent.name}。token 只显示这一次：`),
-                    h(TokenView, { token: result.token })) : null,
-                result && result.sessionError ? h('p', { className: 'zw-error' }, '会话没建成：' + result.sessionError) : null,
-                result && result.wakeError ? h('p', { className: 'zw-error' }, '唤醒失败：' + result.wakeError) : null);
+            return h('div', { className: 'zw-pane' },
+                onCancel
+                    ? h('div', { className: 'zw-bar' }, h('button', { className: 'zw-btn', onClick: onCancel }, '← 角色列表'))
+                    : null,
+                h('div', { className: 'zw-card' },
+                    h('div', { className: 'zw-label' }, '新建角色'),
+                    h('div', { className: 'zw-meta' }, '填好名字、人设和提示词再创建：人设写进 persona.json / persona.md，「她是谁」必填。'),
+                    h('div', { className: 'zw-bar' },
+                        h('input', { className: 'zw-input', style: { flex: 1 }, placeholder: 'id（小写字母/数字/-）', 'aria-label': '角色 id', value: id, onChange: (e) => setId(e.target.value) }),
+                        h('input', { className: 'zw-input', style: { flex: 1 }, placeholder: '显示名', 'aria-label': '角色显示名', value: name, onChange: (e) => setName(e.target.value) })),
+                    h('select', { className: 'zw-input', 'aria-label': '角色模型', value: modelChoice, onChange: (e) => setModelChoice(e.target.value) },
+                        h('option', { value: '' }, '模型：跟随世界默认'),
+                        models.map((m) => h('option', { key: m.provider + '::' + m.model, value: m.provider + '::' + m.model }, `${m.provider} / ${m.name || m.model}`))),
+                    h(CreatePersonaFields, { fields, onChange: (key, value) => setFields((s) => ({ ...s, [key]: value })) }),
+                    h('div', { className: 'zw-card' },
+                        h('div', { className: 'zw-label' }, '提示词（她眼里的世界）'),
+                        h('div', { className: 'zw-meta' }, '可选：她自己的视角——规则、地名、人物，写进 prompt.md。留空就用默认模板。'),
+                        h('textarea', { className: 'zw-text', 'aria-label': '提示词（她眼里的世界）', style: { minHeight: 120 }, value: promptText, spellCheck: false, onChange: (e) => setPromptText(e.target.value) })),
+                    h('div', { className: 'zw-bar' },
+                        h('button', { className: 'zw-btn primary', onClick: submit, disabled: busy || !id.trim() }, busy ? '创建中…' : '创建'),
+                        onCancel ? h('button', { className: 'zw-btn', onClick: onCancel }, '取消') : null),
+                    error ? h('p', { className: 'zw-error', role: 'alert' }, error) : null,
+                    result ? h('div', null,
+                        h('p', { className: 'zw-meta', style: { margin: '4px 0' } }, `已创建 ${result.agent.name}。token 只显示这一次：`),
+                        h(TokenView, { token: result.token }),
+                        onCancel ? h('div', { className: 'zw-bar' },
+                            h('button', { className: 'zw-btn primary', onClick: onCancel }, '← 返回角色列表')) : null) : null,
+                    result && result.sessionError ? h('p', { className: 'zw-error' }, '会话没建成：' + result.sessionError) : null,
+                    result && result.wakeError ? h('p', { className: 'zw-error' }, '唤醒失败：' + result.wakeError) : null));
         }
 
         function ModalFile({ world, scope, agent, path, readOnly, onClose }) {
@@ -1434,7 +1499,7 @@ animation:none}
                 h('div', { className: 'zw-card' },
                     h('div', { className: 'zw-row' },
                         h('div', { className: 'zw-label' }, '成员'),
-                        h('button', { className: 'zw-btn', onClick: () => onScreen('roles') }, agents.length ? `全部 ${agents.length} 个 →` : '＋ 新建角色')),
+                        h('button', { className: 'zw-btn', onClick: () => onScreen(agents.length ? 'roles' : 'new-agent') }, agents.length ? `全部 ${agents.length} 个 →` : '＋ 新建角色')),
                     h('div', { className: 'zw-meta' }, agents.length ? agents.map((a) => a.name).join('、') : '还没有角色。')),
                 h('div', { className: 'zw-card' },
                     h('div', { className: 'zw-label' }, '世界内容'),
@@ -1453,7 +1518,7 @@ animation:none}
         }
 
         /** 角色列表：状态 + 进入 + 唤醒全部 + 新建角色 */
-        function RoleList({ world, worldData, models, busy, onAgent, onBack, onRefresh, onWakeAll }) {
+        function RoleList({ world, worldData, models, busy, onAgent, onBack, onRefresh, onWakeAll, onNewAgent }) {
             const agents = worldData.agents || [];
             const [statuses, setStatuses] = React.useState({});
             React.useEffect(() => {
@@ -1478,6 +1543,7 @@ animation:none}
                 h('div', { className: 'zw-bar' },
                     h('button', { className: 'zw-btn', onClick: onBack }, '← 总览'),
                     h('span', { className: 'zw-spacer' }),
+                    h('button', { className: 'zw-btn primary', onClick: onNewAgent }, '＋ 新建角色'),
                     h('button', { className: 'zw-btn', onClick: onWakeAll, disabled: busy, title: '会给每个角色发消息，花 token' }, busy ? '唤醒中…' : '唤醒全部')),
                 h('div', { className: 'zw-card' },
                     h('div', { className: 'zw-label' }, '角色列表'),
@@ -1493,8 +1559,7 @@ animation:none}
                                         h('span', { className: 'zw-meta' }, ` ${item.id}`)),
                                     h('span', { className: 'zw-meta' }, `${sessionText(session)} →`)));
                         }))
-                        : h('p', { className: 'zw-meta' }, '还没有角色，下面建一个。')),
-                h(NewAgent, { world, models, onCreated: onRefresh }));
+                        : h('p', { className: 'zw-meta' }, '还没有角色，点右上角「＋ 新建角色」开始建一个。')));
         }
 
         /** 世界设定：世界主文件（world.md）+ 设定文件（lore/*.md） */
@@ -2926,6 +2991,13 @@ animation:none}
             const session = agentData && agentData.session;
 
             const worldContent = () => {
+                if (screen === 'new-agent') {
+                    return h(NewAgent, {
+                        world, models,
+                        onCancel: () => setScreen('roles'),
+                        onCreated: reloadWorld,
+                    });
+                }
                 if (screen === 'roles') {
                     return h(RoleList, {
                         world, worldData, models,
@@ -2934,6 +3006,7 @@ animation:none}
                         onBack: () => setScreen('overview'),
                         onRefresh: reloadWorld,
                         onWakeAll: wakeAll,
+                        onNewAgent: () => { setError(''); setNotice(''); setScreen('new-agent'); },
                     });
                 }
                 if (screen === 'config') {
@@ -3069,7 +3142,7 @@ animation:none}
                         WORLD_SCREENS.map(([id, label]) => h('button', {
                             key: id,
                             role: 'tab',
-                            'aria-current': screen === id ? 'true' : 'false',
+                            'aria-current': (screen === id || (id === 'roles' && screen === 'new-agent')) ? 'true' : 'false',
                             className: 'zw-btn',
                             onClick: () => { setScreen(id); setError(''); setNotice(''); },
                         }, label)),

@@ -170,3 +170,17 @@ test('控制台唤醒路由必须把 isManual 传给 handleAgentWake（否则 Re
     const block = host.slice(at, host.indexOf('if (path ===', at + 10));
     assert.ok(block.includes('WAKE_TEXT, isManual: true'), '手动唤醒要显式传 isManual');
 });
+test('新建角色改为下一级屏：角色列表只留入口按钮，表单在 screen==="new-agent" 渲染', () => {
+    const roleStart = client.indexOf('function RoleList(');
+    const roleEnd = client.indexOf('function WorldSettings(');
+    assert.ok(roleStart > 0 && roleEnd > roleStart);
+    const role = client.slice(roleStart, roleEnd);
+    assert.ok(!role.includes('h(NewAgent'), '角色列表里不再内嵌新建角色表单');
+    assert.ok(role.includes("onClick: onNewAgent }, '＋ 新建角色'"), '角色列表有「＋ 新建角色」入口按钮');
+    assert.ok(client.includes("if (screen === 'new-agent') {"), 'Studio 有 new-agent 屏分支');
+    assert.ok(client.includes("onNewAgent: () => { setError(''); setNotice(''); setScreen('new-agent'); }"), '入口按钮切到 new-agent 屏');
+    assert.ok(client.includes("onCancel: () => setScreen('roles')"), '取消回到角色列表');
+    assert.ok(client.includes("onCreated: reloadWorld"), '建完刷新世界数据但不离开');
+    assert.ok(client.includes("h('button', { className: 'zw-btn primary', onClick: onCancel }, '← 返回角色列表')"), '建完可返回角色列表，token 仍只显示这一次');
+    assert.ok(client.includes("onScreen(agents.length ? 'roles' : 'new-agent')"), '世界总览无角色时直接进新建屏');
+});

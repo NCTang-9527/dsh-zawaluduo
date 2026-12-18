@@ -14,7 +14,7 @@ const readJson = (rel) => JSON.parse(readFileSync(join(REPO, rel), 'utf8'));
 const root = readJson('package.json');
 const plugin = readJson('plugin/package.json');
 const agent = readJson('agent/package.json');
-const DSH_RANGE = '>=0.2.2-rc.5 <0.3.0-0';
+const DSH_RANGE = '>=0.2.2-rc.5 <0.4.0-0';
 
 test('T58 命名：根保持 dsh-zawaluduo 私有工作区；console 与 agent 去 private、可发布', () => {
     assert.equal(root.name, 'dsh-zawaluduo');

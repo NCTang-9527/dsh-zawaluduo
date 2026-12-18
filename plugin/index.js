@@ -141,6 +141,13 @@ import { rotationDue, rotatedMeta, shouldCompactAfterSummary, shouldQueueRotatio
 import { archiveReportName, selectArchivable } from './lib/session-archive.mjs';
 import { chooseModel, pickModelSelection } from './lib/models.mjs';
 
+/**
+ * DSH 0.3.0 / Cordis 4.2：访问服务属性（connection.admit 内部读 connection.authentication）必须先声明注入，
+ * 否则会抛 cannot get property "connection.authentication" without inject（控制台 API 全部 401）。
+ * 这两个服务由 Web 组合提供；控制台本来只在 Web 上用。
+ */
+export const inject = ['connection', 'connection.authentication'];
+
 const PREFIX = '/dsh-zawaluduo';
 const IMAGE_EXT = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif']);
 const MAX_PHOTOS = 300;
@@ -1574,7 +1581,20 @@ function applySessionPermission(ctx, session) {
             permissionNotice = '没有 permissionPresets 服务';
             return { applied: false, reason: permissionNotice };
         }
-        const names = typeof presets.names === 'function' ? presets.names() : [];
+        // DSH 0.3.0：permissionPresets 不再有 names()，改由 catalog().options（{ value, name, description }）列出；
+        // 旧版（0.2.2）仍是 names()。两种都读。
+        let names = [];
+        if (typeof presets.names === 'function')
+            names = presets.names() || [];
+        else if (typeof presets.catalog === 'function') {
+            try {
+                const catalog = presets.catalog();
+                names = (catalog && Array.isArray(catalog.options) ? catalog.options : [])
+                    .map((option) => option && (option.value ?? option.id))
+                    .filter((value) => typeof value === 'string' && value);
+            }
+            catch { names = []; }
+        }
         let chosen;
         for (const candidate of ['read-only', 'workspace-write']) {
             if (names.includes(candidate)) {
@@ -1582,10 +1602,17 @@ function applySessionPermission(ctx, session) {
                 break;
             }
         }
-        if (!chosen && typeof presets.optionOf === 'function') {
+        if (!chosen) {
             for (const name of names) {
-                const option = presets.optionOf(name);
-                if (option && (option.sandbox === 'read-only' || option.sandboxMode === 'read-only')) {
+                let option;
+                try { option = typeof presets.optionOf === 'function' ? presets.optionOf(name) : undefined; }
+                catch { option = undefined; }
+                let sandbox = option && (option.sandbox ?? option.sandboxMode);
+                if (!sandbox && typeof presets.resolve === 'function') {
+                    try { sandbox = presets.resolve(name)?.sandbox; }
+                    catch { /* 认不出的预设跳过 */ }
+                }
+                if (sandbox === 'read-only') {
                     chosen = name;
                     break;
                 }
@@ -1654,7 +1681,11 @@ async function createAgentSession(ctx, home, name, presetId = 'zawaluduo', model
     const sessionId = session?.sessionId;
     // T09a：新会话套只读权限预设（拿不到就只记一条日志，不影响建会话）
     if (session) {
-        const permission = applySessionPermission(ctx, session);
+        // DSH 0.3.0：sessions.create() 只返回 { sessionId, agentPreset }（SessionCreateValue），
+        // 而 permissionPresets.set(session, name) 需要真正的 Session 对象（内部会调 session.append）。
+        // 用 ctx.sessions.get(id) 取回活着的 Session；旧版 create 直接返回 Session，取不到就退回原值。
+        const liveSession = sessionId ? ctx.get('sessions')?.get?.(sessionId) : undefined;
+        const permission = applySessionPermission(ctx, liveSession ?? session);
         if (!permission.applied && permissionNotice)
             ctx.logger?.info?.(`dsh-zawaluduo: 权限预设没套上（${permissionNotice}）`);
     }
@@ -2456,10 +2487,15 @@ async function rotateSessionsForWorld(ctx, world, day, results, settings) {
 async function lastActivityAt(ctx, agentId, meta) {
     try {
         const sessions = ctx.get('sessionController');
-        const list = typeof sessions?.list === 'function' ? sessions.list() : [];
+        // DSH 0.3.0：list(_request, signal) 变成 async，返回 { items: [...] }，且 cwd 扁平化（session.cwd，不再有 header.cwd），
+        // updatedAt 也从 ISO 字符串变成 epoch 毫秒数字。旧版（0.2.2）是数组 + header.cwd + 字符串时间——两种形状都兼容。
+        let raw = typeof sessions?.list === 'function' ? sessions.list() : [];
+        if (raw && typeof raw.then === 'function')
+            raw = await raw;
+        const list = Array.isArray(raw) ? raw : (Array.isArray(raw?.items) ? raw.items : []);
         let best = 0;
         for (const session of list) {
-            const cwd = session && session.header && session.header.cwd;
+            const cwd = session && (session.cwd ?? session.header?.cwd);
             const parsed = cwd ? parseHomePath(baseRoot(), cwd) : undefined;
             if (!parsed || parsed.agent !== agentId)
                 continue;
@@ -2552,7 +2588,9 @@ async function archiveOldSessions(ctx) {
     if (!baseRoot())
         return { skipped: 'no-root' };
     const sessions = ctx.get('sessionController');
-    const workspaces = ctx.get('workspaces');
+    // DSH 0.3.0：旧的 workspaces 服务不在服务目录里了，归档改由 workspaceRegistry.archiveSession 提供；
+    // 旧版（0.2.2）仍是 workspaces。两者都有 archiveSession，取在的那个。
+    const workspaces = ctx.get('workspaces') ?? ctx.get('workspaceRegistry');
     if (typeof sessions?.list !== 'function' || typeof workspaces?.archiveSession !== 'function')
         return { skipped: 'no-service' };
 
@@ -2569,8 +2607,12 @@ async function archiveOldSessions(ctx) {
 
     let candidates = [];
     try {
+        // DSH 0.3.0 的 list 是 async 且返回 { items }；旧版直接是数组。
+        let listed = await sessions.list();
+        if (!Array.isArray(listed))
+            listed = Array.isArray(listed?.items) ? listed.items : [];
         candidates = selectArchivable({
-            sessions: sessions.list(),
+            sessions: listed,
             homeOf: (cwd) => parseHomePath(baseRoot(), cwd),
             keepDays: settings.archiveKeepDays,
             limit: settings.archiveLimit,
@@ -4888,9 +4930,23 @@ export function apply(ctx) {
         sessionStates.clear();
     });
     ctx.inject(['webServer'], (injected) => {
-        injected.webServer.register({
+        // DSH 0.3.0：WebRoute.auth 默认 'required'，整条 prefix 会先被 DSH 挡在门外，/health 不再公开
+        // （0.2.2 里它在 handler 里先于 authorizeRequest 放行）。这里把 /health 放回 anonymous，其余仍 required；
+        // 非 /health 的请求在 handler 里还会走自己的 authorizeRequest（owner 校验）。
+        // 旧版 DSH 没有 auth 字段：带 auth 注册失败就退回不带 auth 的旧写法。
+        const routeAuth = (request) => {
+            try {
+                const pathname = request && request.url ? new URL(request.url).pathname : '';
+                return pathname === `${PREFIX}/health` ? 'anonymous' : 'required';
+            }
+            catch {
+                return 'required';
+            }
+        };
+        const route = {
             kind: 'prefix',
             path: PREFIX,
+            auth: routeAuth,
             handler: async (req, res) => {
                 try {
                 const url = new URL(req.url ?? '/', 'http://localhost');
@@ -5389,7 +5445,7 @@ export function apply(ctx) {
                     }
                     const result = await handleAgentCreate({
                         body, baseRoot, validId, createAgentLayout, readJson, join, createAgentSession, ctx, recordFault, wakeAgent, WAKE_TEXT,
-                        writeFileSync, auditGenesis,
+                        writeFileSync, auditGenesis, savePersonaFields,
                     });
                     sendJson(res, result.status, result.body);
                     return;
@@ -5415,7 +5471,7 @@ export function apply(ctx) {
                     const result = await handleWorldCreate({
                         body, baseRoot, validId, worldDir, existsSync, layoutWorldMetaFile, join, mkdirSync, writeFileSync,
                         ensureCityLord, ensureWorldRules, createAgentLayout, worldPath, readJsonSafe, writeFileAtomic, ctx,
-                        createAgentSession, wakeAgent, WAKE_TEXT, readJson, auditGenesis,
+                        createAgentSession, wakeAgent, WAKE_TEXT, readJson, auditGenesis, savePersonaFields,
                     });
                     sendJson(res, result.status, result.body);
                     return;
@@ -5637,7 +5693,15 @@ export function apply(ctx) {
                     catch { /* 响应已断 */ }
                 }
             },
-        });
+        };
+        try {
+            injected.webServer.register(route);
+        }
+        catch (error) {
+            // 旧版 DSH 的 WebRoute 没有 auth 字段：带 auth 注册失败就退回旧写法。
+            delete route.auth;
+            injected.webServer.register(route);
+        }
         ctx.logger?.info?.(`dsh-zawaluduo: serving ${PREFIX} from ${baseRoot()}`);
     });
 }

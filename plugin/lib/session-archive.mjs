@@ -34,7 +34,8 @@ export function selectArchivable({ sessions, homeOf, keepDays = DEFAULT_ARCHIVE_
         if (!session)
             continue;
         const id = session.id ?? session.sessionId;
-        const cwd = session.header && session.header.cwd;
+        // DSH 0.3.0 的 Session 摘要把 cwd 扁平化（session.cwd）；旧版在 session.header.cwd。
+        const cwd = session.cwd ?? (session.header && session.header.cwd);
         if (!id || !cwd)
             continue;
         if (exclude.has(id))
@@ -42,7 +43,9 @@ export function selectArchivable({ sessions, homeOf, keepDays = DEFAULT_ARCHIVE_
         const home = homeOf ? homeOf(cwd) : undefined;
         if (!home || !home.world || !home.agent)
             continue;
-        const at = Date.parse(session.updatedAt ?? session.header?.updatedAt ?? '');
+        // DSH 0.3.0 的 updatedAt 是 epoch 毫秒数字；旧版是 ISO 字符串。
+        const rawAt = session.updatedAt ?? session.header?.updatedAt;
+        const at = typeof rawAt === 'number' ? rawAt : Date.parse(rawAt ?? '');
         // 读不出最后活动时间的一律不动：宁可少归档，也不要归档正在用的
         if (!Number.isFinite(at) || at >= cutoff)
             continue;

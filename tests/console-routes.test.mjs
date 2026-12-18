@@ -1895,6 +1895,42 @@ test('T57 POST /agents：唤醒失败仍201；meta 保留 wakeError/events 且 w
     assert.equal(meta.woke, false); assert.equal(meta.wakeError, 'BUSY'); assert.deepEqual(meta.wakeEvents, ['ev-fail']); assert.ok(!('wokeAt' in meta));
 });
 
+test('新建角色带人设：fields/prompt 在会话与唤醒之前落盘；who.md 同步；名字缺省用显示名', async () => {
+    const order = [];
+    const personas = [];
+    const { deps, state } = agentCreateDeps({
+        body: { world: 'w1', id: 'alice', name: ' 阿狸 ', fields: { 她是谁: '写作者', 性格: '安静' }, prompt: '# 我眼里的世界\n\n有雪。' },
+        savePersonaFields: (world, id, meta, fields) => { order.push('persona'); personas.push([world, id, fields]); },
+        createAgentSession: async () => { order.push('session'); return { sessionId: 's1', workspaceId: 'wk1' }; },
+        wakeAgent: async () => { order.push('wake'); return { ok: true, events: ['ev1'] }; },
+    });
+    const r = await handleAgentCreate(deps);
+    assert.equal(r.status, 201);
+    assert.deepEqual(personas, [['w1', 'alice', { 她是谁: '写作者', 性格: '安静', 名字: '阿狸' }]]);
+    assert.deepEqual(order, ['persona', 'session', 'wake']);
+    const who = state.writes.find((w) => w.file.endsWith('/who.md'));
+    assert.equal(who.text, '# 阿狸\n\n写作者\n');
+    const prompt = state.writes.find((w) => w.file.endsWith('/prompt.md'));
+    assert.equal(prompt.text, '# 我眼里的世界\n\n有雪。\n');
+});
+
+test('新建角色不带人设：保持旧行为，不调 savePersonaFields、不写 who.md/prompt.md', async () => {
+    let called = 0;
+    const { deps, state } = agentCreateDeps({ savePersonaFields: () => { called += 1; } });
+    const r = await handleAgentCreate(deps);
+    assert.equal(r.status, 201);
+    assert.equal(called, 0);
+    assert.equal(state.writes.filter((w) => w.file.endsWith('/who.md') || w.file.endsWith('/prompt.md')).length, 0);
+});
+
+test('新建角色：fields 不是对象（数组/字符串）按未带人设处理，不会把脏值写进 persona', async () => {
+    let called = 0;
+    const { deps } = agentCreateDeps({ body: { world: 'w1', id: 'alice', name: '阿狸', fields: ['她是谁'] }, savePersonaFields: () => { called += 1; } });
+    const r = await handleAgentCreate(deps);
+    assert.equal(r.status, 201);
+    assert.equal(called, 0);
+});
+
 function worldCreateDeps(overrides = {}) {
     const state = { mkdirs: [], writes: [], atomics: [], cities: [], rules: [], layouts: [], sessions: [], wakes: [], audits: [] };
     return {
@@ -1975,4 +2011,27 @@ test('T57 POST /worlds：已配 primaryAgent 不重写 settings；agent layout�
     assert.equal(rs.body.agent.sessionError, 'session-boom'); assert.equal(rs.body.agent.sessionId, undefined);
     assert.ok(!session.state.writes.some((w) => w.file.endsWith('/alice/agent.json')));
     assert.equal(session.state.audits.length, 2);
+});
+test('新建世界带首角色人设：fields/prompt 写入首角色（名字缺省用角色名）', async () => {
+    const personas = [];
+    const { deps, state } = worldCreateDeps({
+        body: { id: 'newworld', name: '新世界', agentId: 'alice', agentName: '阿狸', fields: { 她是谁: '旅行者', 性格: '好奇' }, prompt: '你住在海边。' },
+        savePersonaFields: (...args) => personas.push(args),
+    });
+    const r = await handleWorldCreate(deps);
+    assert.equal(r.status, 201);
+    assert.equal(personas.length, 1);
+    assert.equal(personas[0][0], 'newworld');
+    assert.equal(personas[0][1], 'alice');
+    assert.deepEqual(personas[0][3], { 她是谁: '旅行者', 性格: '好奇', 名字: '阿狸' });
+    assert.equal(state.writes.find((w) => w.file.endsWith('/who.md')).text, '# 阿狸\n\n旅行者\n');
+    assert.equal(state.writes.find((w) => w.file.endsWith('/prompt.md')).text, '你住在海边。\n');
+});
+
+test('新建世界不带首角色：不调 savePersonaFields', async () => {
+    let called = 0;
+    const { deps } = worldCreateDeps({ savePersonaFields: () => { called += 1; } });
+    const r = await handleWorldCreate(deps);
+    assert.equal(r.status, 201);
+    assert.equal(called, 0);
 });

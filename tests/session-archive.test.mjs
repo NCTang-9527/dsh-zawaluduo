@@ -67,3 +67,16 @@ test('归档报告按月命名', () => {
     assert.equal(archiveReportName(Date.parse('2026-01-05T00:00:00Z')), '2026-01.json');
     assert.equal(archiveReportName(Date.parse('2026-12-31T00:00:00Z')), '2026-12.json');
 });
+
+test('DSH 0.3.0 的 Session 摘要：sessionId + 扁平 cwd + 数字 updatedAt 也能归档', () => {
+    // sessionController.list() 在 0.3.0 变成 async、返回 { items }；条目里没有 header：
+    // { sessionId, cwd, updatedAt: epoch 毫秒, running, ... }
+    const sessions = [
+        { sessionId: 's-030-old', cwd: '/srv/world/worlds/default/homes/a/workspace', updatedAt: NOW - 40 * DAY },
+        { sessionId: 's-030-fresh', cwd: '/srv/world/worlds/default/homes/a/workspace', updatedAt: NOW - 1 * DAY },
+        { sessionId: 's-030-host', cwd: 'C:/Users/me/projects', updatedAt: NOW - 400 * DAY },
+    ];
+    const picked = selectArchivable({ sessions, homeOf, now: NOW });
+    assert.deepEqual(picked.map((p) => p.id), ['s-030-old']);
+    assert.equal(picked[0].lastActivityAt, NOW - 40 * DAY);
+});
