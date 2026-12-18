@@ -144,7 +144,8 @@ import { archiveReportName, selectArchivable } from './lib/session-archive.mjs';
 import { chooseModel, pickModelSelection } from './lib/models.mjs';
 import {
     createImBridgeRuntime, imReplyOperationId, normalizeImBridgeConfig, normalizeImBridgeState,
-    parseImBridgeConfigText, summarizeImBridgeRecord, applyImBridgeAction,
+    parseImBridgeConfigText, summarizeImBridgeRecord, applyImBridgeAction, serializeImBridgeConfig,
+    retargetAutoBindings,
 } from './lib/im-bridge.mjs';
 
 /**
@@ -4862,15 +4863,28 @@ function imBridgeSummary() {
             return undefined;
         const status = im.status();
         let platforms = [];
+        let connectorBots = [];
         try {
             const connector = ctxRefForLog?.get?.('imConnector');
             if (connector && typeof connector.platforms === 'function')
                 platforms = connector.platforms() || [];
+            if (connector && typeof connector.list === 'function')
+                connectorBots = connector.list() || [];
         }
         catch { /* connector 没挂就等于没平台 */ }
         return {
             platforms,
-            bots: (status.bots || []).map((bot) => ({ id: bot.id, platform: bot.platform, sid: bot.sid, status: bot.status })),
+            bots: (status.bots || []).map((bot) => {
+                const record = connectorBots.find((item) => item && item.satoriId === bot.id);
+                return {
+                    id: bot.id, platform: bot.platform, sid: bot.sid, status: bot.status,
+                    ...(record ? {
+                        label: record.label, owner: record.owner, enabled: record.enabled !== false,
+                        accessUsers: Array.isArray(record.access?.users) ? record.access.users.length : 0,
+                        dispatch: Boolean(record.access?.dispatch),
+                    } : {}),
+                };
+            }),
             sources: (status.sources || []).map((source) => ({
                 id: source.id, bot: source.bot, chats: (source.chats || []).length, users: (source.users || []).length,
                 writable: Boolean(source.writable), dispatch: Boolean(source.dispatch),
@@ -4887,8 +4901,18 @@ function imBridgeSummary() {
     }
 }
 
+/** 当前世界（console 选中的）是不是能当一键配置的目标：要有一个真实存在的 primaryAgent。 */
+function imBridgeTargetInfo(worldParam) {
+    const world = typeof worldParam === 'string' && worldParam && listWorlds().includes(worldParam) ? worldParam : null;
+    if (!world)
+        return null;
+    const primaryAgent = primaryAgentOfWorld(world);
+    const valid = Boolean(primaryAgent && listAgents(world).some((item) => item.id === primaryAgent));
+    return { world, primaryAgent: primaryAgent || null, valid, ...(valid ? {} : { reason: primaryAgent ? 'no-agent' : 'no-primary-agent' }) };
+}
+
 /** GET /im-bridge 的 payload；没有 im 服务也回 200，好让控制台说清「没装/没开」。 */
-function buildImBridgeStatus() {
+function buildImBridgeStatus(worldParam) {
     const config = readImBridgeConfig();
     const state = readImBridgeState();
     const entries = Object.entries(state.messages || {})
@@ -4899,6 +4923,8 @@ function buildImBridgeStatus() {
         available: Boolean(imBridgeAttached),
         enabled: config.enabled === true,
         replyTimeoutMs: config.replyTimeoutMs,
+        autoBind: config.autoBind || null,
+        target: imBridgeTargetInfo(worldParam),
         configFile: baseRoot() ? layoutImBridgeConfigFile(baseRoot()) : null,
         bindings: config.bindings.map((binding) => {
             const target = imBridgeResolveTarget(binding.world, binding.agent);
@@ -4912,6 +4938,90 @@ function buildImBridgeStatus() {
         unmatched: Array.isArray(state.unmatched) ? state.unmatched : [],
         im: imBridgeSummary(),
         lastError: imBridgeLastError || undefined,
+    };
+}
+
+/**
+ * 一键配置：把当前世界的对外通道接到已建好的机器人。
+ *
+ * 用户只需要先建好机器人，然后在控制台点一下：
+ *   1. 找到启用的 connector bot；access.users 收紧成 bot.owner（只有主人能进）、chats 清空（聊天不限但受 users 门）；
+ *      去掉官方 dispatch（否则消息会走分派会话，不到主 agent）；
+ *   2. 打开桥的总开关，并设 autoBind = { world, agent: 该世界 primaryAgent }；
+ *   3. 主人之后从机器人私聊说第一句话时，imBridge 自动为那个 chat 建一条绑定（users=[sender]）并照常回信。
+ *      群聊不自动绑定（避免不小心把整个群接进来）。
+ *
+ * 返回 `{ status, body }`；失败时把原因说成人能看懂的话（UI 直接显示 message）。
+ */
+async function imBridgeAutoConfigure(targetWorld) {
+    if (!imBridgeAttached)
+        return { status: 409, body: { error: 'IM_UNAVAILABLE', message: '没有挂上 im 服务：先安装并启用 @deepseek-ai/dsh-im-bundle，然后重启 DSH。' } };
+    const worlds = listWorlds();
+    const world = typeof targetWorld === 'string' && targetWorld ? targetWorld : (worlds.length === 1 ? worlds[0] : '');
+    if (!world || !worlds.includes(world))
+        return { status: 400, body: { error: 'BAD_WORLD', message: '要指定一个存在的世界。' } };
+    const agent = primaryAgentOfWorld(world);
+    if (!agent)
+        return { status: 409, body: { error: 'NO_PRIMARY_AGENT', message: `世界「${world}」的 settings.json 还没有 primaryAgent；先在创世/设置里定好主 agent。` } };
+    const agents = listAgents(world);
+    if (!agents.some((item) => item.id === agent))
+        return { status: 409, body: { error: 'NO_PRIMARY_AGENT', message: `primaryAgent「${agent}」不在世界「${world}」的角色里。` } };
+    const connector = ctxRefForLog?.get?.('imConnector');
+    if (!connector || typeof connector.list !== 'function' || typeof connector.update !== 'function')
+        return { status: 409, body: { error: 'IM_UNAVAILABLE', message: '官方 IM 接入服务（imConnector）没挂上。' } };
+    const bots = (connector.list() || []).filter((bot) => bot && bot.enabled !== false);
+    if (!bots.length)
+        return { status: 409, body: { error: 'NO_BOT', message: '还没建机器人：先去左侧「机器人」页建一个，再回来点「一键配置」。' } };
+
+    const results = [];
+    for (const bot of bots) {
+        const owner = typeof bot.owner === 'string' && bot.owner.trim() ? bot.owner.trim() : '';
+        const oldUsers = Array.isArray(bot.access?.users) ? bot.access.users.filter(Boolean) : [];
+        // 有 owner（扫码创建会记）→ 一键就只放 owner；没有 owner（手工凭据建的）→ 沿用原来已填 users，空了就让它去机器人页填。
+        const users = owner ? [owner] : [...new Set(oldUsers)];
+        if (!users.length) {
+            results.push({ id: bot.id, label: bot.label || bot.id, ok: false, error: 'NO_OWNER',
+                message: '这条机器人没有 owner，也没有 users 白名单；在「机器人」页把 access.users 填上你自己的 id 再试。' });
+            continue;
+        }
+        const access = { ...(bot.access || {}), chats: [], users, writable: true };
+        delete access.dispatch;
+        try {
+            await connector.update(bot.id, { access });
+            results.push({ id: bot.id, label: bot.label || bot.id, owner: owner || null, users, ok: true });
+        }
+        catch (error) {
+            results.push({ id: bot.id, label: bot.label || bot.id, ok: false, error: String(error?.message || error) });
+        }
+    }
+    const configured = results.filter((item) => item.ok);
+    if (!configured.length) {
+        return { status: 409, body: { error: 'AUTO_CONFIGURE_FAILED', message: results.map((item) => item.message || item.error).filter(Boolean).join('；') || '一个机器人都没配置成功。', bots: results } };
+    }
+
+    const config = normalizeImBridgeConfig(readImBridgeConfigRaw());
+    config.enabled = true;
+    config.autoBind = { world, agent };
+    // 换世界：只把**自动绑定**（auto:true）的私聊一并挪到新目标；手工 bind 的绑定保持原样。
+    const moved = retargetAutoBindings(config, world, agent);
+    try {
+        writeFileAtomic(layoutImBridgeConfigFile(baseRoot()), JSON.stringify(serializeImBridgeConfig(config), null, 2) + '\n');
+    }
+    catch (error) {
+        return { status: 500, body: { error: 'WRITE_FAILED', message: String(error?.message || error), bots: results } };
+    }
+    const names = configured.map((item) => item.label || item.id).join('、');
+    return {
+        status: 200,
+        body: {
+            ok: true, world, agent,
+            bots: results,
+            autoBind: config.autoBind,
+            moved,
+            message: `一键配置好了：机器人「${names}」的 access 已只在主人（users 白名单）放行，官方 dispatch 已去掉，桥已打开。`
+                + (moved.length ? `之前自动绑定的 ${moved.length} 个私聊也已改指 ${world} / ${agent}。` : '')
+                + `现在去飞书/QQ 给机器人发一条私聊消息——第一句会自动绑定到 ${world} 的主 agent「${agent}」。`,
+        },
     };
 }
 
@@ -4940,6 +5050,40 @@ function initImBridge(ctx) {
                     runUserTurn: (world, agent, text, options) => runUserTurn(ctx, world, agent, text, options),
                     snapshotEvents: imBridgeSnapshotEvents,
                     sendReply: imBridgeSendReply,
+                    // 一键配置的 autoBind：只让 connector 登记过的 bot 的 owner / 显式 users 白名单进。
+                    allowAutoBind: async (event) => {
+                        try {
+                            const connector = ctx.get?.('imConnector');
+                            if (!connector || typeof connector.list !== 'function')
+                                return false;
+                            const botId = event?.message?.chat?.bot;
+                            const sender = String(event?.message?.sender?.id || '');
+                            const bot = (connector.list() || []).find((item) => item && item.satoriId === botId);
+                            if (!bot || bot.enabled === false || !sender)
+                                return false;
+                            if (typeof bot.owner === 'string' && bot.owner && bot.owner === sender)
+                                return true;
+                            return Array.isArray(bot.access?.users) && bot.access.users.includes(sender);
+                        }
+                        catch {
+                            return false;
+                        }
+                    },
+                    onAutoBind: async (binding) => {
+                        try {
+                            const result = applyImBridgeAction(readImBridgeConfigRaw(), {
+                                action: 'bind', chatKey: binding.chatKey, world: binding.world,
+                                agent: binding.agent, users: binding.users, auto: binding.auto === true,
+                            });
+                            if (!result.ok)
+                                return false;
+                            writeFileAtomic(layoutImBridgeConfigFile(baseRoot()), JSON.stringify(result.config, null, 2) + '\n');
+                            return true;
+                        }
+                        catch {
+                            return false;
+                        }
+                    },
                 });
                 imBridgeRuntime = runtime;
                 imBridgeAttached = true;
@@ -5215,7 +5359,7 @@ export function apply(ctx) {
                     return;
                 // IM 中转桥：查状态 / 管理绑定（和别的控制台路由一样，cookie 才进得来）。
                 if (path === '/im-bridge' && method === 'GET') {
-                    sendJson(res, 200, buildImBridgeStatus());
+                    sendJson(res, 200, buildImBridgeStatus(world));
                     return;
                 }
                 if (path === '/im-bridge' && method === 'POST') {
@@ -5229,6 +5373,11 @@ export function apply(ctx) {
                     }
                     catch {
                         sendJson(res, 400, { error: 'BAD_JSON' });
+                        return;
+                    }
+                    if (body && body.action === 'auto') {
+                        const auto = await imBridgeAutoConfigure(body.world || world || '');
+                        sendJson(res, auto.status, auto.body);
                         return;
                     }
                     if (body && body.action === 'bind') {

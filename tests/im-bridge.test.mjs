@@ -12,7 +12,7 @@ import {
     applyImBridgeAction, clipImReply, contentText, createImBridgeRuntime, findTurnReply,
     imBridgeFailureNotice, imReplyOperationId, normalizeImBridgeConfig, normalizeImBridgeState,
     parseImBridgeConfigText, parseImChatKey, pickImBinding, pruneImBridgeState,
-    serializeImBridgeConfig, summarizeImBridgeRecord,
+    retargetAutoBindings, serializeImBridgeConfig, summarizeImBridgeRecord,
 } from '../plugin/lib/im-bridge.mjs';
 
 const CHAT = 'lark:cli_test|oc_chat1';
@@ -40,10 +40,10 @@ function fakeEvent(overrides = {}) {
 }
 
 /** 造一个能跑 createImBridgeRuntime 的假世界：时钟靠 sleep 推进。 */
-function runtimeHarness({ config = enabledConfig(), targetOk = true, runResult, snapshots = [], state: initial = {} } = {}) {
+function runtimeHarness({ config = enabledConfig(), targetOk = true, runResult, snapshots = [], state: initial = {}, allowAutoBind, onAutoBind } = {}) {
     const clock = { t: 1_000_000 };
     let state = JSON.parse(JSON.stringify(initial));
-    const calls = { run: [], send: [], snapshot: 0, writes: 0 };
+    const calls = { run: [], send: [], auto: [], snapshot: 0, writes: 0 };
     const runtime = createImBridgeRuntime({
         readConfig: () => config,
         readState: () => JSON.parse(JSON.stringify(state)),
@@ -63,6 +63,11 @@ function runtimeHarness({ config = enabledConfig(), targetOk = true, runResult, 
             return typeof snapshots === 'function' ? snapshots(sessionId, calls.snapshot) : snapshots;
         },
         sendReply: async (input) => { calls.send.push(input); return { status: 'confirmed' }; },
+        allowAutoBind: async (event) => (typeof allowAutoBind === 'function' ? allowAutoBind(event) : false),
+        onAutoBind: async (binding) => {
+            calls.auto.push(binding);
+            return typeof onAutoBind === 'function' ? onAutoBind(binding) : true;
+        },
         pollMs: 250,
     });
     return { runtime, calls, getState: () => state, clock };
@@ -231,6 +236,134 @@ test('serializeImBridgeConfig → normalize 往返不丢绑定/开关', () => {
     assert.equal(round.bindings[0].enabled, true);
 });
 
+test('autoBind：归一化保留合法目标、拒坏目标；serialize 往返保留；set-auto 可设/清', () => {
+    const cfg = normalizeImBridgeConfig({ enabled: false, autoBind: { world: 'default', agent: 'jingjing' } });
+    assert.deepEqual(cfg.autoBind, { world: 'default', agent: 'jingjing' });
+    const round = normalizeImBridgeConfig(serializeImBridgeConfig(cfg));
+    assert.deepEqual(round.autoBind, { world: 'default', agent: 'jingjing' });
+    const bad = normalizeImBridgeConfig({ autoBind: { world: '../x', agent: 'jingjing' } });
+    assert.equal(bad.autoBind, undefined);
+    assert.ok(bad.errors.some((line) => line.includes('autoBind')));
+
+    const set = applyImBridgeAction({ enabled: true }, { action: 'set-auto', world: 'default', agent: 'jingjing' });
+    assert.equal(set.ok, true);
+    assert.deepEqual(set.config.autoBind, { world: 'default', agent: 'jingjing' });
+    const bindAfter = applyImBridgeAction(set.config, { action: 'bind', chatKey: CHAT, world: 'default', agent: 'jingjing', users: [USER] });
+    assert.deepEqual(bindAfter.config.autoBind, { world: 'default', agent: 'jingjing' }, 'bind 不能把 autoBind 冲掉');
+    const cleared = applyImBridgeAction(set.config, { action: 'set-auto', world: '' });
+    assert.equal(cleared.config.autoBind, undefined);
+});
+
+test('autoBind：没有绑定的私聊，主人第一句进来 → 自动建绑定并当场走 runUserTurn 回信', async () => {
+    const prompt = 'P';
+    const config = normalizeImBridgeConfig({
+        enabled: true, replyTimeoutMs: 5000,
+        autoBind: { world: 'default', agent: 'jingjing' }, bindings: [],
+    });
+    const h = runtimeHarness({
+        config, snapshots: doneEvents(prompt), allowAutoBind: async (event) => event.message.sender.id === USER,
+        onAutoBind: async () => true,
+    });
+    const event = fakeEvent({
+        message: { chat: { key: CHAT, bot: 'lark:cli_test', ref: { id: 'oc_chat1', type: 'direct' } } },
+    });
+    assert.deepEqual(await h.runtime.handleMessage(event), { kind: 'handled', by: 'zawaluduo' });
+    assert.equal(h.calls.auto.length, 1);
+    assert.deepEqual(h.calls.auto[0], {
+        chatKey: CHAT, bot: 'lark:cli_test', chat: 'oc_chat1', world: 'default', agent: 'jingjing', users: [USER], enabled: true, auto: true,
+    });
+    assert.equal(h.calls.run.length, 1);
+    assert.equal(h.calls.send.length, 1);
+    assert.equal(h.getState().messages['lark:cli_test|m1'].status, 'replied');
+});
+
+test('autoBind：群聊不自动绑定；sender 不是 owner/白名单（allowAutoBind=false）也不绑定', async () => {
+    const config = normalizeImBridgeConfig({
+        enabled: true, replyTimeoutMs: 5000,
+        autoBind: { world: 'default', agent: 'jingjing' }, bindings: [],
+    });
+    const group = fakeEvent({ message: { chat: { key: CHAT, bot: 'lark:cli_test', ref: { id: 'oc_chat1', type: 'group' } } } });
+    const h1 = runtimeHarness({ config, allowAutoBind: async () => true });
+    assert.equal(await h1.runtime.handleMessage(group), undefined);
+    assert.equal(h1.calls.auto.length, 0);
+
+    const direct = fakeEvent({ message: { chat: { key: CHAT, bot: 'lark:cli_test', ref: { id: 'oc_chat1', type: 'direct' } } } });
+    const h2 = runtimeHarness({ config, allowAutoBind: async () => false });
+    assert.equal(await h2.runtime.handleMessage(direct), undefined);
+    assert.equal(h2.calls.auto.length, 0);
+    assert.equal(h2.calls.run.length, 0);
+    // no-binding 且 enabled 时要记 unmatched，供以后人工看
+    assert.equal(h2.getState().unmatched.length, 1);
+});
+
+test('autoBind：onAutoBind 没存成功（写盘失败）→ 当没绑定，next 不叫醒', async () => {
+    const config = normalizeImBridgeConfig({
+        enabled: true, replyTimeoutMs: 5000,
+        autoBind: { world: 'default', agent: 'jingjing' }, bindings: [],
+    });
+    const h = runtimeHarness({ config, allowAutoBind: async () => true, onAutoBind: async () => false });
+    const direct = fakeEvent({ message: { chat: { key: CHAT, bot: 'lark:cli_test', ref: { id: 'oc_chat1', type: 'direct' } } } });
+    assert.equal(await h.runtime.handleMessage(direct), undefined);
+    assert.equal(h.calls.run.length, 0);
+});
+
+test('auto:true 标记：经 serialize 往返保留；手工 bind/autoBind 没标记的不会被 retarget', () => {
+    const cfg = normalizeImBridgeConfig({
+        enabled: true,
+        bindings: [{
+            chatKey: CHAT, world: 'default', agent: 'jingjing', users: [USER], auto: true,
+        }],
+    });
+    assert.equal(cfg.bindings[0].auto, true);
+    const round = normalizeImBridgeConfig(serializeImBridgeConfig(cfg));
+    assert.equal(round.bindings[0].auto, true);
+
+    const mixed = normalizeImBridgeConfig({
+        enabled: true,
+        bindings: [
+            { chatKey: CHAT, world: 'default', agent: 'jingjing', users: [USER], auto: true },
+            { chatKey: 'lark:cli_test|oc_manual', world: 'default', agent: 'jingjing', users: [USER] },
+        ],
+    });
+    const moved = retargetAutoBindings(mixed, 'world2', 'alice');
+    assert.deepEqual(moved, [CHAT]);
+    assert.equal(mixed.bindings[0].world, 'world2');
+    assert.equal(mixed.bindings[0].agent, 'alice');
+    assert.equal(mixed.bindings[1].world, 'default', '手工 bind 的不能被换世界改掉');
+
+    const manualBind = applyImBridgeAction({ enabled: true }, { action: 'bind', chatKey: CHAT, world: 'default', agent: 'jingjing', users: [USER] });
+    assert.equal(manualBind.config.bindings[0].auto, undefined);
+});
+
+test('契约：换世界 auto 动作会把 auto:true 绑定一起改指新目标（retargetAutoBindings 在 index 里被调用）', () => {
+    const host = readFileSync(join(import.meta.dirname, '..', 'plugin', 'index.js'), 'utf8');
+    assert.ok(host.includes('const moved = retargetAutoBindings(config, world, agent);'));
+    assert.ok(host.includes('body.action === \'auto\''), 'POST /im-bridge action:auto 已挂');
+    const client = readFileSync(join(import.meta.dirname, '..', 'plugin', 'client.js'), 'utf8');
+    assert.ok(client.includes("await post('/im-bridge', { action: 'auto', world });"), '切换世界后自动调 auto');
+    assert.ok(client.includes('const imAutoWorld = React.useRef(\'\');'), '自动配置要有 per-world 触发去重');
+});
+
+test('会话轮换：绑定不存 sessionId；下一条消息用 runUserTurn 当次返回的新 sessionId/beforeSeq 认领', async () => {
+    const prompt = 'P';
+    // 上一条消息是旧会话 session-old 回的；账本里还留着它（这是常态）。
+    const h = runtimeHarness({
+        runResult: { ok: true, sessionId: 'session-new-after-rotate', beforeSeq: 0, prompt },
+        snapshots: (sessionId) => sessionId === 'session-new-after-rotate' ? doneEvents(prompt, '轮换后的回信') : undefined,
+        state: { messages: {
+            'lark:cli_test|m0': { status: 'replied', sessionId: 'session-old', chatKey: CHAT, world: 'default', agent: 'jingjing', at: 1, updatedAt: 1, reply: 'old' },
+        } },
+    });
+    const out = await h.runtime.handleMessage(fakeEvent());
+    assert.deepEqual(out, { kind: 'handled', by: 'zawaluduo' });
+    assert.equal(h.calls.run.length, 1);
+    assert.equal(h.calls.send[0].text, '轮换后的回信');
+    assert.equal(h.getState().messages['lark:cli_test|m1'].status, 'replied');
+    assert.equal(h.getState().messages['lark:cli_test|m1'].sessionId, 'session-new-after-rotate');
+    // 绑定结构里根本没有 sessionId 字段可过期。
+    assert.equal(Object.hasOwn(h.getState().messages['lark:cli_test|m1'], 'sessionPinned'), false);
+});
+
 test('normalizeImBridgeState/prune：坏形状给空账本；超龄与超量会清掉', () => {
     assert.deepEqual(normalizeImBridgeState('nope'), { version: 1, messages: {} });
     const state = normalizeImBridgeState({ messages: {
@@ -383,4 +516,18 @@ test('接线契约：桥不自己 sources.provide，也不把 ctx.im.send 带上
     assert.ok(!bridgeBlock.includes('sources.provide'), 'connector 已有 im-connector:<botId> 接纳规则；桥不能重复 provide');
     assert.ok(!bridgeBlock.includes('session:'), 'ctx.im.send 不带 session（不受托管会话绑定约束）');
     assert.ok(bridgeBlock.includes('primaryAgentOfWorld(world)'), '必须校验该世界的 primaryAgent');
+});
+
+test('一键配置契约：POST auto → 改 bot.access 仅 owner、去 dispatch、开桥、设 autoBind；UI 有「一键配置」按钮', () => {
+    const host = readFileSync(join(import.meta.dirname, '..', 'plugin', 'index.js'), 'utf8');
+    const client = readFileSync(join(import.meta.dirname, '..', 'plugin', 'client.js'), 'utf8');
+    assert.ok(host.includes('async function imBridgeAutoConfigure('));
+    assert.ok(host.includes("body.action === 'auto'"), 'POST /im-bridge 要认 action:auto');
+    assert.ok(host.includes('connector.update(bot.id, { access })'));
+    assert.ok(host.includes('delete access.dispatch'), '一键配置要去掉官方 dispatch');
+    assert.ok(host.includes('config.autoBind = { world, agent }'));
+    assert.ok(client.includes('function ImBridgeCard('));
+    assert.ok(client.includes("post('/im-bridge', { action: 'auto', world })"));
+    assert.ok(client.includes("h(ImBridgeCard, { world })"), 'Runtime 页要挂上 ImBridgeCard');
+    assert.ok(client.includes('一键配置'));
 });

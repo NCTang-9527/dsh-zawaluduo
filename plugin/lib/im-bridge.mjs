@@ -60,8 +60,13 @@ function isId(value) {
  *
  * 形状：
  *   { enabled: true, replyTimeoutMs: 300000,
+ *     autoBind: { world: "default", agent: "jingjing" },
  *     bindings: [{ chatKey: "lark:cli_x|oc_x", world: "default", agent: "jingjing",
  *                  users: ["ou_xxx"], enabled?: true }] }
+ *
+ * `autoBind` 是「一键配置」的收尾：主人在机器人页建好 bot、控制台点了「一键配置」之后，
+ * 还没有绑定表也可以——机器人 owner 的**私聊**第一条消息自动生成一条同 world/agent 的绑定，
+ * 当场处理。群聊不走自动绑定（避免随手把群绑定进来）。
  */
 export function normalizeImBridgeConfig(raw) {
     const errors = [];
@@ -85,6 +90,13 @@ export function normalizeImBridgeConfig(raw) {
             out.replyTimeoutMs = Math.floor(raw.replyTimeoutMs);
         else
             errors.push(`replyTimeoutMs 要在 ${IM_BRIDGE_TIMEOUT_MIN_MS}..${IM_BRIDGE_TIMEOUT_MAX_MS} 之间（毫秒）`);
+    }
+    if (raw.autoBind !== undefined && raw.autoBind !== null) {
+        if (typeof raw.autoBind === 'object' && !Array.isArray(raw.autoBind)
+            && isId(raw.autoBind.world) && isId(raw.autoBind.agent))
+            out.autoBind = { world: raw.autoBind.world, agent: raw.autoBind.agent };
+        else
+            errors.push('autoBind 要有 world 和 agent（字母数字与 . _ -）');
     }
     if (raw.bindings === undefined)
         return out;
@@ -128,6 +140,9 @@ export function normalizeImBridgeConfig(raw) {
             agent: item.agent,
             users,
             enabled: item.enabled !== false,
+            // 自动绑定（一次性 / auto）建立的聊天：换世界时 auto 动作会把这类绑定一起挪过去；
+            // 手工 bind 的不带这个标记，绝不会被自动改目标。
+            ...(item.auto === true ? { auto: true } : {}),
         });
     });
     return out;
@@ -154,12 +169,14 @@ export function serializeImBridgeConfig(config) {
         version: IM_BRIDGE_CONFIG_VERSION,
         enabled: safe.enabled,
         replyTimeoutMs: safe.replyTimeoutMs,
+        ...(safe.autoBind ? { autoBind: { ...safe.autoBind } } : {}),
         bindings: safe.bindings.map((binding) => ({
             chatKey: binding.chatKey,
             world: binding.world,
             agent: binding.agent,
             users: [...binding.users],
             enabled: binding.enabled !== false,
+            ...(binding.auto ? { auto: true } : {}),
         })),
     };
 }
@@ -170,6 +187,7 @@ export function serializeImBridgeConfig(config) {
  *   { action:'set-enabled', enabled:boolean }
  *   { action:'bind', chatKey, world, agent, users:string[] }
  *   { action:'unbind', chatKey }
+ *   { action:'set-auto', world, agent }（world 为空 = 清掉 autoBind）
  */
 export function applyImBridgeAction(raw, action) {
     if (!action || typeof action !== 'object' || Array.isArray(action))
@@ -190,6 +208,7 @@ export function applyImBridgeAction(raw, action) {
                 agent: action.agent,
                 users: action.users,
                 enabled: action.enabled !== false,
+                ...(action.auto === true ? { auto: true } : {}),
             }],
         });
         if (one.bindings.length !== 1)
@@ -204,6 +223,16 @@ export function applyImBridgeAction(raw, action) {
         if (!key)
             return { ok: false, error: 'chatKey 必须形如「机器人id|聊天id」' };
         base.bindings = base.bindings.filter((item) => item.chatKey !== key.key);
+        return { ok: true, config: serializeImBridgeConfig(base) };
+    }
+    if (action.action === 'set-auto') {
+        if (action.world === undefined || action.world === null || action.world === '') {
+            delete base.autoBind;
+            return { ok: true, config: serializeImBridgeConfig(base) };
+        }
+        if (!isId(action.world) || !isId(action.agent))
+            return { ok: false, error: 'autoBind 的 world/agent 只能用字母数字与 . _ -' };
+        base.autoBind = { world: action.world, agent: action.agent };
         return { ok: true, config: serializeImBridgeConfig(base) };
     }
     return { ok: false, error: 'UNKNOWN_ACTION' };
@@ -225,6 +254,25 @@ export function pickImBinding(config, { chatKey, userId } = {}) {
     if (!sender || !Array.isArray(binding.users) || !binding.users.includes(sender))
         return { ok: false, reason: 'sender-not-allowed' };
     return { ok: true, binding };
+}
+
+/**
+ * 换世界（一键配置到另一个 world）时，把**自动绑定**的私聊一起改指新目标。
+ * 手工 bind 的绑定（不带 auto:true）绝不动：用户明确写下的 chat → world 归用户。
+ * 就地改 config.bindings，返回被移动的 chatKey 列表。
+ */
+export function retargetAutoBindings(config, world, agent) {
+    const moved = [];
+    if (!config || !Array.isArray(config.bindings))
+        return moved;
+    for (const binding of config.bindings) {
+        if (binding && binding.auto === true && (binding.world !== world || binding.agent !== agent)) {
+            binding.world = world;
+            binding.agent = agent;
+            moved.push(binding.chatKey);
+        }
+    }
+    return moved;
 }
 
 /** 从 content（字符串或块数组）里只取文字块，拼成一段。 */
@@ -432,6 +480,8 @@ export function createImBridgeRuntime(deps = {}) {
         runUserTurn,
         snapshotEvents,
         sendReply,
+        allowAutoBind,
+        onAutoBind,
         pollMs = 250,
         stateKeepMs = IM_BRIDGE_STATE_KEEP_MS,
         stateMax = IM_BRIDGE_STATE_MAX,
@@ -504,10 +554,43 @@ export function createImBridgeRuntime(deps = {}) {
 
         const config = readConfig();
         const state = normalizeImBridgeState(readState());
-        const picked = pickImBinding(config, { chatKey: message.chat.key, userId: message.sender.id });
+        let picked = pickImBinding(config, { chatKey: message.chat.key, userId: message.sender.id });
+        // 一键配置的收尾：还没绑定这张**私聊**，但 autoBind 指向一个可用的主 agent。
+        // 只给 connector 记录里登记的 bot owner（或显式 users 白名单里的人）自动建绑定——
+        // 不能因为开了 autoBind 就把任何能敲到机器人的陌生人接进来。
+        if (!picked.ok && (picked.reason === 'no-binding' || picked.reason === 'no-bindings') && config.autoBind
+            && message.chat.ref && message.chat.ref.type === 'direct') {
+            const auto = config.autoBind;
+            const autoTarget = resolveTarget(auto.world, auto.agent);
+            if (autoTarget && autoTarget.ok) {
+                let allowed = false;
+                try { allowed = typeof allowAutoBind === 'function' ? await allowAutoBind(event) : false; }
+                catch { allowed = false; }
+                if (allowed && typeof onAutoBind === 'function') {
+                    const bar = message.chat.key.indexOf('|');
+                    const binding = {
+                        chatKey: message.chat.key,
+                        bot: message.chat.bot ?? (bar > 0 ? message.chat.key.slice(0, bar) : ''),
+                        chat: message.chat.ref.id ?? (bar > 0 ? message.chat.key.slice(bar + 1) : ''),
+                        world: auto.world,
+                        agent: auto.agent,
+                        users: [String(message.sender.id)],
+                        enabled: true,
+                        auto: true,
+                    };
+                    let stored = false;
+                    try { stored = await onAutoBind(binding); }
+                    catch { stored = false; }
+                    if (stored) {
+                        log('info', `im-bridge: 一键配置自动绑定 ${binding.chatKey} → ${binding.world}/${binding.agent}`);
+                        picked = { ok: true, binding };
+                    }
+                }
+            }
+        }
         if (!picked.ok) {
             // 管理员排查用：总开关开着时，记下「谁在哪个 chat 说过话但没对上绑定」。
-            if (config.enabled === true && (picked.reason === 'no-binding' || picked.reason === 'sender-not-allowed'))
+            if (config.enabled === true && ['no-bindings', 'no-binding', 'sender-not-allowed'].includes(picked.reason))
                 noteUnmatched(state, message, picked.reason);
             return undefined;
         }

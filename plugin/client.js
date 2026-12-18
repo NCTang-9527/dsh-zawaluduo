@@ -1482,6 +1482,91 @@ animation:none}
                     : (loading ? h('p', { className: 'zw-meta' }, '读取中…') : h('p', { className: 'zw-meta' }, '最近 24 小时没有死信。')));
         }
 
+        /**
+         * IM 中转桥卡（Runtime 页末尾）：飞书 / QQ 里给机器人发消息 → 当前世界的主 agent。
+         * 「一键配置」调 POST /im-bridge {action:'auto', world}：把 bot.access 收成只有 owner、
+         * 去掉官方 dispatch、开总开关并设 autoBind 到本世界 primaryAgent；主人发第一句私聊时自动绑定。
+         */
+        function ImBridgeCard({ world }) {
+            const [state, setState] = React.useState(null);
+            const [busy, setBusy] = React.useState(false);
+            const [note, setNote] = React.useState('');
+            const [error, setError] = React.useState('');
+
+            const load = React.useCallback(async () => {
+                try {
+                    setState(await api('/im-bridge', { world }));
+                    setError('');
+                }
+                catch (e) { setError(String(e.message || e)); }
+            }, [world]);
+            React.useEffect(() => { load(); }, [load]);
+
+            const oneClick = async () => {
+                if (busy) return;
+                setBusy(true); setNote(''); setError('');
+                try {
+                    const json = await post('/im-bridge', { action: 'auto', world });
+                    setNote(json.message || '已配置');
+                    await load();
+                }
+                catch (e) { setError(String(e.message || e)); }
+                finally { setBusy(false); }
+            };
+
+            if (!state) {
+                return h('div', { className: 'zw-card' },
+                    h('div', { className: 'zw-label' }, '对外消息 · IM 中转桥'),
+                    h('div', { className: 'zw-meta' }, error || '读取中…'));
+            }
+            const bots = (state.im && state.im.bots) || [];
+            const bindings = state.bindings || [];
+            const target = state.target || null;
+            const targetValid = Boolean(target && target.valid && target.primaryAgent);
+            const recent = state.recent || [];
+            const unmatched = state.unmatched || [];
+            const botText = bots.map((bot) => `${bot.label || bot.id}${bot.status === 1 ? '（已连接）' : '（状态 ' + bot.status + '）'}`).join('、');
+            return h('div', { className: 'zw-card' },
+                h('div', { className: 'zw-label' }, '对外消息 · IM 中转桥'),
+                h('div', { className: 'zw-meta' },
+                    '飞书/QQ 里给机器人发消息 → 当前世界的主 agent 用自己的会话回信（不是新会话，AP 0）。',
+                    state.available ? ' 桥已挂上。' : ' 没装 @deepseek-ai/dsh-im-bundle（可选），装了才有。'),
+                state.available ? h('div', null,
+                    h('div', { className: 'zw-meta', role: 'status' },
+                        `桥：${state.enabled ? '已开' : '未开'} · 机器人 ${bots.length} 个${botText ? '（' + botText + '）' : ''} · 绑定 ${bindings.length} 条`,
+                        target && target.primaryAgent ? ` · 本世界主 agent：${target.primaryAgent}` : ' · 本世界还没配 primaryAgent'),
+                    !bots.length
+                        ? h('p', { className: 'zw-meta' }, '还没建机器人：先去左侧「机器人」页建一个（扫码新建，或填已有 App ID/Secret），再回来点下面的一键配置。')
+                        : null,
+                    !targetValid && target
+                        ? h('p', { className: 'zw-error', role: 'alert' }, '这个世界的 settings.json 里还没有可用的 primaryAgent；对外通道只能给主 agent。')
+                        : null,
+                    h('div', { className: 'zw-bar' },
+                        h('button', { className: 'zw-btn primary', onClick: oneClick, disabled: busy || !bots.length || !targetValid },
+                            busy ? '配置中…' : '一键配置'),
+                        h('button', { className: 'zw-btn', onClick: load }, '刷新'),
+                        h('span', { className: 'zw-meta' }, '切换世界会自动配置到这里；也可手动一键：机器人只放主人 → 去掉官方 dispatch → 开桥 → 私聊第一句自动绑定到本世界主 agent')),
+                    note ? h('p', { className: 'zw-meta', role: 'status' }, note) : null,
+                    error ? h('p', { className: 'zw-error', role: 'alert' }, error) : null,
+                    state.autoBind
+                        ? h('div', { className: 'zw-meta' }, `一键配置的自动绑定目标：${state.autoBind.world} / ${state.autoBind.agent}（只对私聊的第一句生效）`)
+                        : null,
+                    bindings.length
+                        ? h('div', { className: 'zw-list' }, bindings.map((binding) => h('div', { key: binding.chatKey, className: 'zw-item plain' },
+                            h('div', { className: 'zw-row' },
+                                h('span', null, `${binding.world} / ${binding.agent}`),
+                                h('span', { className: 'zw-meta' }, binding.valid ? '有效' : `无效：${binding.reason || 'unknown'}`)),
+                            h('div', { className: 'zw-meta' }, `chat ${String(binding.chat || '').slice(0, 12)}… · users ${(binding.users || []).length} 人`))))
+                        : h('p', { className: 'zw-meta' }, '还没绑定：点一键配置后，用主人账号给机器人私聊发一句就会自动接上。'),
+                    recent.length
+                        ? h('div', { className: 'zw-meta' }, `最近一条：${recent[0].status}${recent[0].replyPreview ? ' · ' + String(recent[0].replyPreview).replace(/\s+/g, ' ').slice(0, 80) : ''}`)
+                        : null,
+                    unmatched.length
+                        ? h('div', { className: 'zw-meta' }, `未匹配消息 ${unmatched.length} 条（最近：${unmatched[unmatched.length - 1].chatKey}）`)
+                        : null)
+                    : null);
+        }
+
         /** 世界总览：只有世界内容（成员 / 设定 / 房间 / 相册 / 世界信息） */
         function WorldOverview({ worldData, onScreen, onNewWorld }) {
             const agents = worldData.agents || [];
@@ -2184,7 +2269,8 @@ animation:none}
                     h('div', { className: 'zw-meta' }, '开始只起服务，不唤醒角色；唤醒在角色页，会真的发消息、花 token。'),
                     note ? h('p', { className: 'zw-error', role: 'alert' }, note) : null,
                     loading ? h('p', { className: 'zw-meta' }, '读取中…') : h(ServiceList, { services, busy, onAction: serviceAction })),
-                h(RuntimeDeadLetters, { state: ops }));
+                h(RuntimeDeadLetters, { state: ops }),
+                h(ImBridgeCard, { world }));
         }
 
         /** 设置：不属于世界的全局项（根目录、默认模型） */
@@ -2777,6 +2863,32 @@ animation:none}
             }, [loadAgent]);
 
             React.useEffect(() => { loadAll(targetRef.current); }, [loadAll]);
+
+            // IM 中转桥「跟随当前世界」：一打开控制台、或切换世界后，静默检查一次；
+            // 桥已装好且目标不是当前世界（没配 / autoBind 是旧世界 / auto:true 的绑定还指着旧目标）
+            // 就自动 POST /im-bridge {action:'auto', world}。失败不打扰（比如还没建机器人、没 primaryAgent）。
+            const imAutoWorld = React.useRef('');
+            React.useEffect(() => {
+                if (!world || !worldData || imAutoWorld.current === world)
+                    return undefined;
+                imAutoWorld.current = world;
+                let alive = true;
+                (async () => {
+                    try {
+                        const st = await api('/im-bridge', { world });
+                        if (!alive || !st || !st.available) return;
+                        const target = st.target || {};
+                        if (!target.valid) return;
+                        const cur = st.autoBind || null;
+                        const sameTarget = Boolean(cur && cur.world === world && cur.agent === target.primaryAgent);
+                        const needMove = (st.bindings || []).some((b) => b.auto === true && (b.world !== world || b.agent !== target.primaryAgent));
+                        if (!st.enabled || !sameTarget || needMove)
+                            await post('/im-bridge', { action: 'auto', world });
+                    }
+                    catch { /* 自动配置静默失败：用户还可以在「运行」页点按钮 */ }
+                })();
+                return () => { alive = false; };
+            }, [world, worldData]);
 
             // 设置页的跳转卡写模块级目标，这里跟着走；主列已挂载时不重新挂载。
             React.useEffect(() => studioTarget.subscribe((next) => {
