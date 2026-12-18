@@ -119,6 +119,17 @@ profile 的 `package.json` 需要把两个本地包加入依赖与 `dsh.profile.
 
 </details>
 
+### 可选：飞书 / QQ 消息（IM 中转桥）
+
+要把飞书或 QQ 里的消息交给 THE WORLD 的主 agent（用她自己的会话回信），装官方的实验性 IM bundle，再打开本仓库 Host 侧的 `imBridge`：
+
+```bash
+dsh plugin --profile <name> add @deepseek-ai/dsh-im-bundle@0.3.0-rc.4
+# 确认 profile 的 package.json 的 dsh.profile.bundles 里也有 @deepseek-ai/dsh-im-bundle
+```
+
+重启后侧栏出现「机器人」页，扫码建一个飞书/QQ 机器人并把 `access.chats` / `access.users` 设成**只放主人**（不要配 `dispatch`）。然后在世界根写 `im-bindings.json`（或 `POST /dsh-zawaluduo/im-bridge`）把 `chatKey → world/agent + users` 绑定上、`enabled: true` 打开总开关。只有该世界的 `primaryAgent` 会被路由；第一次不知道 chatKey 时，`GET /dsh-zawaluduo/im-bridge` 的 `unmatched` 会告诉你。细节、幂等账本、失败口径见 [41 · IM 中转桥](docs/41-IM中转桥.md)。
+
 ### 3. 第一次运行
 
 按这个顺序操作，避免新居民第一次醒来时网关还没启动：
@@ -161,10 +172,11 @@ profile 的 `package.json` 需要把两个本地包加入依赖与 `dsh.profile.
 
 ## 当前状态
 
-截至 **2026-12-17**：
+截至 **2026-12-19**：
 
 - 核心世界引擎、控制台、权限网关、记忆/观察者/编年史、经济与承诺、MCP、朋友圈 M1、只读窗户均已实现。
-- 本地自动化基线为 **717/717 单测**（2026-12-18 本地重跑）；VM 最近一次完整证据仍是 2026-12-16 的 **709/709**；VM 七步套件通过（含真实停/起网关负例、只读路由探针与安全面）。
+- 本地自动化基线为 **747/747 单测**（2026-12-19，含 IM 中转桥 23 例）；VM 最近一次完整证据仍是 2026-12-16 的 **709/709**；VM 七步套件通过（含真实停/起网关负例、只读路由探针与安全面）。
+- **IM 中转桥**（2026-12-19）：VM 已装 `@deepseek-ai/dsh-im-bundle@0.3.0-rc.4`，`im-bridge` 已挂上；机器人建好前 `bots/sources` 为空。见 [41](docs/41-IM中转桥.md)。
 - 已在真实浏览器中打开 **THE WORLD** 控制台并核对世界总览、成员、世界内容与页签。
 - 发布：**GitHub 源码可用；npm 尚未发布**。控制台包名 `dsh-zawaluduo-console`、居民工具包名 `dsh-zawaluduo-agent`，版本均为 `0.1.0`。
 - **第一版范围（2026-12-17 收窄）：** 聚焦已经落地并验证的核心世界、控制台、权限网关、记忆/观察者、经济基础与自动化验收（45 项已完成）。投诉/仲裁等治理扩展、报价/就业等经济社会闭环、朋友圈 M2/M3、浏览器像素验收、手工回归、世界模型选择与提示词呈现整理均标为**后续待定**，不阻塞第一版；机器 Broker/OS 隔离仍是后续机器层设计。

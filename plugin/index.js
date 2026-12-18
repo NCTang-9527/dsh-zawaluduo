@@ -108,6 +108,8 @@ import {
     transcriptDir as layoutTranscriptDir,
     transcriptFile as layoutTranscriptFile,
     watchDir as layoutWatchDir,
+    imBridgeConfigFile as layoutImBridgeConfigFile,
+    imBridgeStateFile as layoutImBridgeStateFile,
     homesDirOf as layoutHomesDir,
     logDir as layoutLogDir,
     postsFile as layoutPostsFile,
@@ -140,6 +142,10 @@ import { appendSay, readSays, renderSaysForDiary } from './lib/says.mjs';
 import { rotationDue, rotatedMeta, shouldCompactAfterSummary, shouldQueueRotation, shouldRotateSession } from './lib/session-rotate.mjs';
 import { archiveReportName, selectArchivable } from './lib/session-archive.mjs';
 import { chooseModel, pickModelSelection } from './lib/models.mjs';
+import {
+    createImBridgeRuntime, imReplyOperationId, normalizeImBridgeConfig, normalizeImBridgeState,
+    parseImBridgeConfigText, summarizeImBridgeRecord, applyImBridgeAction,
+} from './lib/im-bridge.mjs';
 
 /**
  * DSH 0.3.0 / Cordis 4.2：访问服务属性（connection.admit 内部读 connection.authentication）必须先声明注入，
@@ -4177,7 +4183,23 @@ async function runUserTurn(ctx, world, agent, text, options = {}) {
     // T29：跨会话失忆最明显的地方就是「主人第一句问昨天」。记忆块贴在对话回合前面，
     // 和行动钟同一条路（拼唤醒消息），但**只在不重复时才贴**。
     const memoryBlock = memoryBlockForWake(world, agent, session);
-    const wake = await wakeAgent(ctx, session.id, [memoryBlock, prompt].filter(Boolean).join('\n\n\n'), options.waitMs ?? 0);
+    const wakeText = [memoryBlock, prompt].filter(Boolean).join('\n\n\n');
+    // IM 桥要认领「这一轮」：detail 里给足 sessionId / 唤醒前的 seq / 实际写进去的 prompt。
+    // 平时（/agent-say）不带 detail，返回形状保持不变。
+    let detail;
+    if (options.detail) {
+        let beforeSeq;
+        try {
+            const live = ctx.get?.('sessions')?.get?.(session.id);
+            if (typeof live?.seq === 'number')
+                beforeSeq = live.seq;
+            else if (typeof live?.snapshotEvents === 'function')
+                beforeSeq = live.snapshotEvents().length;
+        }
+        catch { /* 取不到就让桥判 NO_TURN_DETAIL，别瞎猜 */ }
+        detail = { sessionId: session.id, beforeSeq, prompt: wakeText };
+    }
+    const wake = await wakeAgent(ctx, session.id, wakeText, options.waitMs ?? 0);
     // 主人说话也算「她活着」——不然聊到半夜，第二天早上会被判成雾。
     if (wake && wake.ok) {
         markSeen(world, agent, 'user');
@@ -4191,6 +4213,7 @@ async function runUserTurn(ctx, world, agent, text, options = {}) {
         agent,
         turnKind: 'user',
         wake: wake && wake.error,
+        ...(detail || {}),
     };
 }
 /** 到点跑一轮；时间或开关改了，下一轮循环自动生效。 */
@@ -4732,6 +4755,225 @@ async function sessionStatus(ctx, home, meta) {
     }
 }
 
+// ---------- IM 中转桥（可选；没有安装 @deepseek-ai/dsh-im-bundle 时整段不生效） ----------
+
+/** 挂在 `ctx.inject(['im'])` 的作用域里；下次注入回调再赋值。 */
+let imBridgeRuntime = null;
+let imBridgeAttached = false;
+let imBridgeLastError;
+
+function readImBridgeConfig() {
+    const root = baseRoot();
+    if (!root)
+        return normalizeImBridgeConfig(undefined);
+    try {
+        return parseImBridgeConfigText(readFileSync(layoutImBridgeConfigFile(root), 'utf8'));
+    }
+    catch {
+        return normalizeImBridgeConfig(undefined);
+    }
+}
+
+/** 读原始配置对象（管理动作要基于它）；没有文件 / 读坏就是 undefined。 */
+function readImBridgeConfigRaw() {
+    const root = baseRoot();
+    if (!root)
+        return undefined;
+    try {
+        return JSON.parse(stripBom(readFileSync(layoutImBridgeConfigFile(root), 'utf8')));
+    }
+    catch {
+        return undefined;
+    }
+}
+
+function readImBridgeState() {
+    const root = baseRoot();
+    if (!root)
+        return normalizeImBridgeState(undefined);
+    return normalizeImBridgeState(readJson(layoutImBridgeStateFile(root)));
+}
+
+function writeImBridgeState(state) {
+    const root = baseRoot();
+    if (!root)
+        return;
+    writeFileAtomic(layoutImBridgeStateFile(root), JSON.stringify(state, null, 2) + '\n');
+}
+
+/** 这条绑定现在能不能走：世界在、角色在、且是世界配置的 primaryAgent。 */
+function imBridgeResolveTarget(world, agent) {
+    if (!baseRoot())
+        return { ok: false, reason: 'CONFIG_REQUIRED' };
+    if (!listWorlds().includes(world))
+        return { ok: false, reason: 'no-world' };
+    if (!listAgents(world).some((item) => item.id === agent))
+        return { ok: false, reason: 'no-agent' };
+    const primary = primaryAgentOfWorld(world);
+    if (!primary)
+        return { ok: false, reason: 'no-primary-agent' };
+    if (primary !== agent)
+        return { ok: false, reason: 'not-primary' };
+    return { ok: true };
+}
+
+function imBridgeSnapshotEvents(sessionId) {
+    try {
+        const session = ctxRefForLog?.get?.('sessions')?.get?.(sessionId);
+        if (!session)
+            return undefined;
+        if (typeof session.snapshotEvents === 'function')
+            return session.snapshotEvents();
+        if (Array.isArray(session.events))
+            return session.events;
+    }
+    catch { /* 读不到就当这一轮还没出来 */ }
+    return undefined;
+}
+
+/**
+ * 发一封回信：优先带 quote（飞书里就是「回复这条消息」），操作号按 message.key 固定。
+ * quote 的消息已过期（im_messages 有保留期）时，退回不带 quote 的版本；两个操作号都稳定，重试可去重。
+ */
+async function imBridgeSendReply({ messageKey, chatKey, text, thread }) {
+    const im = ctxRefForLog?.get?.('im');
+    if (!im || typeof im.send !== 'function')
+        return { status: 'failed', error: 'im-unavailable' };
+    const operationId = imReplyOperationId(messageKey);
+    const threaded = typeof thread === 'string' && thread ? { thread } : {};
+    try {
+        return await im.send(chatKey, text, { operationId, quote: messageKey, ...threaded });
+    }
+    catch (error) {
+        const message = String(error?.message || error);
+        try {
+            return await im.send(chatKey, text, { operationId: operationId + ':plain', ...threaded });
+        }
+        catch (second) {
+            return { status: 'failed', error: `${message} / ${String(second?.message || second)}` };
+        }
+    }
+}
+
+function imBridgeSummary() {
+    try {
+        const im = ctxRefForLog?.get?.('im');
+        if (!im || typeof im.status !== 'function')
+            return undefined;
+        const status = im.status();
+        let platforms = [];
+        try {
+            const connector = ctxRefForLog?.get?.('imConnector');
+            if (connector && typeof connector.platforms === 'function')
+                platforms = connector.platforms() || [];
+        }
+        catch { /* connector 没挂就等于没平台 */ }
+        return {
+            platforms,
+            bots: (status.bots || []).map((bot) => ({ id: bot.id, platform: bot.platform, sid: bot.sid, status: bot.status })),
+            sources: (status.sources || []).map((source) => ({
+                id: source.id, bot: source.bot, chats: (source.chats || []).length, users: (source.users || []).length,
+                writable: Boolean(source.writable), dispatch: Boolean(source.dispatch),
+            })),
+            pendingDeliveries: status.pendingDeliveries ?? 0,
+            pendingMessages: status.pendingMessages ?? 0,
+            recent: (status.recent || []).slice(-10).map((row) => ({
+                key: row.key, outcome: row.outcome && row.outcome.kind, at: row.at,
+            })),
+        };
+    }
+    catch {
+        return undefined;
+    }
+}
+
+/** GET /im-bridge 的 payload；没有 im 服务也回 200，好让控制台说清「没装/没开」。 */
+function buildImBridgeStatus() {
+    const config = readImBridgeConfig();
+    const state = readImBridgeState();
+    const entries = Object.entries(state.messages || {})
+        .sort((a, b) => (Number(b[1].updatedAt ?? b[1].at) || 0) - (Number(a[1].updatedAt ?? a[1].at) || 0));
+    const recent = entries.slice(0, 10).map(([key, record]) => summarizeImBridgeRecord(key, record));
+    return {
+        ok: true,
+        available: Boolean(imBridgeAttached),
+        enabled: config.enabled === true,
+        replyTimeoutMs: config.replyTimeoutMs,
+        configFile: baseRoot() ? layoutImBridgeConfigFile(baseRoot()) : null,
+        bindings: config.bindings.map((binding) => {
+            const target = imBridgeResolveTarget(binding.world, binding.agent);
+            return { ...binding, valid: target.ok, reason: target.reason };
+        }),
+        errors: config.errors,
+        pending: entries
+            .filter(([, record]) => record.status === 'started')
+            .map(([key, record]) => summarizeImBridgeRecord(key, record)),
+        recent,
+        unmatched: Array.isArray(state.unmatched) ? state.unmatched : [],
+        im: imBridgeSummary(),
+        lastError: imBridgeLastError || undefined,
+    };
+}
+
+/** 在 apply() 里调一次：等 `im` 服务出现再挂 waterfall 监听；没装 bundle 时什么都不做。 */
+function initImBridge(ctx) {
+    try {
+        if (typeof ctx.inject !== 'function')
+            return;
+        ctx.inject(['im'], (scoped) => {
+            try {
+                const runtime = createImBridgeRuntime({
+                    readConfig: readImBridgeConfig,
+                    readState: readImBridgeState,
+                    writeState: writeImBridgeState,
+                    log: (level, text) => {
+                        try {
+                            const logger = ctx.logger || ctxRefForLog?.logger;
+                            if (level === 'warn')
+                                logger?.warn?.(text);
+                            else
+                                logger?.info?.(text);
+                        }
+                        catch { /* 日志都没有就算了 */ }
+                    },
+                    resolveTarget: imBridgeResolveTarget,
+                    runUserTurn: (world, agent, text, options) => runUserTurn(ctx, world, agent, text, options),
+                    snapshotEvents: imBridgeSnapshotEvents,
+                    sendReply: imBridgeSendReply,
+                });
+                imBridgeRuntime = runtime;
+                imBridgeAttached = true;
+                imBridgeLastError = undefined;
+                scoped.on('im/message', async (event, next) => {
+                    try {
+                        const outcome = await runtime.handleMessage(event);
+                        if (outcome)
+                            return outcome;
+                        return await next();
+                    }
+                    catch (error) {
+                        imBridgeLastError = String(error?.message || error);
+                        try { ctx.logger?.warn?.(`dsh-zawaluduo: im-bridge 处理消息失败：${imBridgeLastError}`); }
+                        catch { /* 没有 logger 也要把它吞掉：再抛会被 im 当成待重试 */ }
+                        return { kind: 'handled', by: 'zawaluduo' };
+                    }
+                });
+                ctx.logger?.info?.(`dsh-zawaluduo: im-bridge 已挂上（${readImBridgeConfig().bindings.length} 条绑定）`);
+            }
+            catch (error) {
+                imBridgeLastError = String(error?.message || error);
+                try { ctx.logger?.warn?.(`dsh-zawaluduo: im-bridge 没挂上：${imBridgeLastError}`); }
+                catch { /* ignore */ }
+            }
+        });
+    }
+    catch (error) {
+        imBridgeLastError = String(error?.message || error);
+        try { ctx.logger?.warn?.(`dsh-zawaluduo: im-bridge 注册失败：${imBridgeLastError}`); }
+        catch { /* ignore */ }
+    }
+}
+
 export function apply(ctx) {
     ctxRefForLog = ctx;
     // 跟踪会话运行状态，给控制台的启停按钮用
@@ -4971,6 +5213,46 @@ export function apply(ctx) {
                 // 除 /health 外一律要 DSH 会话（浏览器 cookie 或 API cookie）
                 if (!authorizeRequest(ctx, req, res))
                     return;
+                // IM 中转桥：查状态 / 管理绑定（和别的控制台路由一样，cookie 才进得来）。
+                if (path === '/im-bridge' && method === 'GET') {
+                    sendJson(res, 200, buildImBridgeStatus());
+                    return;
+                }
+                if (path === '/im-bridge' && method === 'POST') {
+                    if (!baseRoot()) {
+                        sendJson(res, 409, { error: 'CONFIG_REQUIRED' });
+                        return;
+                    }
+                    let body;
+                    try {
+                        body = await readBody(req);
+                    }
+                    catch {
+                        sendJson(res, 400, { error: 'BAD_JSON' });
+                        return;
+                    }
+                    if (body && body.action === 'bind') {
+                        const check = imBridgeResolveTarget(body.world, body.agent);
+                        if (!check.ok) {
+                            sendJson(res, 409, { error: 'BAD_BINDING', message: `这个 world/agent 不能当对外主 agent：${check.reason}` });
+                            return;
+                        }
+                    }
+                    const result = applyImBridgeAction(readImBridgeConfigRaw(), body);
+                    if (!result.ok) {
+                        sendJson(res, 400, { error: 'BAD_IM_BRIDGE_ACTION', message: result.error });
+                        return;
+                    }
+                    try {
+                        writeFileAtomic(layoutImBridgeConfigFile(baseRoot()), JSON.stringify(result.config, null, 2) + '\n');
+                    }
+                    catch (error) {
+                        sendJson(res, 500, { error: 'WRITE_FAILED', message: String(error && error.message || error) });
+                        return;
+                    }
+                    sendJson(res, 200, { ok: true, config: result.config });
+                    return;
+                }
                 if (path === '/browse/mkdir' && method === 'POST') {
                     let body;
                     try {
@@ -5704,4 +5986,6 @@ export function apply(ctx) {
         }
         ctx.logger?.info?.(`dsh-zawaluduo: serving ${PREFIX} from ${baseRoot()}`);
     });
+    // 可选：IM 中转桥。没有装 @deepseek-ai/dsh-im-bundle（没有 im 服务）时 inject 永远不回调，其他功能照常。
+    initImBridge(ctx);
 }

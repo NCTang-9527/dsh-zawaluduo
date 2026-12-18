@@ -97,11 +97,23 @@ export const ROOT_FILE = Object.freeze({
     gateway: 'gateway.json',
     /** 朋友圈配置。 */
     moments: 'moments.json',
+    /** IM 中转桥：聊天 ↔ 世界/角色绑定（人手动配置，插件只读）。 */
+    imBindings: 'im-bindings.json',
 });
 
 /** 根级设置：`<root>/settings.json`。 */
 export function rootSettingsFile(root) {
     return join(assertRoot(root), ROOT_FILE.settings);
+}
+
+/** IM 中转桥绑定：`<root>/im-bindings.json`（剪贴板/运维手动改的根级配置文件）。 */
+export function imBridgeConfigFile(root) {
+    return join(assertRoot(root), ROOT_FILE.imBindings);
+}
+
+/** IM 中转桥的幂等账本与最近结果：`<root>/data/im-bridge.json`。 */
+export function imBridgeStateFile(root) {
+    return join(dataDir(root), 'im-bridge.json');
 }
 
 /** 根级 `data/` 目录（世界之外的数据）。 */
@@ -574,6 +586,7 @@ export const LAYOUT_EXPORTS = Object.freeze([
     'rootSettingsFile', 'dataDir', 'dataFile', 'usageFile', 'spendFile', 'legacySlotsFile', 'sessionArchiveDir', 'faultsFile', 'watchSpendFile',
     'auditDir', 'auditFile', 'runDir', 'runFile', 'logDir', 'serviceLogFile',
     'trashDir', 'trashEntry', 'backupDir', 'rootConfigFile',
+    'imBridgeConfigFile', 'imBridgeStateFile',
     'worldsDir', 'worldDir', 'worldMetaFile', 'homesDirOf', 'homeDir', 'homeFile',
     'workspaceDir', 'diaryFile', 'postsFile', 'speechFile', 'turnSummaryDir', 'turnSummaryFile',
     'transcriptDir', 'transcriptFile', 'outboxDir', 'outboxFile',

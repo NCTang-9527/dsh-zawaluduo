@@ -52,6 +52,7 @@ export const READ_POSTS = [];
  */
 export const READ_ROUTES = [
     { path: '/health' },
+    { path: '/im-bridge' },
     { path: '/worlds' },
     { path: '/world', params: undefined },
     { path: '/roster', params: 'world={WORLD}' },

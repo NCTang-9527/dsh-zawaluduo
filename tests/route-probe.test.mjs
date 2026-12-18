@@ -22,9 +22,9 @@ test('T57 死路由清理：READ_ROUTES 不再列 /settings、/spend、/usage', 
     assert.ok(probed.has('/map') && probed.has('/roster') && probed.has('/chronicle/ref'));
 });
 
-test('T57 staticCheck：真实源码 48 个路由，全部有去处（只读探针或千万别打）', () => {
+test('T57 staticCheck：真实源码 49 个路由，全部有去处（只读探针或千万别打）', () => {
     const result = staticCheck();
-    assert.equal(result.declared.length, 48);
+    assert.equal(result.declared.length, 49);
     assert.deepEqual(result.missing, []);
     for (const path of ['/health', '/world', '/map', '/economy', '/roster', '/agents', '/services'])
         assert.ok(result.declared.includes(path), `${path} 应在源码声明中`);
@@ -51,14 +51,14 @@ test('T57 fillParams：WORLD / FIRST_ID 替换并 URL 编码，其他原样', ()
 
 test('T57 路由清单：只读探针不含写 POST，READ_POSTS 当前为空', () => {
     assert.deepEqual(READ_POSTS, []);
-    assert.equal(READ_ROUTES.length, 25);
+    assert.equal(READ_ROUTES.length, 26);
     assert.ok(READ_ROUTES.every((route) => typeof route.path === 'string' && route.path.startsWith('/')));
 });
 
-test('T57 plugin/routes.mjs：48 条清单与源码声明完全一致，没有多也没有少', () => {
+test('T57 plugin/routes.mjs：49 条清单与源码声明完全一致，没有多也没有少', () => {
     const { declared, unregistered, stale } = staticCheck();
     assert.equal(ROUTE_PREFIX, '/dsh-zawaluduo');
-    assert.equal(ROUTE_PATHS.length, 48);
+    assert.equal(ROUTE_PATHS.length, 49);
     assert.deepEqual([...ROUTE_PATHS].sort(), declared);
     assert.deepEqual(unregistered, []);
     assert.deepEqual(stale, []);
@@ -74,8 +74,8 @@ test('T57 staticCheck：源码出现未登记 routes.mjs 的新路径会报 unre
     assert.ok(result.stale.length > 0, '源码里没有的已登记路径会报 stale');
 });
 
-test('T57 routes.mjs 方法契约：48 条路径每条都有非空大写方法，清单与路径一一对应', () => {
-    assert.equal(Object.keys(ROUTE_METHODS).length, 48);
+test('T57 routes.mjs 方法契约：49 条路径每条都有非空大写方法，清单与路径一一对应', () => {
+    assert.equal(Object.keys(ROUTE_METHODS).length, 49);
     assert.deepEqual(Object.keys(ROUTE_METHODS).sort(), [...ROUTE_PATHS].sort());
     for (const path of ROUTE_PATHS) {
         const methods = ROUTE_METHODS[path];

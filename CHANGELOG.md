@@ -2,6 +2,12 @@
 
 本项目三个包（根 `dsh-zawaluduo` 工作区、`dsh-zawaluduo-console`、`dsh-zawaluduo-agent`）同号。每个版本一行，详细变更见各版本对应的项目文档与提交记录。
 
+## Unreleased — 2026-12-18 / 2026-12-19（尚未发布）
+
+- **DSH 0.3.0-rc.4 兼容**：engines 放开到 `<0.4.0-0`；`connection`/`connection.authentication` 注入与 `/health` anonymous；async sessionController.list、扁平 cwd、数字 updatedAt；workspaceRegistry 归档；permissionPresets.catalog/resolve；sessions.create 用 `sessions.get()` 取活 Session。
+- **T71 新建角色带人设**：`POST /agents` / `POST /worlds` 可带 `fields`/`prompt`，在建会话与唤醒前写 persona.json/persona.md/who.md/prompt.md；新建角色改成单独一屏。
+- **IM 中转桥（可选）**：官方 `@deepseek-ai/dsh-im-bundle` 的 `im/message` → 本仓 Host `imBridge` → 现有 `runUserTurn`（user 回合、AP=0、主 agent 限定）→ 取本轮最后一段 assistant 文本发回聊天。`im-bindings.json`（chatKey→world/agent/users 白名单）+ `data/im-bridge.json`（message.key 幂等账本）+ 稳定 operationId 回执；`GET/POST /dsh-zawaluduo/im-bridge`。本地 747/747 单测、49 路由；VM 已装 im-bundle rc.4 且 `available:true`。详见 [docs/41](docs/41-IM中转桥.md)。
+
 ## Unreleased — 2026-12-16 / 2026-12-17（尚未发布）
 
 - **T57 完成**：59/59 条控制台路由条件分支抽为注入依赖 helper 并由 index 调用；`console-routes` 130 例，真实网关 HTTP、审计、E2E、UI 契约与 VM 复验齐全。
