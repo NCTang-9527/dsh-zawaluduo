@@ -142,6 +142,7 @@ import { appendSay, readSays, renderSaysForDiary } from './lib/says.mjs';
 import { rotationDue, rotatedMeta, shouldCompactAfterSummary, shouldQueueRotation, shouldRotateSession } from './lib/session-rotate.mjs';
 import { archiveReportName, selectArchivable } from './lib/session-archive.mjs';
 import { chooseModel, pickModelSelection } from './lib/models.mjs';
+import { wakeSourceFor, userTurnContextSource } from './lib/wake-source.mjs';
 import {
     createImBridgeRuntime, imReplyOperationId, normalizeImBridgeConfig, normalizeImBridgeState,
     parseImBridgeConfigText, summarizeImBridgeRecord, applyImBridgeAction, serializeImBridgeConfig,
@@ -1221,11 +1222,12 @@ async function runChronicleLocked(ctx, world, { day, force = false } = {}) {
 
         const input = buildInput({ day: target, people: listAgents(world), events, turns });
         const prompt = chroniclePrompt(target, input);
-        let wake = await wakeAgent(ctx, watch.sessionId, prompt, 0);
+        const chronicleSource = wakeSourceFor('chronicle', '观察者编年史');
+        let wake = await wakeAgent(ctx, watch.sessionId, prompt, 0, undefined, chronicleSource);
         if (!wake?.ok) {
             // 失败重试一次（D-63）。观察者可能刚好在忙上一件事。
             await new Promise((done) => setTimeout(done, 3000));
-            wake = await wakeAgent(ctx, watch.sessionId, prompt, 0);
+            wake = await wakeAgent(ctx, watch.sessionId, prompt, 0, undefined, chronicleSource);
         }
         if (!wake?.ok) {
             recordFault(root, { key: 'chronicle:write', text: `${world}/${target}: 叫不醒观察者（${wake?.error ?? 'wake-failed'}）` });
@@ -1715,11 +1717,13 @@ async function createAgentSession(ctx, home, name, presetId = 'zawaluduo', model
 }
 
 /** 和 dsh-llm 的 createUserMessage 等价：带 id、role、source、content，并冻结 */
-function makeUserMessage(text) {
+function makeUserMessage(text, source) {
     const message = {
         id: randomBytes(16).toString('hex'),
         role: 'user',
-        source: { kind: 'user' },
+        // 默认是真人（气泡）。自动回合传 {kind:'schedule',...} → DSH Chat 画成默认收起的「自动化任务」通知行；
+        // 完整模型可见正文一个字不改（content 还是传进来的 text）。
+        source: source && typeof source === 'object' && typeof source.kind === 'string' ? source : { kind: 'user' },
         content: [{ type: 'text', text }],
     };
     const freeze = (value) => {
@@ -2365,7 +2369,7 @@ async function runClockLocked(ctx, options, settings, day) {
             const text = lines.join('\n\n');
             let lastError;
             try {
-                const wake = await wakeAgent(ctx, status.id, text, 0, 'summary');
+                const wake = await wakeAgent(ctx, status.id, text, 0, 'summary', wakeSourceFor('summary', `${meta.name || item.id} · 日结`));
                 lastError = wake && wake.ok ? undefined : ((wake && wake.error) ?? 'wake-failed');
                 const closed = await waitTurnClosed(world, item.id, TURN_TIMEOUT_MS);
                 recordEntry(baseRoot(), world, slotKey, item.id, lastError
@@ -2568,6 +2572,15 @@ async function applyPendingRotations(ctx, world, options = {}) {
             });
             delete next.pendingRotation;
             writeFileAtomic(layoutHomeFile(baseRoot(), world, item.id, 'agent.json'), JSON.stringify(next, null, 2) + '\n');
+            // 自动回合的 source 不再是 user（Chat 里会是「自动化任务」通知行），session-title 的自动取名
+            // 只会看 source.kind==='user' 的第一条。所以轮换出来的新会话在这里直接给自己起个名。
+            try {
+                const liveSession = ctx.get?.('sessions')?.get?.(fresh.sessionId);
+                const title = ctx.get?.('sessionTitle');
+                if (liveSession && typeof title?.rename === 'function')
+                    title.rename(liveSession, `${item.name || item.id} · ${String(day).slice(5)}`);
+            }
+            catch { /* 取不到名不影响轮换 */ }
             out.push({ agent: item.id, ok: true, sessionId: fresh.sessionId, previous: meta.sessionId ?? null });
             try {
                 ctx.logger?.info?.(`dsh-zawaluduo: ${item.id} 的会话已轮换（${String(meta.sessionId).slice(0, 18)}… → ${String(fresh.sessionId).slice(0, 18)}…）`);
@@ -3746,7 +3759,7 @@ function dayFactsBlock(world, agent, { includeEncounters = true } = {}) {
 }
 
 /**
- * 主人说话的回合提示词。
+ * 主人说话的回合提示词（拆成「上下文」+「来信原文」两条消息）。
  *
  * 和 `turnPrompt` 是**两份东西**，不是加个参数：定时回合要背位置/AP/资源/邻居/工具说明
  * 一大套（约 500 token），对话回合只需要「你在哪 + 主人说了什么 + 这一轮不能动」。
@@ -3754,6 +3767,12 @@ function dayFactsBlock(world, agent, { includeEncounters = true } = {}) {
  *
  * 为什么不能动世界：不然「多聊两句」就是免费行动力，回合制的稀缺性归零。
  * 引擎那边也拦（`USER_TURN`），这里是提前告诉她，免得她白试一次。
+ *
+ * 为什么要拆成两条：以前 `信上写：「${text}」` 连同时间/状态/上一轮/未读全是**一条**
+ * source.kind='user' 的消息，DSH Chat 就把整段几千字画成一个大气泡（T70 的「会话美化」）。
+ * 现在 context（时间/状态/规则）用非 user source 的 `agent.inject` 走默认收起的上下文行；
+ * 紧接着的 user 消息只有来信原文 `text`，Chat 里就是一个正常大小的气泡。
+ * 模型看到的正文没有删减，只是换成了相邻两条消息。
  */
 function userTurnPrompt(world, agent, text, turn) {
     const map = readJsonSafe(worldPath(world, 'map.json')) ?? { places: [] };
@@ -3782,7 +3801,7 @@ function userTurnPrompt(world, agent, text, turn) {
     if (previousTurn)
         lines.push(previousTurn);
     lines.push('');
-    lines.push(`信上写：「${text}」`);
+    lines.push('下面那条消息就是城主这次寄来的信——信上写的原文，一字未改。');
     lines.push('');
     // 「信」不是修辞：城主不在这个世界里（world.md 的城主段就是这么写的），
     // 所以这里不能说「他跟你说话」，否则又变成两层提示词打架。
@@ -3793,7 +3812,7 @@ function userTurnPrompt(world, agent, text, turn) {
         for (const message of unread.slice(-UNREAD_LIMIT))
             lines.push(`- ${message.from}：${String(message.text ?? '').slice(0, 80)}`);
     }    lines.push('直接写回信，不用汇报、不用结束回合。');
-    return lines.join('\n');
+    return { context: lines.join('\n'), human: text };
 }
 /**
  * 把回合文件收尾（已有 closedAt 就不动）。
@@ -4053,6 +4072,9 @@ async function runSlotLocked(ctx, slot, options = {}) {
             if (over && slot === schedule.times[schedule.times.length - 1])
                 lines.push(`今天一共花掉约 ¥${spend.yuan.toFixed(2)}，超过额度，后面省着点。`);
             const text = [memoryBlock, lines.join('\n\n')].filter(Boolean).join('\n\n\n');
+            // 自动回合走 DSH 的「自动化任务」通知样式（默认收起）；手动小钟是另一个来源，别冒充定时任务。
+            // content 一个字都不少——只改 source.kind，模型可见提示词不变。
+            const source = wakeSourceFor(isManual ? 'manual' : 'slot', `${item.name || item.agent} · ${slot}${isManual ? ' · 手动' : ''}`);
             let attempts = 0;
             let closed = false;
             let lastError;
@@ -4067,7 +4089,7 @@ async function runSlotLocked(ctx, slot, options = {}) {
             for (;;) {
                 attempts += 1;
                 try {
-                    const wake = await wakeAgent(ctx, session.id, text, 0);
+                    const wake = await wakeAgent(ctx, session.id, text, 0, isManual ? 'manual' : 'slot', source);
                     const woke = Boolean(wake && wake.ok);
                     lastError = woke ? undefined : ((wake && wake.error) ?? 'wake-failed');
                     if (woke) {
@@ -4184,7 +4206,9 @@ async function runUserTurn(ctx, world, agent, text, options = {}) {
     // T29：跨会话失忆最明显的地方就是「主人第一句问昨天」。记忆块贴在对话回合前面，
     // 和行动钟同一条路（拼唤醒消息），但**只在不重复时才贴**。
     const memoryBlock = memoryBlockForWake(world, agent, session);
-    const wakeText = [memoryBlock, prompt].filter(Boolean).join('\n\n\n');
+    // 模型可见的上下文（时间/状态/上一轮/规则）走非 user source 的 context；
+    // 真正的人类原文 text 单独作为 user 消息 → Chat 只显示人来信那个短气泡。
+    const contextText = [memoryBlock, prompt.context].filter(Boolean).join('\n\n\n');
     // IM 桥要认领「这一轮」：detail 里给足 sessionId / 唤醒前的 seq / 实际写进去的 prompt。
     // 平时（/agent-say）不带 detail，返回形状保持不变。
     let detail;
@@ -4198,9 +4222,9 @@ async function runUserTurn(ctx, world, agent, text, options = {}) {
                 beforeSeq = live.snapshotEvents().length;
         }
         catch { /* 取不到就让桥判 NO_TURN_DETAIL，别瞎猜 */ }
-        detail = { sessionId: session.id, beforeSeq, prompt: wakeText };
+        detail = { sessionId: session.id, beforeSeq, prompt: text, context: contextText };
     }
-    const wake = await wakeAgent(ctx, session.id, wakeText, options.waitMs ?? 0);
+    const wake = await wakeAgent(ctx, session.id, contextText, options.waitMs ?? 0, undefined, userTurnContextSource(text), text);
     // 主人说话也算「她活着」——不然聊到半夜，第二天早上会被判成雾。
     if (wake && wake.ok) {
         markSeen(world, agent, 'user');
@@ -4362,7 +4386,7 @@ async function probeGateway(token, { timeoutMs = 1000, attempts = 2 } = {}) {
     return { ok: false, error: 'GATEWAY_DOWN' };
 }
 /** 唤醒一次：发消息并观察这个会话接下来 8 秒内的事件，把真相记下来 */
-async function wakeAgent(ctx, sessionId, text, waitMs = 8000, kind) {
+async function wakeAgent(ctx, sessionId, text, waitMs = 8000, kind, source, humanText) {
     if (!sessionId)
         return { ok: false, error: 'no-session' };
     // 故障注入：测试死信链用（见 faultEnabled 的说明），默认永远不生效
@@ -4434,7 +4458,19 @@ async function wakeAgent(ctx, sessionId, text, waitMs = 8000, kind) {
                 error = blocked;
             }
             else {
-                agent.followup(makeUserMessage(text));
+                if (typeof humanText === 'string' && typeof agent.inject === 'function') {
+                    // 拆成两条：上下文（非 user source，默认收起的上下文行）+ 原文（user，小气泡）。
+                    // 两条都在同一个 pre-step 被领取，模型读到的顺序 = context → 原文。
+                    agent.inject(makeUserMessage(text, source));
+                    agent.followup(makeUserMessage(humanText));
+                }
+                else if (typeof humanText === 'string') {
+                    // 很老的 DSH 没有 inject：退回一条合并消息，别丢上下文。
+                    agent.followup(makeUserMessage(`${text}\n\n${humanText}`, source));
+                }
+                else {
+                    agent.followup(makeUserMessage(text, source));
+                }
                 via = 'followup';
                 if (watch) {
                     const timer = setTimeout(() => finish(), Math.max(1000, waitMs));

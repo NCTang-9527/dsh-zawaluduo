@@ -7,7 +7,8 @@
 - **DSH 0.3.0-rc.4 兼容**：engines 放开到 `<0.4.0-0`；`connection`/`connection.authentication` 注入与 `/health` anonymous；async sessionController.list、扁平 cwd、数字 updatedAt；workspaceRegistry 归档；permissionPresets.catalog/resolve；sessions.create 用 `sessions.get()` 取活 Session。
 - **T71 新建角色带人设**：`POST /agents` / `POST /worlds` 可带 `fields`/`prompt`，在建会话与唤醒前写 persona.json/persona.md/who.md/prompt.md；新建角色改成单独一屏。
 - **IM 中转桥（可选）**：官方 `@deepseek-ai/dsh-im-bundle` 的 `im/message` → 本仓 Host `imBridge` → 现有 `runUserTurn`（user 回合、AP=0、主 agent 限定）→ 取本轮最后一段 assistant 文本发回聊天。`im-bindings.json`（chatKey→world/agent/users 白名单）+ `data/im-bridge.json`（message.key 幂等账本）+ 稳定 operationId 回执；`GET/POST /dsh-zawaluduo/im-bridge`。
-- **IM 一键配置**：控制台「运行」页新增「对外消息 · IM 中转桥」卡，点「一键配置」（`POST /im-bridge {action:"auto",world}`）→ 把已建 bot 的 access 收成只有 owner、去掉官方 dispatch、开桥并设 `autoBind` 到本世界 primaryAgent；主人给机器人发第一条私聊就自动绑定并回信（群聊不自动绑）。**控制台切换世界后会自动静默 `auto` 过去**，只迁移 `auto:true` 的自动绑定、不碰手工 bind；**会话轮换不受影响**（绑定从不存 sessionId，每轮从 agent.json 取当前会话）。本地 755/755 单测、49 路由；VM 已装 im-bundle rc.4 并真机跑通一轮 `replied/confirmed`。详见 [docs/41](docs/41-IM中转桥.md)。
+- **IM 一键配置**：控制台「运行」页新增「对外消息 · IM 中转桥」卡，点「一键配置」（`POST /im-bridge {action:"auto",world}`）→ 把已建 bot 的 access 收成只有 owner、去掉官方 dispatch、开桥并设 `autoBind` 到本世界 primaryAgent；主人给机器人发第一条私聊就自动绑定并回信（群聊不自动绑）。**控制台切换世界后会自动静默 `auto` 过去**，只迁移 `auto:true` 的自动绑定、不碰手工 bind；**会话轮换不受影响**（绑定从不存 sessionId，每轮从 agent.json 取当前会话）。本地 762/762 单测、49 路由；VM 已装 im-bundle rc.4 并真机跑通一轮 `replied/confirmed`。详见 [docs/41](docs/41-IM中转桥.md)。
+- **提示词不再当大气泡（会话美化）**：自动回合（slot/summary/chronicle）的 `user/message` 来源改成 `kind:'schedule'` → DSH Chat 画成默认收起的「自动化任务」通知行；真人回合（`/agent-say` / IM）拆成非 user 的 context（`agent.inject`，默认收起的上下文行）+ 只含城主原文的 user 气泡。模型可见正文未删减；`detail.prompt` 改为原文匹配；轮换后 `sessionTitle.rename(name · MM-DD)` 补自动取名。新增 `tests/wake-source.test.mjs` 6 例，本地 762/762。
 
 ## Unreleased — 2026-12-16 / 2026-12-17（尚未发布）
 

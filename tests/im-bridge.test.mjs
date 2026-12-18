@@ -158,6 +158,19 @@ test('findTurnReply：只认我们那条 user/message；取最后一段 assistan
     assert.equal(findTurnReply(null, { beforeSeq: 0, prompt }).state, 'not-started');
 });
 
+test('findTurnReply：美化拆条后 context user/message 在前、人类原文在后，也要认领到原文那条', () => {
+    const events = [
+        { seq: 100, type: 'turn/start', data: { turn: 13 } },
+        { seq: 101, type: 'user/message', data: { source: { kind: 'zawaluduo-context' }, content: [{ type: 'text', text: '【时间】…上下文…' }] } },
+        { seq: 102, type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: '你好，你认识我吗' }] } },
+        { seq: 103, type: 'assistant/message', data: { message: { content: [{ type: 'text', text: '回信。' }] } } },
+        { seq: 104, type: 'turn/end', data: { turn: 13, reason: { kind: 'completed' } } },
+    ];
+    const found = findTurnReply(events, { beforeSeq: 100, prompt: '你好，你认识我吗' });
+    assert.equal(found.state, 'done');
+    assert.equal(found.reply, '回信。');
+});
+
 test('findTurnReply：同 beforeSeq 里先来一个别人的回合，也不能把别人的文本当回信', () => {
     const prompt = '我的唤醒词';
     const events = [
