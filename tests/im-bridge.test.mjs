@@ -309,6 +309,40 @@ test('autoBind：群聊不自动绑定；sender 不是 owner/白名单（allowAu
     assert.equal(h2.getState().unmatched.length, 1);
 });
 
+test('autoBind：QQ 私聊（qq:appId|user:openid，ref.type=direct）也走同一套自动绑定与回信', async () => {
+    const prompt = '城主在 QQ 里问好';
+    const qqUser = '582FA1B29A7D4CF2E6F9119A332ADF7B';
+    const qqChat = `qq:1906746693|user:${qqUser}`;
+    const config = normalizeImBridgeConfig({
+        enabled: true, replyTimeoutMs: 5000,
+        autoBind: { world: 'default', agent: 'jingjing' }, bindings: [],
+    });
+    const h = runtimeHarness({
+        config,
+        runResult: { ok: true, sessionId: 's-1', beforeSeq: 100, prompt },
+        snapshots: doneEvents(prompt),
+        allowAutoBind: async (event) => event.message.sender.id === qqUser,
+        onAutoBind: async () => true,
+    });
+    const event = fakeEvent({
+        message: {
+            key: `qq:1906746693|msg-1`,
+            chat: { key: qqChat, bot: 'qq:1906746693', ref: { id: `user:${qqUser}`, type: 'direct' } },
+            sender: { id: qqUser, self: false },
+            text: prompt,
+        },
+    });
+    assert.deepEqual(await h.runtime.handleMessage(event), { kind: 'handled', by: 'zawaluduo' });
+    assert.equal(h.calls.auto.length, 1);
+    assert.equal(h.calls.auto[0].chatKey, qqChat);
+    assert.equal(h.calls.auto[0].bot, 'qq:1906746693');
+    assert.deepEqual(h.calls.auto[0].users, [qqUser]);
+    assert.equal(h.calls.run.length, 1);
+    assert.equal(h.calls.run[0][2], prompt);
+    assert.equal(h.calls.send.length, 1);
+    assert.equal(h.calls.send[0].chatKey, qqChat);
+});
+
 test('autoBind：onAutoBind 没存成功（写盘失败）→ 当没绑定，next 不叫醒', async () => {
     const config = normalizeImBridgeConfig({
         enabled: true, replyTimeoutMs: 5000,
