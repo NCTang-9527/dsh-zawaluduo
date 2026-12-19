@@ -117,6 +117,9 @@ test('T69：运行页会话健康卡读 /session-health，中断可重连、工�
     assert.ok(block.includes("post('/agent-session', { world, agent: item.agent })"), '复用现有接口');
     const runtime = client.slice(client.indexOf('function WorldRuntime('), client.indexOf('function WorldConfig('));
     assert.ok(runtime.includes('h(RuntimeSessionHealth, { world })'), 'Runtime 页真的挂上了卡片');
+    const config = client.slice(client.indexOf('function WorldConfig('));
+    assert.ok(config.includes("post('/session-health', {"), '设置页保存自动续接');
+    assert.ok(config.includes('自动续接'), '设置页有开关与次数');
 });
 
 test('T52 第 3 步：服务端 POST /map 保存前调用 autoRoads，已有路不覆盖', () => {

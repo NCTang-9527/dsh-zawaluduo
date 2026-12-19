@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import { join } from 'node:path';
 
 import {
-    applyAgentDelete, applyAgentModel, applyBrowseMkdir, applyChroniclePromote, applyClockPost, applyConfigModel, applyEconomyPost, applyFilePut, applyMapPost, applyMemorySettingsPost, applyPostCreate, applyPostDelete, applyRootConfig, applySchedulePost, buildAgentDetailResponse, buildAgentStatusResponse, buildAgentWorldResponse, buildAlbumResponse, buildAuditResponse, buildBrowseResponse, buildCheckpointResponse, buildChroniclePostResponse, buildChronicleRefResponse, buildChronicleResponse, buildClockGetResponse, buildConfigPayload, buildDiaryResponse, buildEconomyResponse, buildFileGetResponse, buildHealthPayload, buildMapGetResponse, buildMemorySettingsResponse, buildModelsPayload, buildPromptResponse, buildPromptTurnResponse, buildRosterRouteResponse, buildScheduleResponse, buildServicesResponse, buildSessionHealthResponse, buildTimeResponse, buildWatchResponse, buildWorldResponse, buildWorldsResponse, handleAgentCreate, handleAgentSay, handleAgentSession, handleAgentStop, handleAgentWake, handleChronicleRun, handleClockRun, handlePersona, handleScheduleRun, handleServiceToggle, handleWatchPost, handleWatchWake, handleWorldCreate, handleWorldStart, handleWorldStop, invokePhotoGet,
+    applyAgentDelete, applyAgentModel, applyBrowseMkdir, applyChroniclePromote, applyClockPost, applyConfigModel, applyEconomyPost, applyFilePut, applyMapPost, applyMemorySettingsPost, applySessionHealthPost, applyPostCreate, applyPostDelete, applyRootConfig, applySchedulePost, buildAgentDetailResponse, buildAgentStatusResponse, buildAgentWorldResponse, buildAlbumResponse, buildAuditResponse, buildBrowseResponse, buildCheckpointResponse, buildChroniclePostResponse, buildChronicleRefResponse, buildChronicleResponse, buildClockGetResponse, buildConfigPayload, buildDiaryResponse, buildEconomyResponse, buildFileGetResponse, buildHealthPayload, buildMapGetResponse, buildMemorySettingsResponse, buildModelsPayload, buildPromptResponse, buildPromptTurnResponse, buildRosterRouteResponse, buildScheduleResponse, buildServicesResponse, buildSessionHealthResponse, buildTimeResponse, buildWatchResponse, buildWorldResponse, buildWorldsResponse, handleAgentCreate, handleAgentSay, handleAgentSession, handleAgentStop, handleAgentWake, handleChronicleRun, handleClockRun, handlePersona, handleScheduleRun, handleServiceToggle, handleWatchPost, handleWatchWake, handleWorldCreate, handleWorldStart, handleWorldStop, invokePhotoGet,
 } from '../plugin/routes.mjs';
 
 const NOW = Date.parse('2026-12-15T12:00:00Z');
@@ -882,6 +882,21 @@ test('T57 POST /settings/memory：saveSettings 抛错 → 400 BAD_MEMORY 带 mes
     assert.equal(result.status, 400);
     assert.equal(result.body.error, 'BAD_MEMORY');
     assert.match(result.body.message, /turns/);
+});
+
+test('T69 POST /session-health：布尔 + 0–50 整数校验；成功写盘并回生效值', () => {
+    const saved = [];
+    const ok = applySessionHealthPost({
+        body: { autoReconnect: true, reconnectLimit: 3 },
+        saveSettings: (patch) => saved.push(patch),
+        loadSettings: () => ({ autoReconnect: true, reconnectLimit: 3 }),
+    });
+    assert.deepEqual(saved, [{ autoReconnect: true, reconnectLimit: 3 }]);
+    assert.deepEqual(ok, { status: 200, body: { ok: true, autoReconnect: true, reconnectLimit: 3 } });
+    assert.equal(applySessionHealthPost({ body: { autoReconnect: 'yes' }, saveSettings: () => {}, loadSettings: () => ({}) }).body.error, 'BAD_AUTO_RECONNECT');
+    assert.equal(applySessionHealthPost({ body: { reconnectLimit: -1 }, saveSettings: () => {}, loadSettings: () => ({}) }).body.error, 'BAD_RECONNECT_LIMIT');
+    assert.equal(applySessionHealthPost({ body: { reconnectLimit: 51 }, saveSettings: () => {}, loadSettings: () => ({}) }).body.error, 'BAD_RECONNECT_LIMIT');
+    assert.equal(applySessionHealthPost({ body: {}, saveSettings: () => {}, loadSettings: () => ({}) }).body.error, 'EMPTY_PATCH');
 });
 
 test('T57 GET /watch：无根409；无会话/无花费 → exists:false spend:null；有花费时 stepCost 折钱并保留原字段', () => {

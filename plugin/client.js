@@ -2412,6 +2412,11 @@ animation:none}
             const [clockNote, setClockNote] = React.useState('');
             const [tickBusy, setTickBusy] = React.useState(false);
             const [tickNote, setTickNote] = React.useState('');
+            // T69：自动续接两个字段（GET/POST /session-health）
+            const [sessionAuto, setSessionAuto] = React.useState(false);
+            const [sessionLimit, setSessionLimit] = React.useState('2');
+            const [sessionBusy, setSessionBusy] = React.useState(false);
+            const [sessionNote, setSessionNote] = React.useState('');
 
             const loadSchedule = React.useCallback(async () => {
                 try {
@@ -2525,6 +2530,37 @@ animation:none}
                 }
             }, []);
             React.useEffect(() => { loadMemory(); }, [loadMemory]);
+
+            const loadSessionHealth = React.useCallback(async () => {
+                try {
+                    const json = await api('/session-health', { world });
+                    setSessionAuto(json.autoReconnect === true);
+                    setSessionLimit(String(json.reconnectLimit ?? 2));
+                }
+                catch (e) {
+                    setSessionNote(String(e.message || e));
+                }
+            }, [world]);
+            React.useEffect(() => { loadSessionHealth(); }, [loadSessionHealth]);
+
+            const saveSessionHealth = async () => {
+                if (sessionBusy) return;
+                setSessionBusy(true); setSessionNote('');
+                try {
+                    const json = await post('/session-health', {
+                        autoReconnect: sessionAuto, reconnectLimit: Number(sessionLimit),
+                    });
+                    setSessionAuto(json.autoReconnect === true);
+                    setSessionLimit(String(json.reconnectLimit ?? 2));
+                    setSessionNote('已保存');
+                }
+                catch (e) {
+                    setSessionNote(String(e.message || e));
+                }
+                finally {
+                    setSessionBusy(false);
+                }
+            };
 
             const saveMemory = async () => {
                 setMemoryNote('');
@@ -2780,6 +2816,23 @@ animation:none}
                                 : '')
                         : null,
                     clockNote ? h('p', { className: 'zw-meta', role: 'status' }, clockNote) : null),
+                // ---------- T69：会话自动续接 ----------
+                h('div', { className: 'zw-card' },
+                    h('div', { className: 'zw-label' }, '会话续接'),
+                    h('div', { className: 'zw-meta' }, '会话解析不出来（DSH 重启后 agent 不在了）时，是否自动重连。默认关：意外花钱比中断更难受。'),
+                    h('div', { className: 'zw-bar' },
+                        h('label', { className: 'zw-meta', style: { display: 'flex', gap: 6, alignItems: 'center', cursor: 'pointer' } },
+                            h('input', { type: 'checkbox', checked: sessionAuto, onChange: (e) => setSessionAuto(e.target.checked) }),
+                            '自动续接'),
+                        h('input', {
+                            className: 'zw-input', style: { flex: '0 0 120px' }, type: 'number', min: 0, max: 50,
+                            'aria-label': '每天最多自动续接次数', value: sessionLimit,
+                            onChange: (e) => setSessionLimit(e.target.value),
+                        }),
+                        h('span', { className: 'zw-meta' }, '次/天'),
+                        h('button', { className: 'zw-btn', onClick: saveSessionHealth, disabled: sessionBusy }, sessionBusy ? '保存中…' : '保存')),
+                    h('div', { className: 'zw-meta' }, '工作区不匹配不会自动续（否则两个角色会共用上下文）；运行页的「会话健康」卡可以看每个角色当前状态。'),
+                    sessionNote ? h('p', { className: 'zw-meta', role: 'status' }, sessionNote) : null),
                 // ---------- T31：记忆 ----------
                 h('div', { className: 'zw-card' },
                     h('div', { className: 'zw-label' }, '记忆'),

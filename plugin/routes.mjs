@@ -71,7 +71,7 @@ export const ROUTE_METHODS = Object.freeze({
     '/service-start': ['POST'],
     '/service-stop': ['POST'],
     '/services': ['GET'],
-    '/session-health': ['GET'],
+    '/session-health': ['GET', 'POST'],
     '/settings/memory': ['GET', 'POST'],
     '/time': ['GET'],
     '/watch': ['GET', 'POST'],
@@ -621,6 +621,32 @@ export function applyMemorySettingsPost({ body, readJson, settingsFile, saveSett
         return { status: 400, body: { error: 'BAD_MEMORY', message: String(error?.message ?? error) } };
     }
     return { status: 200, body: { ok: true, ...memoryConfig(loadSettings()) } };
+}
+
+/** POST /session-health：只改自动续接两字段（T69）；值不合法 400，不写盘。 */
+export function applySessionHealthPost({ body, saveSettings, loadSettings }) {
+    const patch = {};
+    if (body && body.autoReconnect !== undefined) {
+        if (typeof body.autoReconnect !== 'boolean')
+            return { status: 400, body: { error: 'BAD_AUTO_RECONNECT', message: 'autoReconnect 要 true/false' } };
+        patch.autoReconnect = body.autoReconnect;
+    }
+    if (body && body.reconnectLimit !== undefined) {
+        const limit = Number(body.reconnectLimit);
+        if (!Number.isInteger(limit) || limit < 0 || limit > 50)
+            return { status: 400, body: { error: 'BAD_RECONNECT_LIMIT', message: 'reconnectLimit 要是 0–50 的整数' } };
+        patch.reconnectLimit = limit;
+    }
+    if (!Object.keys(patch).length)
+        return { status: 400, body: { error: 'EMPTY_PATCH', message: '没有要保存的字段' } };
+    try {
+        saveSettings(patch);
+    }
+    catch (error) {
+        return { status: 400, body: { error: 'BAD_SETTINGS', message: String(error?.message ?? error) } };
+    }
+    const settings = loadSettings();
+    return { status: 200, body: { ok: true, autoReconnect: settings.autoReconnect, reconnectLimit: settings.reconnectLimit } };
 }
 
 /** GET /watch：观察者元信息、单独花费账（stepCost 折钱）与编年史天数。 */
