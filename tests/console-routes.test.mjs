@@ -1215,15 +1215,20 @@ test('T57 POST /clock：tokenWorldLimit/AgentLimit 写 settings.tokens（0→und
     assert.equal(state.audits[0].entry.audited.after, 0);
 });
 
-test('T57 DELETE /agent：非法 id 400；confirm 不匹配 400；removeAgentData false 404；成功 200 并审计 agent.delete', () => {
+test('T57 DELETE /agent：非法 id 400；confirm 不匹配 400；removeAgentData false 404；成功 200 并审计 agent.delete + 清理回执', async () => {
     const audits = [];
-    const base = { world: 'w1', agent: 'alice', confirm: 'alice', validId: (v) => /^[\w.-]+$/.test(v), removeAgentData: () => true, auditGenesis: (ctx, entry) => audits.push({ ctx, entry }), ctx: { m: 1 } };
-    assert.equal(applyAgentDelete({ ...base, agent: '../bad' }).status, 400);
-    assert.equal(applyAgentDelete({ ...base, confirm: 'bob' }).body.error, 'CONFIRM_REQUIRED');
-    assert.equal(applyAgentDelete({ ...base, removeAgentData: () => false }).status, 404);
+    const cleaned = { detached: ['s-1'], archived: ['s-1'], workspace: 'ws-1' };
+    const base = {
+        world: 'w1', agent: 'alice', confirm: 'alice', validId: (v) => /^[\w.-]+$/.test(v),
+        removeAgentData: async () => ({ ok: true, cleaned, skipped: [] }),
+        auditGenesis: (ctx, entry) => audits.push({ ctx, entry }), ctx: { m: 1 },
+    };
+    assert.equal((await applyAgentDelete({ ...base, agent: '../bad' })).status, 400);
+    assert.equal((await applyAgentDelete({ ...base, confirm: 'bob' })).body.error, 'CONFIRM_REQUIRED');
+    assert.equal((await applyAgentDelete({ ...base, removeAgentData: async () => false })).status, 404);
     assert.equal(audits.length, 0);
-    const ok = applyAgentDelete(base);
-    assert.deepEqual(ok, { status: 200, body: { ok: true, agent: 'alice' } });
+    const ok = await applyAgentDelete(base);
+    assert.deepEqual(ok, { status: 200, body: { ok: true, agent: 'alice', cleaned } });
     assert.deepEqual(audits, [{ ctx: { m: 1 }, entry: { action: 'agent.delete', world: 'w1', agent: 'alice' } }]);
 });
 

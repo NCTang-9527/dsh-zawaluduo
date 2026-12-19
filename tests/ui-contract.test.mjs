@@ -106,6 +106,19 @@ test('T51：Runtime 死信卡每条可一键展开完整记录，空 faults 才�
     assert.ok(runtime.includes("Promise.allSettled([api('/roster', { world }), api('/health')])"), '两个只读接口容错读取');
 });
 
+test('T69：运行页会话健康卡读 /session-health，中断可重连、工作区不匹配不给一键修', () => {
+    const start = client.indexOf('function RuntimeSessionHealth(');
+    assert.ok(start > 0, '健康卡组件存在');
+    const block = client.slice(start, client.indexOf('/**', start + 10));
+    assert.ok(block.includes("api('/session-health', { world })"), '读接口');
+    assert.ok(block.includes("health === 'workspace-mismatch'"), '识别工作区不匹配');
+    assert.ok(block.includes('不能一键修'), '不把危险修复做成按钮');
+    assert.ok(block.includes("item.health === 'missing' ? '建会话' : '重连'"), '两种可修状态分别有按钮');
+    assert.ok(block.includes("post('/agent-session', { world, agent: item.agent })"), '复用现有接口');
+    const runtime = client.slice(client.indexOf('function WorldRuntime('), client.indexOf('function WorldConfig('));
+    assert.ok(runtime.includes('h(RuntimeSessionHealth, { world })'), 'Runtime 页真的挂上了卡片');
+});
+
 test('T52 第 3 步：服务端 POST /map 保存前调用 autoRoads，已有路不覆盖', () => {
     assert.ok(host.includes("import { autoRoads } from './lib/map-layout.mjs';"));
     const start = host.indexOf("if (path === '/map' && method === 'POST')");

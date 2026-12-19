@@ -929,17 +929,26 @@ export function applyClockPost({
     return { status: 200, body: { ok: true } };
 }
 
-/** DELETE /agent：id/confirm 校验、删除数据、审计 agent.delete。 */
-export function applyAgentDelete({ world, agent, confirm, validId, removeAgentData, auditGenesis, ctx }) {
+/** DELETE /agent：id/confirm 校验、删除数据与外围残留、审计 agent.delete。 */
+export async function applyAgentDelete({ world, agent, confirm, validId, removeAgentData, auditGenesis, ctx }) {
     if (!validId(world) || !validId(agent))
         return { status: 400, body: { error: 'world and agent required' } };
     if (String(confirm ?? '') !== agent)
         return { status: 400, body: { error: 'CONFIRM_REQUIRED', message: '删除需要在 confirm 里再写一次角色 id' } };
-    const removed = removeAgentData(world, agent);
+    const removed = await removeAgentData(world, agent, ctx);
     if (!removed)
         return { status: 404, body: { error: 'NOT_FOUND' } };
     auditGenesis(ctx, { action: 'agent.delete', world, agent });
-    return { status: 200, body: { ok: true, agent } };
+    const cleanup = removed && typeof removed === 'object' ? removed : {};
+    return {
+        status: 200,
+        body: {
+            ok: true,
+            agent,
+            ...(cleanup.cleaned ? { cleaned: cleanup.cleaned } : {}),
+            ...(Array.isArray(cleanup.skipped) && cleanup.skipped.length ? { skipped: cleanup.skipped } : {}),
+        },
+    };
 }
 
 /** GET /agent：角色详情聚合（meta/session/文件/说说/日记/相册）。 */

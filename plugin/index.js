@@ -143,6 +143,8 @@ import { rotationDue, rotatedMeta, shouldCompactAfterSummary, shouldQueueRotatio
 import { archiveReportName, selectArchivable } from './lib/session-archive.mjs';
 import { chooseModel, pickModelSelection } from './lib/models.mjs';
 import { wakeSourceFor, userTurnContextSource } from './lib/wake-source.mjs';
+import { bindTurnKind, clearTurnKind } from './lib/turn-kind.mjs';
+import { releaseWorkspace, sessionIdsFor, workspaceRecordFor } from './lib/agent-cleanup.mjs';
 import {
     createImBridgeRuntime, imReplyOperationId, normalizeImBridgeConfig, normalizeImBridgeState,
     parseImBridgeConfigText, summarizeImBridgeRecord, applyImBridgeAction, serializeImBridgeConfig,
@@ -321,12 +323,30 @@ function setWorldState(world, state) {
     writeFileSync(file, JSON.stringify({ ...meta, state, stateAt: new Date().toISOString() }, null, 2) + '\n', 'utf8');
 }
 
-/** 删角色：家目录移到 trash，token 删掉，可恢复 */
-function removeAgentData(world, agent) {
+/**
+ * 删角色（T68）：先 release 工作区注册/会话，再把家目录移到 trash、删 token。
+ * 返回 `{ ok, cleaned, skipped }`；服务不可用时仍会把 home 移走，跳过项如实记录。
+ */
+async function removeAgentData(world, agent, ctx = ctxRefForLog) {
     const root = baseRoot();
     const home = agentDir(world, agent);
     if (!root || !existsSync(home))
         return false;
+    const meta = readJson(layoutHomeFile(root, world, agent, 'agent.json')) ?? {};
+    const workspacePath = layoutWorkspaceDir(root, world, agent);
+    let registry;
+    let record;
+    try {
+        registry = ctx?.get?.('workspaceRegistry');
+        if (registry && typeof registry.list === 'function')
+            record = workspaceRecordFor(registry.list() || [], workspacePath, resolve);
+    }
+    catch { /* registry 不可用：仍继续移目录，跳过项记下来 */ }
+    const released = await releaseWorkspace({
+        registry,
+        record,
+        sessionIds: sessionIdsFor(meta, record),
+    });
     mkdirSync(layoutTrashDir(root), { recursive: true });
     // 回收站名字里带冒号会被 Windows 拒绝：先把 ISO 时间里的 `:` 与 `.` 换成 `-`
     const stamp = new Date().toISOString().replace(/[:.]/g, '-');
@@ -334,7 +354,7 @@ function removeAgentData(world, agent) {
     const token = join(root, 'tokens', `${agent}.token`);
     if (existsSync(token))
         rmSync(token, { force: true });
-    return true;
+    return { ok: true, cleaned: released.cleaned, skipped: released.skipped };
 }
 
 // ---------- 世界服务：检测 + 启停 ----------
@@ -4224,7 +4244,7 @@ async function runUserTurn(ctx, world, agent, text, options = {}) {
         catch { /* 取不到就让桥判 NO_TURN_DETAIL，别瞎猜 */ }
         detail = { sessionId: session.id, beforeSeq, prompt: text, context: contextText };
     }
-    const wake = await wakeAgent(ctx, session.id, contextText, options.waitMs ?? 0, undefined, userTurnContextSource(text), text);
+    const wake = await wakeAgent(ctx, session.id, contextText, options.waitMs ?? 0, 'user', userTurnContextSource(text), text);
     // 主人说话也算「她活着」——不然聊到半夜，第二天早上会被判成雾。
     if (wake && wake.ok) {
         markSeen(world, agent, 'user');
@@ -4418,13 +4438,10 @@ async function wakeAgent(ctx, sessionId, text, waitMs = 8000, kind, source, huma
         const found = await sessions.resolveAgent(sessionId);
         const agent = found && !found.error ? found.agent : undefined;
         // T06：把这一回合的类型交给 agent 包（同进程、只读）。`when` 读不到就退回全量工具。
+        // turn/end、error（以及本轮没发出去的 finally）会清掉标记：绝不让日结的窄工具表漏给下一轮。
         if (kind) {
             try {
-                const map = globalThis.__dshZawaluduoTurnKind ?? new Map();
-                globalThis.__dshZawaluduoTurnKind = map;
-                map.set(sessionId, kind);
-                if (agent && agent.id)
-                    map.set(agent.id, kind);
+                bindTurnKind(kind, [sessionId, agent && agent.id]);
             }
             catch { /* 交不出去就按全量工具跑 */ }
         }
@@ -4488,6 +4505,9 @@ async function wakeAgent(ctx, sessionId, text, waitMs = 8000, kind, source, huma
             off?.();
         }
         catch { /* ignore */ }
+        // 没发出去（网关没起、agent 不可用、异常）：不会再有 turn/end 替我们清，就地删掉。
+        if (via !== 'followup')
+            clearTurnKind([sessionId]);
     }
 
     const woke = watch ? events.some((type) => type === 'user/message' || type === 'turn/start') : (!error && via === 'followup');
@@ -5164,15 +5184,21 @@ export function apply(ctx) {
                 return;
             if (event.type === 'turn/start' || event.type === 'step/start')
                 trackState(id, 'running');
-            else if (event.type === 'turn/end' || event.type === 'error')
+            else if (event.type === 'turn/end' || event.type === 'error') {
                 trackState(id, 'idle');
+                // T06/T70：这一轮已收尾，回合类型标记不能留给下一轮（日结的窄工具表不许漏出去）。
+                clearTurnKind([id]);
+            }
         });
     }
     catch { /* 事件不可用就不显示运行中 */ }
     // agent 一建好就补挂身份段；销毁时忘掉，避免同 id 重建时拿不到人设
     try {
         ctx.on?.('agent/created', (payload) => { void attachIdentity(ctx, payload && payload.agent); });
-        ctx.on?.('agent/disposed', (payload) => { forgetIdentity(payload && payload.agent); });
+        ctx.on?.('agent/disposed', (payload) => {
+            forgetIdentity(payload && payload.agent);
+            clearTurnKind([payload && payload.agent && payload.agent.id]);
+        });
     }
     catch { /* 没有 agent 服务就只靠唤醒时挂 */ }
     // 花费：只记这个世界里会话的模型步（assistant/message 上带 usage）
@@ -5858,7 +5884,7 @@ export function apply(ctx) {
                     return;
                 }
                 if (path === '/agent' && method === 'DELETE') {
-                    const result = applyAgentDelete({
+                    const result = await applyAgentDelete({
                         world, agent, confirm: url.searchParams.get('confirm'), validId, removeAgentData, auditGenesis, ctx,
                     });
                     sendJson(res, result.status, result.body);

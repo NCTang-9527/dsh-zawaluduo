@@ -1483,6 +1483,97 @@ animation:none}
         }
 
         /**
+         * T69 会话健康面板：四态（正常 / 无会话 / 中断 / 工作区不匹配）。
+         * 只报告 + 给可执行操作；`workspace-mismatch` 不给一键修（会让两个角色共用上下文）。
+         */
+        const SESSION_HEALTH_LABEL = {
+            ok: '正常',
+            missing: '没有会话',
+            unresolved: '会话中断',
+            'workspace-mismatch': '工作区对不上',
+        };
+        function RuntimeSessionHealth({ world }) {
+            const [state, setState] = React.useState({ loading: true, agents: [], autoReconnect: null, reconnectLimit: null, error: '' });
+            const [busy, setBusy] = React.useState('');
+            const [note, setNote] = React.useState('');
+
+            const load = React.useCallback(async () => {
+                try {
+                    const json = await api('/session-health', { world });
+                    setState({
+                        loading: false,
+                        agents: Array.isArray(json.agents) ? json.agents : [],
+                        autoReconnect: json.autoReconnect,
+                        reconnectLimit: json.reconnectLimit,
+                        error: '',
+                    });
+                }
+                catch (e) {
+                    setState((prev) => ({ ...prev, loading: false, error: String(e.message || e) }));
+                }
+            }, [world]);
+            React.useEffect(() => { load(); }, [load]);
+
+            const repair = async (item) => {
+                if (busy) return;
+                const missing = item.health === 'missing';
+                const ok = await askConfirm({
+                    title: missing ? '为角色建会话' : '重连角色会话',
+                    message: `${item.name || item.agent}：${SESSION_HEALTH_LABEL[item.health] || item.health}。`
+                        + '这一步会调用 /agent-session 新建或复用会话，并顺手唤醒一次——可能花 token。继续？',
+                    confirmLabel: missing ? '建会话' : '重连',
+                });
+                if (!ok) return;
+                setBusy(item.agent); setNote('');
+                try {
+                    const json = await post('/agent-session', { world, agent: item.agent });
+                    setNote(`${item.name || item.agent}：${json && json.ok ? '已处理' : '没有成功'}`
+                        + (json && json.error ? `（${json.error}）` : '') + '，刷新健康状态看看。');
+                    await load();
+                }
+                catch (e) {
+                    setNote('处理失败：' + String(e.message || e));
+                }
+                finally {
+                    setBusy('');
+                }
+            };
+
+            const agents = state.agents || [];
+            const summary = state.error
+                ? '读取失败'
+                : state.loading
+                    ? '读取中…'
+                    : agents.every((item) => item.health === 'ok') ? '全部正常' : `${agents.filter((item) => item.health !== 'ok').length} 个需要看`;
+            return h('div', { className: 'zw-card' },
+                h('div', { className: 'zw-label' }, '会话健康'),
+                h('div', { className: 'zw-meta' }, `状态：${summary}（只报告，不自动修；工作区不匹配需人工核对）`),
+                h('div', { className: 'zw-meta' },
+                    `自动续接：${state.autoReconnect ? '开' : '关'}（每天最多 ${state.reconnectLimit ?? 2} 次）`),
+                state.error ? h('p', { className: 'zw-error', role: 'alert' }, state.error) : null,
+                note ? h('p', { className: 'zw-meta', role: 'status' }, note) : null,
+                agents.length
+                    ? h('div', { className: 'zw-list' }, agents.map((item) => {
+                        const label = SESSION_HEALTH_LABEL[item.health] || item.health;
+                        const canRepair = item.health === 'unresolved' || item.health === 'missing';
+                        return h('div', { key: item.agent, className: 'zw-item plain' },
+                            h('div', { className: 'zw-row' },
+                                h('span', null, `${item.name || item.agent} · ${label}`),
+                                h('span', { className: 'zw-meta' }, item.running ? '运行中' : (item.sessionId ? String(item.sessionId).slice(0, 18) + '…' : '—'))),
+                            item.reason ? h('div', { className: 'zw-meta' }, `原因：${sessionReason(item.reason)}`) : null,
+                            item.health === 'workspace-mismatch'
+                                ? h('div', { className: 'zw-meta' }, '需人工核对工作区，不能一键修（否则会共用上下文）。')
+                                : null,
+                            canRepair
+                                ? h('button', {
+                                    className: 'zw-btn', disabled: busy === item.agent, onClick: () => repair(item),
+                                }, busy === item.agent ? '处理中…' : (item.health === 'missing' ? '建会话' : '重连'))
+                                : null);
+                    }))
+                    : (state.loading ? h('p', { className: 'zw-meta' }, '读取中…') : h('p', { className: 'zw-meta' }, '这个世界还没有角色。')));
+        }
+
+        /**
          * IM 中转桥卡（Runtime 页末尾）：飞书 / QQ 里给机器人发消息 → 当前世界的主 agent。
          * 「一键配置」调 POST /im-bridge {action:'auto', world}：把 bot.access 收成只有 owner、
          * 去掉官方 dispatch、开总开关并设 autoBind 到本世界 primaryAgent；主人发第一句私聊时自动绑定。
@@ -2269,6 +2360,7 @@ animation:none}
                     h('div', { className: 'zw-meta' }, '开始只起服务，不唤醒角色；唤醒在角色页，会真的发消息、花 token。'),
                     note ? h('p', { className: 'zw-error', role: 'alert' }, note) : null,
                     loading ? h('p', { className: 'zw-meta' }, '读取中…') : h(ServiceList, { services, busy, onAction: serviceAction })),
+                h(RuntimeSessionHealth, { world }),
                 h(RuntimeDeadLetters, { state: ops }),
                 h(ImBridgeCard, { world }));
         }
