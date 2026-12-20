@@ -137,13 +137,30 @@ test('T6.11 主 agent：设置页选择/保存，角色列表有徽标，换主 
     assert.ok(host.includes('primaryAgent: primaryAgentOfWorld(world),') || host.includes('primaryAgent: primaryAgentOfWorld(world)'));
 });
 
-test('T75：设置页有今日 token 用量卡（合计/按人/按类型/观察者单列），不写鲸元券', () => {
+test('T75：今日 token 用量卡搬到首页（合计/按人/按类型/观察者单列），设置页不再重复', () => {
+    const usage = client.slice(client.indexOf('function UsageSummaryCard('), client.indexOf('function WorldHome('));
+    assert.ok(usage.includes("'Token 用量（今天）'"));
+    assert.ok(usage.includes('tokens.residents'));
+    assert.ok(usage.includes('tokens.worldLimit'));
+    assert.ok(usage.includes('USAGE_KIND_LABEL'));
+    assert.ok(usage.includes('观察者单列'));
+    const home = client.slice(client.indexOf('function WorldHome('), client.indexOf('function WorldOverview('));
+    assert.ok(home.includes('h(UsageSummaryCard, { tokens, kinds, watch: state.watch, agents, loading: state.loading })'));
     const config = client.slice(client.indexOf('function WorldConfig('));
-    assert.ok(config.includes("'Token 用量（今天）'"));
-    assert.ok(config.includes('usageTokens.residents'));
-    assert.ok(config.includes('usageTokens.worldLimit'));
-    assert.ok(config.includes('USAGE_KIND_LABEL'));
-    assert.ok(config.includes('观察者单列'));
+    assert.ok(!config.includes("'Token 用量（今天）'"), '设置页不再重复用量卡');
+});
+
+test('首页：默认 tab、世界内容下沉到「世界」、首页聚合健康/死信/对外通讯/快捷入口', () => {
+    assert.ok(client.includes("['home', '首页'],"));
+    assert.ok(client.includes("useState('home')"));
+    assert.ok(client.includes("if (screen === 'home')"));
+    const home = client.slice(client.indexOf('function WorldHome('), client.indexOf('function WorldOverview('));
+    assert.ok(home.includes("api('/clock')") && home.includes("api('/watch')"));
+    assert.ok(home.includes("api('/session-health', { world })"));
+    assert.ok(home.includes("api('/roster', { world })") && home.includes("api('/health')"));
+    assert.ok(home.includes("api('/im-bridge', { world })"));
+    assert.ok(home.includes('进入世界内容'));
+    assert.ok(home.includes("onScreen('runtime')"));
 });
 
 test('T52 第 3 步：服务端 POST /map 保存前调用 autoRoads，已有路不覆盖', () => {

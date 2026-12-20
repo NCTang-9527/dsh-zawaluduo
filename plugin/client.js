@@ -1658,6 +1658,129 @@ animation:none}
                     : null);
         }
 
+        /** T75：Token 用量卡（首页用；数据来自 /clock 与 /watch）。 */
+        function UsageSummaryCard({ tokens, kinds, watch, agents, loading }) {
+            const usageResidents = tokens
+                ? Object.entries(tokens.residents || {}).map(([id, total]) => ({
+                    id,
+                    name: ((agents.find((item) => item.id === id) || {}).name) || id,
+                    total: Number(total) || 0,
+                })).sort((a, b) => b.total - a.total)
+                : [];
+            const usageKinds = kinds
+                ? Object.entries(kinds).map(([kind, row]) => ({ kind, total: Number(row && row.total) || 0 }))
+                    .sort((a, b) => b.total - a.total)
+                : [];
+            const USAGE_KIND_LABEL = { slot: '行动钟', summary: '日结', user: '对话', manual: '手动小钟' };
+            return h('div', { className: 'zw-card' },
+                h('div', { className: 'zw-label' }, 'Token 用量（今天）'),
+                tokens
+                    ? h('div', { className: 'zw-meta' },
+                        `世界合计 ${fmtTokens(tokens.used)}`
+                        + (tokens.worldLimit ? ` / ${fmtTokens(tokens.worldLimit)}` : '（未设上限）')
+                        + (tokens.over ? '（已超，行动钟停）' : ''))
+                    : h('p', { className: 'zw-meta' }, loading ? '读取中…' : '读取失败'),
+                usageResidents.length
+                    ? h('div', { className: 'zw-list' }, usageResidents.map((item) => h('div', { key: item.id, className: 'zw-item plain' },
+                        h('div', { className: 'zw-row' },
+                            h('span', null, item.name),
+                            h('span', { className: 'zw-meta' }, fmtTokens(item.total))))))
+                    : null,
+                usageKinds.length
+                    ? h('div', { className: 'zw-meta' }, '按回合类型：' + usageKinds.map((item) => `${USAGE_KIND_LABEL[item.kind] || item.kind} ${fmtTokens(item.total)}`).join(' · '))
+                    : null,
+                h('div', { className: 'zw-meta' },
+                    watch && watch.spend
+                        ? `观察者单列：今天 ${watch.spend.calls || 0} 次调用，约 ¥${Number(watch.spend.yuan || 0).toFixed(4)}（单独账，不计入上面的世界 token）`
+                        : '观察者单列：今天还没花过钱（单独账，不计入世界 token）'),
+                h('div', { className: 'zw-meta' }, '近 7 天趋势：usage.json 目前只保留当天，历史趋势后续再做。'));
+        }
+
+        /** 首页：世界状态 + 今日用量 + 健康/故障/对外通讯摘要 + 快捷入口。 */
+        function WorldHome({ world, worldData, onScreen }) {
+            const [state, setState] = React.useState({ loading: true, clock: null, watch: null, health: null, roster: null, faults: null, im: null, errors: [] });
+            const load = React.useCallback(async () => {
+                const [clockR, watchR, healthR, rosterR, faultsR, imR] = await Promise.allSettled([
+                    api('/clock'), api('/watch'), api('/session-health', { world }), api('/roster', { world }), api('/health'), api('/im-bridge', { world }),
+                ]);
+                const errors = [];
+                const pick = (result, label) => {
+                    if (result.status === 'fulfilled') return result.value;
+                    errors.push(`${label}读取失败：${String((result.reason && result.reason.message) || result.reason)}`);
+                    return null;
+                };
+                setState({
+                    loading: false,
+                    clock: pick(clockR, '用量'),
+                    watch: pick(watchR, '观察者'),
+                    health: pick(healthR, '会话健康'),
+                    roster: pick(rosterR, '名册'),
+                    faults: pick(faultsR, '故障'),
+                    im: pick(imR, '对外通讯'),
+                    errors,
+                });
+            }, [world]);
+            React.useEffect(() => { load(); }, [load]);
+
+            const agents = worldData.agents || [];
+            const tokens = state.clock && state.clock.tokens ? state.clock.tokens : null;
+            const kinds = state.clock && state.clock.kinds ? state.clock.kinds : {};
+            const healthAgents = state.health && Array.isArray(state.health.agents) ? state.health.agents : [];
+            const badHealth = healthAgents.filter((item) => item.health !== 'ok');
+            const faults = state.faults && Array.isArray(state.faults.faults) ? state.faults.faults : [];
+            const view = state.roster && state.roster.worlds ? (state.roster.worlds[world] || {}) : {};
+            const deadRecent = Array.isArray(view.deadLettersRecent) ? view.deadLettersRecent.length : 0;
+            const deadTotal = Number(view.deadLettersTotal) || 0;
+            const im = state.im || {};
+            const imInfo = im.im || {};
+            const bots = Array.isArray(imInfo.bots) ? imInfo.bots : [];
+            const onlineBots = bots.filter((bot) => bot.enabled !== false && bot.status === 1);
+            const recent = Array.isArray(im.recent) && im.recent.length ? im.recent[0] : null;
+
+            return h('div', { className: 'zw-pane' },
+                h('div', { className: 'zw-card' },
+                    h('div', { className: 'zw-label' }, '首页'),
+                    h('div', { className: 'zw-meta' },
+                        `${worldData.name || world} · ${worldData.state === 'running' ? '运行中' : '已停止'} · ${agents.length} 个成员 · 主 agent：${worldData.primaryAgent || '未指定'}`),
+                    h('div', { className: 'zw-bar' },
+                        h('button', { className: 'zw-btn primary', onClick: () => onScreen('overview') }, '进入世界内容 →'),
+                        h('button', { className: 'zw-btn', onClick: () => onScreen('roles') }, '角色'),
+                        h('button', { className: 'zw-btn', onClick: () => onScreen('runtime') }, '运行'),
+                        h('button', { className: 'zw-btn', onClick: () => onScreen('config') }, '设置'))),
+                h(UsageSummaryCard, { tokens, kinds, watch: state.watch, agents, loading: state.loading }),
+                h('div', { className: 'zw-card' },
+                    h('div', { className: 'zw-label' }, '会话健康'),
+                    state.loading
+                        ? h('p', { className: 'zw-meta' }, '读取中…')
+                        : h('div', { className: 'zw-meta' },
+                            healthAgents.length
+                                ? (badHealth.length ? `${badHealth.length} 个需要看：${badHealth.map((item) => `${item.name || item.agent}（${item.health}）`).join('、')}` : `全部正常（${healthAgents.length} 个）`)
+                                : '还没有角色'),
+                    h('div', { className: 'zw-bar' }, h('button', { className: 'zw-btn', onClick: () => onScreen('runtime') }, '去运行页看详情 →'))),
+                h('div', { className: 'zw-card' },
+                    h('div', { className: 'zw-label' }, '死信与故障'),
+                    h('div', { className: 'zw-meta' }, `最近 24 小时 ${deadRecent} 条死信 · 累计 ${deadTotal} 条`),
+                    h('div', { className: 'zw-meta' },
+                        `系统故障：${faults.length ? `${faults.length} 项待处理` : (state.faults && state.faults.ok === true ? '正常' : (state.loading ? '读取中…' : '读取失败'))}`)),
+                h('div', { className: 'zw-card' },
+                    h('div', { className: 'zw-label' }, '对外通讯'),
+                    h('div', { className: 'zw-meta' },
+                        im.enabled
+                            ? `桥已开启 · 主 agent ${(im.autoBind && im.autoBind.agent) || worldData.primaryAgent || '未指定'} · 绑定 ${Array.isArray(im.bindings) ? im.bindings.length : 0} 条`
+                            : '桥未开启'),
+                    h('div', { className: 'zw-meta' },
+                        bots.length
+                            ? `机器人在线：${onlineBots.length}/${bots.length}${onlineBots.length ? `（${onlineBots.map((bot) => bot.label || bot.id).join('、')}）` : ''}`
+                            : '还没有机器人'),
+                    recent
+                        ? h('div', { className: 'zw-meta' }, `最近回信：${recent.status}${recent.sendStatus ? ' / ' + recent.sendStatus : ''} · ${fmt(recent.updatedAt)}`)
+                        : null,
+                    h('div', { className: 'zw-bar' }, h('button', { className: 'zw-btn', onClick: () => onScreen('runtime') }, '去运行页配置 →'))),
+                state.errors.length
+                    ? h('div', { className: 'zw-card' }, state.errors.map((message, index) => h('p', { key: index, className: 'zw-error', role: 'alert' }, message)))
+                    : null);
+        }
+
         /** 世界总览：只有世界内容（成员 / 设定 / 房间 / 相册 / 世界信息） */
         function WorldOverview({ worldData, onScreen, onNewWorld }) {
             const agents = worldData.agents || [];
@@ -2734,20 +2857,6 @@ animation:none}
                 }
             };
 
-            const usageTokens = clock && clock.tokens ? clock.tokens : null;
-            const usageResidents = usageTokens
-                ? Object.entries(usageTokens.residents || {}).map(([id, total]) => ({
-                    id,
-                    name: ((agents.find((item) => item.id === id) || {}).name) || id,
-                    total: Number(total) || 0,
-                })).sort((a, b) => b.total - a.total)
-                : [];
-            const usageKinds = clock && clock.kinds
-                ? Object.entries(clock.kinds).map(([kind, row]) => ({ kind, total: Number(row && row.total) || 0 }))
-                    .sort((a, b) => b.total - a.total)
-                : [];
-            const USAGE_KIND_LABEL = { slot: '行动钟', summary: '日结', user: '对话', manual: '手动小钟' };
-
             return h('div', { className: 'zw-pane' },
                 h('div', { className: 'zw-bar' }, h('button', { className: 'zw-btn', onClick: onBack }, '← 总览')),
                 h('div', { className: 'zw-card' },
@@ -2889,29 +2998,6 @@ animation:none}
                         h('button', { className: 'zw-btn', onClick: saveSessionHealth, disabled: sessionBusy }, sessionBusy ? '保存中…' : '保存')),
                     h('div', { className: 'zw-meta' }, '工作区不匹配不会自动续（否则两个角色会共用上下文）；运行页的「会话健康」卡可以看每个角色当前状态。'),
                     sessionNote ? h('p', { className: 'zw-meta', role: 'status' }, sessionNote) : null),
-                // ---------- T75：token 用量（今天；鲸元券按 D-89 暂缓，只显示 token） ----------
-                h('div', { className: 'zw-card' },
-                    h('div', { className: 'zw-label' }, 'Token 用量（今天）'),
-                    usageTokens
-                        ? h('div', { className: 'zw-meta' },
-                            `世界合计 ${fmtTokens(usageTokens.used)}`
-                            + (usageTokens.worldLimit ? ` / ${fmtTokens(usageTokens.worldLimit)}` : '（未设上限）')
-                            + (usageTokens.over ? '（已超，行动钟停）' : ''))
-                        : h('p', { className: 'zw-meta' }, '读取中…'),
-                    usageResidents.length
-                        ? h('div', { className: 'zw-list' }, usageResidents.map((item) => h('div', { key: item.id, className: 'zw-item plain' },
-                            h('div', { className: 'zw-row' },
-                                h('span', null, item.name),
-                                h('span', { className: 'zw-meta' }, fmtTokens(item.total))))))
-                        : null,
-                    usageKinds.length
-                        ? h('div', { className: 'zw-meta' }, '按回合类型：' + usageKinds.map((item) => `${USAGE_KIND_LABEL[item.kind] || item.kind} ${fmtTokens(item.total)}`).join(' · '))
-                        : null,
-                    h('div', { className: 'zw-meta' },
-                        watch && watch.spend
-                            ? `观察者单列：今天 ${watch.spend.calls || 0} 次调用，约 ¥${Number(watch.spend.yuan || 0).toFixed(4)}（单独账，不计入上面的世界 token）`
-                            : '观察者单列：今天还没花过钱（单独账，不计入世界 token）'),
-                    h('div', { className: 'zw-meta' }, '近 7 天趋势：usage.json 目前只保留当天，历史趋势尚未做。')),
                 // ---------- T31：记忆 ----------
                 h('div', { className: 'zw-card' },
                     h('div', { className: 'zw-label' }, '记忆'),
@@ -2984,6 +3070,7 @@ animation:none}
          * 不再维护第二份实现。
          */
         const WORLD_SCREENS = [
+            ['home', '首页'],
             ['overview', '世界'],
             ['roles', '角色'],
             ['runtime', '运行'],
@@ -3009,7 +3096,7 @@ animation:none}
             const [agentData, setAgentData] = React.useState(null);
             const [models, setModels] = React.useState([]);
             const [tab, setTab] = React.useState('overview');
-            const [screen, setScreen] = React.useState('overview');
+            const [screen, setScreen] = React.useState('home');
             const [error, setError] = React.useState('');
             const [notice, setNotice] = React.useState('');
             const [loading, setLoading] = React.useState(true);
@@ -3165,7 +3252,7 @@ animation:none}
             const openWorld = async (id) => {
                 const prevWorld = worldRef.current;
                 const prevData = worldData;
-                setAgent(''); setAgentData(null); setTab('overview'); setScreen('overview'); setNotice(''); setError('');
+                setAgent(''); setAgentData(null); setTab('overview'); setScreen('home'); setNotice(''); setError('');
                 try {
                     const data = await api('/world', { world: id });
                     setWorld(id);
@@ -3184,7 +3271,7 @@ animation:none}
             };
 
             const leaveAgent = () => {
-                setAgent(''); setAgentData(null); setTab('overview'); setScreen('overview'); setError(''); setNotice('');
+                setAgent(''); setAgentData(null); setTab('overview'); setScreen('home'); setError(''); setNotice('');
             };
 
             const wake = async () => {
@@ -3327,6 +3414,9 @@ animation:none}
             const session = agentData && agentData.session;
 
             const worldContent = () => {
+                if (screen === 'home') {
+                    return h(WorldHome, { world, worldData, onScreen: setScreen });
+                }
                 if (screen === 'new-agent') {
                     return h(NewAgent, {
                         world, models,
