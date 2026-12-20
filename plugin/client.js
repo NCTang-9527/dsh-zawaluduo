@@ -221,6 +221,13 @@ background:linear-gradient(180deg,var(--zw-gold),var(--zw-gold-deep))}
 /* ---------- 5. 布局 ---------- */
 .zw-pane{display:flex;flex-direction:column;gap:14px}
 .zw-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:14px}
+.zw-home-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:14px;align-items:stretch}
+.zw-stat-value{font:600 26px/1.15 var(--zw-serif);letter-spacing:.01em}
+.zw-stat-line{display:flex;flex-wrap:wrap;gap:6px 8px;min-width:0}
+.zw-pill{display:inline-flex;align-items:center;gap:4px;border:1px solid var(--zw-line-soft);border-radius:999px;padding:3px 8px;font-size:11.5px;color:var(--zw-soft);max-width:100%;overflow-wrap:anywhere}
+.zw-tile{display:flex;flex-direction:column;gap:5px;align-items:flex-start;text-align:left;min-width:0;width:100%;padding:12px 14px;border:1px solid var(--zw-line-soft);border-radius:12px;background:transparent;color:inherit;cursor:pointer;font:inherit}
+.zw-tile:hover{border-color:color-mix(in srgb,var(--zw-gold) 48%,var(--zw-line));background:color-mix(in srgb,var(--zw-gold) 8%,transparent)}
+.zw-tile strong{font:600 14px var(--zw-serif);letter-spacing:.02em}
 .zw-bar{display:flex;gap:8px;align-items:center;flex-wrap:wrap;min-width:0}
 .zw-row{display:flex;justify-content:space-between;gap:12px;align-items:baseline;min-width:0}
 .zw-actions{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
@@ -1675,25 +1682,22 @@ animation:none}
             return h('div', { className: 'zw-card' },
                 h('div', { className: 'zw-label' }, 'Token 用量（今天）'),
                 tokens
-                    ? h('div', { className: 'zw-meta' },
-                        `世界合计 ${fmtTokens(tokens.used)}`
-                        + (tokens.worldLimit ? ` / ${fmtTokens(tokens.worldLimit)}` : '（未设上限）')
-                        + (tokens.over ? '（已超，行动钟停）' : ''))
-                    : h('p', { className: 'zw-meta' }, loading ? '读取中…' : '读取失败'),
+                    ? h('div', { className: 'zw-stat-value' }, fmtTokens(tokens.used))
+                    : h('div', { className: 'zw-stat-value' }, loading ? '…' : '—'),
+                h('div', { className: 'zw-meta' },
+                    tokens
+                        ? (tokens.worldLimit ? `世界上限 ${fmtTokens(tokens.worldLimit)}` : '世界未设上限') + (tokens.over ? ' · 已超，行动钟停' : '')
+                        : (loading ? '读取中…' : '读取失败')),
                 usageResidents.length
-                    ? h('div', { className: 'zw-list' }, usageResidents.map((item) => h('div', { key: item.id, className: 'zw-item plain' },
-                        h('div', { className: 'zw-row' },
-                            h('span', null, item.name),
-                            h('span', { className: 'zw-meta' }, fmtTokens(item.total))))))
+                    ? h('div', { className: 'zw-stat-line' }, usageResidents.map((item) => h('span', { key: item.id, className: 'zw-pill' }, `${item.name} ${fmtTokens(item.total)}`)))
                     : null,
                 usageKinds.length
-                    ? h('div', { className: 'zw-meta' }, '按回合类型：' + usageKinds.map((item) => `${USAGE_KIND_LABEL[item.kind] || item.kind} ${fmtTokens(item.total)}`).join(' · '))
+                    ? h('div', { className: 'zw-stat-line' }, usageKinds.map((item) => h('span', { key: item.kind, className: 'zw-pill' }, `${USAGE_KIND_LABEL[item.kind] || item.kind} ${fmtTokens(item.total)}`)))
                     : null,
                 h('div', { className: 'zw-meta' },
                     watch && watch.spend
-                        ? `观察者单列：今天 ${watch.spend.calls || 0} 次调用，约 ¥${Number(watch.spend.yuan || 0).toFixed(4)}（单独账，不计入上面的世界 token）`
-                        : '观察者单列：今天还没花过钱（单独账，不计入世界 token）'),
-                h('div', { className: 'zw-meta' }, '近 7 天趋势：usage.json 目前只保留当天，历史趋势后续再做。'));
+                        ? `观察者 ${watch.spend.calls || 0} 次 / 约 ¥${Number(watch.spend.yuan || 0).toFixed(4)}（单列）`
+                        : '观察者：今天还没花过钱（单列）'));
         }
 
         /** 首页：世界状态 + 今日用量 + 健康/故障/对外通讯摘要 + 快捷入口。 */
@@ -1737,45 +1741,50 @@ animation:none}
             const onlineBots = bots.filter((bot) => bot.enabled !== false && bot.status === 1);
             const recent = Array.isArray(im.recent) && im.recent.length ? im.recent[0] : null;
 
+            const worldState = worldData.state === 'running' ? '运行中' : '已停止';
             return h('div', { className: 'zw-pane' },
                 h('div', { className: 'zw-card' },
                     h('div', { className: 'zw-label' }, '首页'),
-                    h('div', { className: 'zw-meta' },
-                        `${worldData.name || world} · ${worldData.state === 'running' ? '运行中' : '已停止'} · ${agents.length} 个成员 · 主 agent：${worldData.primaryAgent || '未指定'}`),
-                    h('div', { className: 'zw-bar' },
-                        h('button', { className: 'zw-btn primary', onClick: () => onScreen('overview') }, '进入世界内容 →'),
-                        h('button', { className: 'zw-btn', onClick: () => onScreen('roles') }, '角色'),
-                        h('button', { className: 'zw-btn', onClick: () => onScreen('runtime') }, '运行'),
-                        h('button', { className: 'zw-btn', onClick: () => onScreen('config') }, '设置'))),
-                h(UsageSummaryCard, { tokens, kinds, watch: state.watch, agents, loading: state.loading }),
-                h('div', { className: 'zw-card' },
-                    h('div', { className: 'zw-label' }, '会话健康'),
-                    state.loading
-                        ? h('p', { className: 'zw-meta' }, '读取中…')
-                        : h('div', { className: 'zw-meta' },
-                            healthAgents.length
-                                ? (badHealth.length ? `${badHealth.length} 个需要看：${badHealth.map((item) => `${item.name || item.agent}（${item.health}）`).join('、')}` : `全部正常（${healthAgents.length} 个）`)
-                                : '还没有角色'),
-                    h('div', { className: 'zw-bar' }, h('button', { className: 'zw-btn', onClick: () => onScreen('runtime') }, '去运行页看详情 →'))),
-                h('div', { className: 'zw-card' },
-                    h('div', { className: 'zw-label' }, '死信与故障'),
-                    h('div', { className: 'zw-meta' }, `最近 24 小时 ${deadRecent} 条死信 · 累计 ${deadTotal} 条`),
-                    h('div', { className: 'zw-meta' },
-                        `系统故障：${faults.length ? `${faults.length} 项待处理` : (state.faults && state.faults.ok === true ? '正常' : (state.loading ? '读取中…' : '读取失败'))}`)),
-                h('div', { className: 'zw-card' },
-                    h('div', { className: 'zw-label' }, '对外通讯'),
-                    h('div', { className: 'zw-meta' },
-                        im.enabled
-                            ? `桥已开启 · 主 agent ${(im.autoBind && im.autoBind.agent) || worldData.primaryAgent || '未指定'} · 绑定 ${Array.isArray(im.bindings) ? im.bindings.length : 0} 条`
-                            : '桥未开启'),
-                    h('div', { className: 'zw-meta' },
-                        bots.length
-                            ? `机器人在线：${onlineBots.length}/${bots.length}${onlineBots.length ? `（${onlineBots.map((bot) => bot.label || bot.id).join('、')}）` : ''}`
-                            : '还没有机器人'),
-                    recent
-                        ? h('div', { className: 'zw-meta' }, `最近回信：${recent.status}${recent.sendStatus ? ' / ' + recent.sendStatus : ''} · ${fmt(recent.updatedAt)}`)
-                        : null,
-                    h('div', { className: 'zw-bar' }, h('button', { className: 'zw-btn', onClick: () => onScreen('runtime') }, '去运行页配置 →'))),
+                    h('div', { className: 'zw-row', style: { alignItems: 'center' } },
+                        h('div', { style: { font: '600 22px/1.2 var(--zw-serif)', letterSpacing: '.02em' } }, worldData.name || world),
+                        h('span', { className: 'zw-pill' }, worldState)),
+                    h('div', { className: 'zw-meta' }, `${agents.length} 个成员 · 主 agent：${worldData.primaryAgent || '未指定'}`)),
+                h('div', { className: 'zw-home-grid' },
+                    h(UsageSummaryCard, { tokens, kinds, watch: state.watch, agents, loading: state.loading }),
+                    h('div', { className: 'zw-card' },
+                        h('div', { className: 'zw-label' }, '会话健康'),
+                        h('div', { className: 'zw-stat-value' }, state.loading ? '…' : (healthAgents.length ? (badHealth.length ? `${badHealth.length} 个需关注` : '全部正常') : '—')),
+                        h('div', { className: 'zw-meta' }, healthAgents.length ? `共 ${healthAgents.length} 个角色` : '还没有角色'),
+                        badHealth.length
+                            ? h('div', { className: 'zw-stat-line' }, badHealth.map((item) => h('span', { key: item.agent, className: 'zw-pill' }, `${item.name || item.agent} · ${item.health}`)))
+                            : null,
+                        h('button', { className: 'zw-tile', onClick: () => onScreen('runtime') }, h('strong', null, '查看会话健康 →'))),
+                    h('div', { className: 'zw-card' },
+                        h('div', { className: 'zw-label' }, '死信与故障'),
+                        h('div', { className: 'zw-stat-value' }, state.loading ? '…' : String(deadRecent)),
+                        h('div', { className: 'zw-meta' }, `最近 24 小时死信 · 累计 ${deadTotal} 条`),
+                        h('div', { className: 'zw-meta' },
+                            `系统故障：${faults.length ? `${faults.length} 项待处理` : (state.faults && state.faults.ok === true ? '正常' : (state.loading ? '读取中…' : '读取失败'))}`)),
+                    h('div', { className: 'zw-card' },
+                        h('div', { className: 'zw-label' }, '对外通讯'),
+                        h('div', { className: 'zw-stat-value' }, bots.length ? `${onlineBots.length}/${bots.length} 在线` : (state.loading ? '…' : '—')),
+                        h('div', { className: 'zw-meta' },
+                            im.enabled
+                                ? `桥已开启 · 主 agent ${(im.autoBind && im.autoBind.agent) || worldData.primaryAgent || '未指定'} · 绑定 ${Array.isArray(im.bindings) ? im.bindings.length : 0} 条`
+                                : (state.loading ? '读取中…' : '桥未开启')),
+                        recent
+                            ? h('div', { className: 'zw-meta' }, `最近回信：${recent.status}${recent.sendStatus ? ' / ' + recent.sendStatus : ''} · ${fmt(recent.updatedAt)}`)
+                            : null,
+                        h('button', { className: 'zw-tile', onClick: () => onScreen('runtime') }, h('strong', null, '去运行页配置 →')))),
+                h('div', { className: 'zw-home-grid' },
+                    h('button', { className: 'zw-tile', onClick: () => onScreen('overview') },
+                        h('strong', null, '进入世界内容 →'), h('span', { className: 'zw-meta' }, '设定 · 房间 · 公共相册 · 编年史 · 建筑 · 地图')),
+                    h('button', { className: 'zw-tile', onClick: () => onScreen('roles') },
+                        h('strong', null, '角色 →'), h('span', { className: 'zw-meta' }, `${agents.length} 个成员 · 主 agent 徽标 · 会话状态`)),
+                    h('button', { className: 'zw-tile', onClick: () => onScreen('runtime') },
+                        h('strong', null, '运行 →'), h('span', { className: 'zw-meta' }, '服务 · 会话健康 · 死信与故障 · IM 中转桥')),
+                    h('button', { className: 'zw-tile', onClick: () => onScreen('config') },
+                        h('strong', null, '设置 →'), h('span', { className: 'zw-meta' }, '主 agent · 节奏 · 经济 · 钟 · 记忆'))),
                 state.errors.length
                     ? h('div', { className: 'zw-card' }, state.errors.map((message, index) => h('p', { key: index, className: 'zw-error', role: 'alert' }, message)))
                     : null);

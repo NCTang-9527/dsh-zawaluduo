@@ -143,7 +143,7 @@ test('T75：今日 token 用量卡搬到首页（合计/按人/按类型/观察�
     assert.ok(usage.includes('tokens.residents'));
     assert.ok(usage.includes('tokens.worldLimit'));
     assert.ok(usage.includes('USAGE_KIND_LABEL'));
-    assert.ok(usage.includes('观察者单列'));
+    assert.ok(usage.includes('（单列）'));
     const home = client.slice(client.indexOf('function WorldHome('), client.indexOf('function WorldOverview('));
     assert.ok(home.includes('h(UsageSummaryCard, { tokens, kinds, watch: state.watch, agents, loading: state.loading })'));
     const config = client.slice(client.indexOf('function WorldConfig('));
@@ -161,6 +161,10 @@ test('首页：默认 tab、世界内容下沉到「世界」、首页聚合健�
     assert.ok(home.includes("api('/im-bridge', { world })"));
     assert.ok(home.includes('进入世界内容'));
     assert.ok(home.includes("onScreen('runtime')"));
+    assert.ok(home.includes("className: 'zw-home-grid'"), '首页是卡片网格');
+    assert.ok(home.includes("className: 'zw-stat-value'"), '大数字指标卡');
+    assert.ok(home.includes("className: 'zw-pill'"), '居民/类型用小胶囊');
+    assert.ok(home.includes("className: 'zw-tile'"), '快捷入口是卡片按钮');
 });
 
 test('T52 第 3 步：服务端 POST /map 保存前调用 autoRoads，已有路不覆盖', () => {
