@@ -137,6 +137,15 @@ test('T6.11 主 agent：设置页选择/保存，角色列表有徽标，换主 
     assert.ok(host.includes('primaryAgent: primaryAgentOfWorld(world),') || host.includes('primaryAgent: primaryAgentOfWorld(world)'));
 });
 
+test('T75：设置页有今日 token 用量卡（合计/按人/按类型/观察者单列），不写鲸元券', () => {
+    const config = client.slice(client.indexOf('function WorldConfig('));
+    assert.ok(config.includes("'Token 用量（今天）'"));
+    assert.ok(config.includes('usageTokens.residents'));
+    assert.ok(config.includes('usageTokens.worldLimit'));
+    assert.ok(config.includes('USAGE_KIND_LABEL'));
+    assert.ok(config.includes('观察者单列'));
+});
+
 test('T52 第 3 步：服务端 POST /map 保存前调用 autoRoads，已有路不覆盖', () => {
     assert.ok(host.includes("import { autoRoads } from './lib/map-layout.mjs';"));
     const start = host.indexOf("if (path === '/map' && method === 'POST')");

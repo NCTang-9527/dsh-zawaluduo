@@ -2734,6 +2734,20 @@ animation:none}
                 }
             };
 
+            const usageTokens = clock && clock.tokens ? clock.tokens : null;
+            const usageResidents = usageTokens
+                ? Object.entries(usageTokens.residents || {}).map(([id, total]) => ({
+                    id,
+                    name: ((agents.find((item) => item.id === id) || {}).name) || id,
+                    total: Number(total) || 0,
+                })).sort((a, b) => b.total - a.total)
+                : [];
+            const usageKinds = clock && clock.kinds
+                ? Object.entries(clock.kinds).map(([kind, row]) => ({ kind, total: Number(row && row.total) || 0 }))
+                    .sort((a, b) => b.total - a.total)
+                : [];
+            const USAGE_KIND_LABEL = { slot: '行动钟', summary: '日结', user: '对话', manual: '手动小钟' };
+
             return h('div', { className: 'zw-pane' },
                 h('div', { className: 'zw-bar' }, h('button', { className: 'zw-btn', onClick: onBack }, '← 总览')),
                 h('div', { className: 'zw-card' },
@@ -2875,6 +2889,29 @@ animation:none}
                         h('button', { className: 'zw-btn', onClick: saveSessionHealth, disabled: sessionBusy }, sessionBusy ? '保存中…' : '保存')),
                     h('div', { className: 'zw-meta' }, '工作区不匹配不会自动续（否则两个角色会共用上下文）；运行页的「会话健康」卡可以看每个角色当前状态。'),
                     sessionNote ? h('p', { className: 'zw-meta', role: 'status' }, sessionNote) : null),
+                // ---------- T75：token 用量（今天；鲸元券按 D-89 暂缓，只显示 token） ----------
+                h('div', { className: 'zw-card' },
+                    h('div', { className: 'zw-label' }, 'Token 用量（今天）'),
+                    usageTokens
+                        ? h('div', { className: 'zw-meta' },
+                            `世界合计 ${fmtTokens(usageTokens.used)}`
+                            + (usageTokens.worldLimit ? ` / ${fmtTokens(usageTokens.worldLimit)}` : '（未设上限）')
+                            + (usageTokens.over ? '（已超，行动钟停）' : ''))
+                        : h('p', { className: 'zw-meta' }, '读取中…'),
+                    usageResidents.length
+                        ? h('div', { className: 'zw-list' }, usageResidents.map((item) => h('div', { key: item.id, className: 'zw-item plain' },
+                            h('div', { className: 'zw-row' },
+                                h('span', null, item.name),
+                                h('span', { className: 'zw-meta' }, fmtTokens(item.total))))))
+                        : null,
+                    usageKinds.length
+                        ? h('div', { className: 'zw-meta' }, '按回合类型：' + usageKinds.map((item) => `${USAGE_KIND_LABEL[item.kind] || item.kind} ${fmtTokens(item.total)}`).join(' · '))
+                        : null,
+                    h('div', { className: 'zw-meta' },
+                        watch && watch.spend
+                            ? `观察者单列：今天 ${watch.spend.calls || 0} 次调用，约 ¥${Number(watch.spend.yuan || 0).toFixed(4)}（单独账，不计入上面的世界 token）`
+                            : '观察者单列：今天还没花过钱（单独账，不计入世界 token）'),
+                    h('div', { className: 'zw-meta' }, '近 7 天趋势：usage.json 目前只保留当天，历史趋势尚未做。')),
                 // ---------- T31：记忆 ----------
                 h('div', { className: 'zw-card' },
                     h('div', { className: 'zw-label' }, '记忆'),
