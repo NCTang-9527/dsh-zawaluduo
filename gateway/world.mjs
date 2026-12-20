@@ -127,6 +127,67 @@ function worldFileOf(worldDir, name) {
     return paths ? paths.file(name) : join(worldDir, name);
 }
 
+/**
+ * 只读：某人的账本流水（Plan A，2026-12-20）。
+ * 只取「他自己花的/收到的」——这是她核对自己余额的依据，不是别人的账。
+ * `postage` 是买邮票的镜像行（钱只扣一次），这里跳过，避免重复算成两笔。
+ */
+export function ledgerRowsForAgent(worldDir, agentId, limit = 20) {
+    const rows = [];
+    for (const entry of readJsonl(worldFileOf(worldDir, 'ledger.jsonl'))) {
+        if (!entry || typeof entry !== 'object')
+            continue;
+        let delta = 0;
+        let text = '';
+        if (entry.kind === 'allowance' && entry.agent === agentId) {
+            delta = Number(entry.amount) || 0;
+            text = '零花';
+        }
+        else if (entry.kind === 'rent' && entry.agent === agentId) {
+            delta = -(Number(entry.amount) || 0);
+            text = '房租';
+        }
+        else if (entry.kind === 'buy' && entry.agent === agentId) {
+            delta = -(Number(entry.cost) || 0);
+            const what = entry.item === 'rice' ? '买米' : entry.item === 'stamp' ? '买邮票' : `买${entry.item ?? '东西'}`;
+            text = `${what} ${Number(entry.qty) || 1} ${entry.item === 'rice' ? '袋' : entry.item === 'stamp' ? '张' : ''}`.trim();
+        }
+        else if (entry.kind === 'give' && entry.agent === agentId) {
+            if (entry.item === 'money') {
+                delta = -(Number(entry.amount) || 0);
+                text = `给 ${entry.to} 的钱`;
+            }
+            else {
+                text = `给 ${entry.to} 的米 ${Number(entry.qty) || 0} 袋`;
+            }
+        }
+        else if (entry.kind === 'give' && entry.to === agentId && entry.item === 'money') {
+            delta = Number(entry.amount) || 0;
+            text = `${entry.agent} 给的钱`;
+        }
+        else if (entry.kind === 'give' && entry.to === agentId && entry.item === 'rice') {
+            text = `${entry.agent} 给的米 ${Number(entry.qty) || 0} 袋`;
+        }
+        else {
+            continue;
+        }
+        rows.push({ at: entry.at ?? null, kind: entry.kind, text, delta: Math.round(delta * 100) / 100 });
+    }
+    return rows.slice(-limit);
+}
+
+/** 一句话版：最近 `limit` 条（只含自己的）。没有记录返回空串。 */
+export function ledgerBriefForAgent(worldDir, agentId, limit = 6) {
+    const rows = ledgerRowsForAgent(worldDir, agentId, limit);
+    if (!rows.length)
+        return '';
+    return rows.map((row) => {
+        if (!row.delta)
+            return row.text;
+        return `${row.text} ${row.delta > 0 ? '+' : '-'}${Math.abs(row.delta)}`;
+    }).join('；');
+}
+
 function homeFileOf(worldDir, homeOf, id, name) {
     const paths = worldPathsFromDir(worldDir);
     if (paths)
@@ -1049,6 +1110,7 @@ export function createWorldEngine({ worldDir, agents, homeOf }) {
             money: s.money,
             stamps: s.stamps,
             hungry: s.rice <= 0,
+            ledgerBrief: ledgerBriefForAgent(worldDir, id, 6),
             here: here ? whoIsAt(here).filter((x) => x !== id) : [],
             neighbors: here ? neighbors(here) : [],
         };
@@ -1162,6 +1224,15 @@ export function createWorldEngine({ worldDir, agents, homeOf }) {
                 case 'state':
                 case 'map':
                     return state(id);
+                case 'ledger': {
+                    return {
+                        ok: true,
+                        agent: id,
+                        money: s.money,
+                        note: '只含你自己的账目流水；别人的余额不在这里。',
+                        entries: ledgerRowsForAgent(worldDir, id, 20),
+                    };
+                }
                 case 'look': {
                     const at = place(here);
                     return {

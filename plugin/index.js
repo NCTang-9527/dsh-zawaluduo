@@ -78,6 +78,7 @@ import {
     restockShops,
     updateEconomy,
     updateShops,
+    ledgerBriefForAgent,
 } from '../gateway/world.mjs';
 import { clearFault, healthFaults, recordFault } from './lib/faults.mjs';
 import { appendLine as appendJsonlLine } from './lib/store.mjs';
@@ -3781,6 +3782,9 @@ function dayFactsBlock(world, agent, { includeEncounters = true } = {}) {
         lines.push(promiseHint);
     lines.push(`你是 ${meta.name || agent}。位置：${place.name}。行动值：${turn.ap}。`);
     lines.push(`你现在：米 ${status.rice ?? 0} 袋，钱 ¥${status.money ?? 0}，邮票 ${status.stamps ?? 0} 张。`);
+    const ledgerBrief = ledgerBriefForAgent(worldDir(world), agent, 6);
+    if (ledgerBrief)
+        lines.push(`你的账本（只含你自己的流水）：${ledgerBrief}。余额变动来自这些收支，不是系统凭空多给。`);
     // T4.1：她上一轮做过什么。日结轮换（T3.6）之后，新会话里只有这一条能证明「她昨天下午在场」。
     const previous = previousTurnBlock(world, agent);
     if (previous)
@@ -3833,6 +3837,9 @@ function userTurnPrompt(world, agent, text, turn) {
     lines.push(timeBlockFor(world, agent).text);
     lines.push(`城外送来一封信。写信的是城主——镇上的人也有叫他主人的，是同一个人。你是 ${meta.name || agent}，现在在${place.name}。`);
     lines.push(`你身上：米 ${status.rice ?? 0} 袋，钱 ¥${status.money ?? 0}，邮票 ${status.stamps ?? 0} 张。`);
+    const ledgerBrief = ledgerBriefForAgent(worldDir(world), agent, 6);
+    if (ledgerBrief)
+        lines.push(`你的账本（只含你自己的流水）：${ledgerBrief}。余额变动来自这些收支，不是系统凭空多给。`);
     // T3.6 之后这条从「保险」变成了「必需」：会话每天换新，轮换后的第一句对话
     // 是新会话里的第一句话，她手上只有人设和这段事实。没有它，昨天买的米、
     // 昨天欠的那句话，她一概答不上来——而主人问的往往正是这些。
