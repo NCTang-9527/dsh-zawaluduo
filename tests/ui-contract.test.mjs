@@ -122,6 +122,21 @@ test('T69：运行页会话健康卡读 /session-health，中断可重连、工�
     assert.ok(config.includes('自动续接'), '设置页有开关与次数');
 });
 
+test('T6.11 主 agent：设置页选择/保存，角色列表有徽标，换主 agent 联动 IM 桥', () => {
+    assert.ok(client.includes("post('/world', { primaryAgent })"), '设置页 POST /world 保存主 agent');
+    assert.ok(client.includes('主 agent · 对外唯一入口'), '角色列表/设置页有主 agent 文案');
+    assert.ok(client.includes("'aria-label': '主 agent'"), '有主 agent 选择器');
+    assert.ok(client.includes("worldData.primaryAgent === item.id"), '角色列表按主 agent 打徽标');
+    const config = client.slice(client.indexOf('function WorldConfig('));
+    assert.ok(config.includes("'主 agent · 对外通讯唯一入口'"), '选择器在设置页 WorldConfig 里，不在 WorldSettings');
+    assert.ok(config.includes('savePrimaryAgent'), '保存函数也在 WorldConfig 作用域');
+    assert.ok(host.includes('primaryAgent: primaryAgentOfWorld(world)'), 'GET /world 带 primaryAgent');
+    assert.ok(host.includes('applyPrimaryAgentPost({'), 'POST /world 走 handler');
+    assert.ok(host.includes('retargetAutoBindings(config, world, result.body.primaryAgent)'), '换主 agent 时自动绑定跟过去');
+    assert.ok(host.includes('migratePrimaryAgents(ctx)'), '启动时迁移老世界主 agent');
+    assert.ok(host.includes('primaryAgent: primaryAgentOfWorld(world),') || host.includes('primaryAgent: primaryAgentOfWorld(world)'));
+});
+
 test('T52 第 3 步：服务端 POST /map 保存前调用 autoRoads，已有路不覆盖', () => {
     assert.ok(host.includes("import { autoRoads } from './lib/map-layout.mjs';"));
     const start = host.indexOf("if (path === '/map' && method === 'POST')");

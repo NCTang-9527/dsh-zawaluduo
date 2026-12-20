@@ -58,7 +58,7 @@ import { mergeCityLordSection } from './lib/citylord.mjs';
 import { debtLine, mergeRulesSection } from './lib/rules.mjs';
 import { placesForOverview } from './lib/world-places.mjs';
 import { autoRoads } from './lib/map-layout.mjs';
-import { applyAgentDelete, applyAgentModel, applyBrowseMkdir, applyChroniclePromote, applyClockPost, applyConfigModel, applyEconomyPost, applyFilePut, applyMapPost, applyMemorySettingsPost, applySessionHealthPost, applyPostCreate, applyPostDelete, applyRootConfig, applySchedulePost, buildAgentDetailResponse, buildAgentStatusResponse, buildAgentWorldResponse, buildAlbumResponse, buildAuditResponse, buildBrowseResponse, buildCheckpointResponse, buildChroniclePostResponse, buildChronicleRefResponse, buildChronicleResponse, buildClockGetResponse, buildConfigPayload, buildDiaryResponse, buildEconomyResponse, buildFileGetResponse, buildHealthPayload, buildMapGetResponse, buildMemorySettingsResponse, buildModelsPayload, buildPromptResponse, buildPromptTurnResponse, buildRosterRouteResponse, buildScheduleResponse, buildServicesResponse, buildSessionHealthResponse, buildTimeResponse, buildWatchResponse, buildWorldResponse, buildWorldsResponse, handleAgentSay, handleAgentSession, handleAgentStop, handleAgentCreate, handleAgentWake, handleChronicleRun, handleClockRun, handlePersona, handleScheduleRun, handleServiceToggle, handleWatchPost, handleWatchWake, handleWorldCreate, handleWorldStart, handleWorldStop, invokePhotoGet } from './routes.mjs';
+import { applyAgentDelete, applyAgentModel, applyBrowseMkdir, applyChroniclePromote, applyClockPost, applyConfigModel, applyEconomyPost, applyFilePut, applyMapPost, applyMemorySettingsPost, applySessionHealthPost, applyPostCreate, applyPostDelete, applyPrimaryAgentPost, applyRootConfig, applySchedulePost, buildAgentDetailResponse, buildAgentStatusResponse, buildAgentWorldResponse, buildAlbumResponse, buildAuditResponse, buildBrowseResponse, buildCheckpointResponse, buildChroniclePostResponse, buildChronicleRefResponse, buildChronicleResponse, buildClockGetResponse, buildConfigPayload, buildDiaryResponse, buildEconomyResponse, buildFileGetResponse, buildHealthPayload, buildMapGetResponse, buildMemorySettingsResponse, buildModelsPayload, buildPromptResponse, buildPromptTurnResponse, buildRosterRouteResponse, buildScheduleResponse, buildServicesResponse, buildSessionHealthResponse, buildTimeResponse, buildWatchResponse, buildWorldResponse, buildWorldsResponse, handleAgentSay, handleAgentSession, handleAgentStop, handleAgentCreate, handleAgentWake, handleChronicleRun, handleClockRun, handlePersona, handleScheduleRun, handleServiceToggle, handleWatchPost, handleWatchWake, handleWorldCreate, handleWorldStart, handleWorldStop, invokePhotoGet } from './routes.mjs';
 import { externalChannel, primaryAgentOf } from './lib/primary.mjs';
 import {
     SUMMARY_KINDS, buildTurnFacts, packForPrompt, readSummaryForPrompt, renderTurnSummary,
@@ -3284,6 +3284,31 @@ function primaryAgentOfWorld(world) {
     return primaryAgentOf(readJsonSafe(worldPath(world, 'settings.json')) ?? {});
 }
 
+/**
+ * 升级迁移：老世界没有 primaryAgent（或指向已不存在的角色）时，如果恰好只有一个
+ * 已激活居民，就把它补成主 agent；有多个则留空并让外部通道拒绝（等主人在控制台选）。
+ */
+function migratePrimaryAgents(ctx) {
+    if (!baseRoot())
+        return;
+    for (const world of listWorlds()) {
+        try {
+            const settingsPath = worldPath(world, 'settings.json');
+            const settings = readJsonSafe(settingsPath) ?? {};
+            const current = primaryAgentOf(settings);
+            const ids = listAgents(world).map((item) => item.id);
+            if (current && ids.includes(current))
+                continue;
+            const active = ids.filter((id) => isActivated(readJson(layoutHomeFile(baseRoot(), world, id, 'agent.json')) ?? {}));
+            if (active.length !== 1)
+                continue;
+            writeFileAtomic(settingsPath, JSON.stringify({ ...settings, primaryAgent: active[0] }, null, 2) + '\n');
+            ctx?.logger?.info?.(`dsh-zawaluduo: ${world} 的主 agent 迁移为 ${active[0]}（原来没配或已失效）`);
+        }
+        catch { /* 单个世界迁移失败不影响启动 */ }
+    }
+}
+
 /** 「她上一次真的有过回合」存在这里（T3 · Q3）。 */
 function seenFile(world) {
     return layoutSeenFile(baseRoot(), world);
@@ -5176,6 +5201,8 @@ function initImBridge(ctx) {
 
 export function apply(ctx) {
     ctxRefForLog = ctx;
+    try { migratePrimaryAgents(ctx); }
+    catch { /* 迁移失败只影响外部通道可用性，不影响插件加载 */ }
     // 跟踪会话运行状态，给控制台的启停按钮用
     try {
         ctx.on?.('session/event', (session, event) => {
@@ -5899,6 +5926,7 @@ export function apply(ctx) {
                 if (path === '/agent' && method === 'DELETE') {
                     const result = await applyAgentDelete({
                         world, agent, confirm: url.searchParams.get('confirm'), validId, removeAgentData, auditGenesis, ctx,
+                        primaryAgent: primaryAgentOfWorld(world),
                     });
                     sendJson(res, result.status, result.body);
                     return;
@@ -5999,12 +6027,39 @@ export function apply(ctx) {
                     sendJson(res, 400, { error: 'world required' });
                     return;
                 }
+                if (path === '/world' && method === 'POST') {
+                    let body;
+                    try {
+                        body = await readBody(req);
+                    }
+                    catch {
+                        sendJson(res, 400, { error: 'BAD_JSON' });
+                        return;
+                    }
+                    const result = applyPrimaryAgentPost({
+                        world, body, listAgents, readJsonSafe, worldPath, writeFileAtomic, auditGenesis, ctx,
+                    });
+                    if (result.status === 200 && result.body.changed) {
+                        // 主 agent 换了：IM 桥的 autoBind 与 auto:true 绑定一起改指新主 agent（手工绑定不动）。
+                        try {
+                            const config = normalizeImBridgeConfig(readImBridgeConfigRaw());
+                            config.autoBind = { world, agent: result.body.primaryAgent };
+                            const moved = retargetAutoBindings(config, world, result.body.primaryAgent);
+                            writeFileAtomic(layoutImBridgeConfigFile(baseRoot()), JSON.stringify(serializeImBridgeConfig(config), null, 2) + '\n');
+                            result.body.imBridge = { autoBind: config.autoBind, moved };
+                        }
+                        catch { /* IM 桥配置不存在/写不进，不影响主 agent 保存 */ }
+                    }
+                    sendJson(res, result.status, result.body);
+                    return;
+                }
                 if (path === '/world' && method === 'GET') {
                     // 世界层只回世界内容：元信息、成员、设定、房间、主文件。
                     // 服务走 /services，相册走 /album，模型走 /config。
                     // T57：世界总览聚合抽到 routes.mjs#buildWorldResponse。
                     sendJson(res, 200, buildWorldResponse({
                         world, listAgents, worldFileList, placesForOverview, readJsonSafe, worldPath, worldMeta, worldDocInfo,
+                        primaryAgent: primaryAgentOfWorld(world),
                     }));
                     return;
                 }

@@ -19,9 +19,9 @@
 /**
  * 这个世界的外部通道对谁开。
  *
- * `primaryAgent` 没配置时**不限制**：老世界（T3 之前建的）没有这个字段，
- * 直接锁死会让所有对话突然失败，那是比多花几分钱更糟的故障。
- * 所以「没配 = 不限制」，创世和文档都会把该配的地方标出来。
+ * `primaryAgent` 没配置时**一律拒绝**（2026-12-20 改）：外部通讯必须有一个明确的收件人。
+ * 以前「没配 = 不限制」是给老世界的兼容，但它让缺配置变成「谁都能走城外通道」；
+ * 迁移改成：只有一个已激活居民时自动补成它，多个居民时标成待选择，外部入口统一拒绝并提示。
  *
  * @param {object} input
  * @param {string} [input.primaryAgent]  世界设置里的主 agent id
@@ -31,7 +31,7 @@
 export function externalChannel({ primaryAgent, agent } = {}) {
     const primary = typeof primaryAgent === 'string' && primaryAgent.trim() ? primaryAgent.trim() : null;
     if (!primary)
-        return { allowed: true, primary: null, reason: 'no-primary-configured' };
+        return { allowed: false, primary: null, reason: 'no-primary-configured' };
     if (!agent)
         return { allowed: false, primary, reason: 'no-agent' };
     if (agent === primary)
@@ -43,4 +43,18 @@ export function externalChannel({ primaryAgent, agent } = {}) {
 export function primaryAgentOf(worldSettings) {
     const value = worldSettings && typeof worldSettings === 'object' ? worldSettings.primaryAgent : undefined;
     return typeof value === 'string' && value.trim() ? value.trim() : null;
+}
+
+/**
+ * 把 UI 提交的主 agent 选择校验成一次可保存的变更（纯函数）。
+ * `agentIds` 是当前世界里存在的角色 id（未激活的也算存在，至少会话会建）。
+ */
+export function primaryAgentChoice({ current, candidate, agentIds } = {}) {
+    const wanted = typeof candidate === 'string' ? candidate.trim() : '';
+    if (!wanted)
+        return { ok: false, error: 'BAD_PRIMARY_AGENT', message: '请选择一个主 agent' };
+    if (!Array.isArray(agentIds) || !agentIds.includes(wanted))
+        return { ok: false, error: 'UNKNOWN_AGENT', message: `世界里没有角色「${wanted}」` };
+    const before = typeof current === 'string' && current.trim() ? current.trim() : null;
+    return { ok: true, primaryAgent: wanted, previous: before, changed: before !== wanted };
 }

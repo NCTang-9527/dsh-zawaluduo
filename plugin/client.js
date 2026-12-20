@@ -1732,7 +1732,10 @@ animation:none}
                                         h('span', { className: 'zw-dot' + (session && session.valid ? ' on' : ''), style: { background: item.color || undefined } }),
                                         ' ',
                                         h('strong', null, item.name),
-                                        h('span', { className: 'zw-meta' }, ` ${item.id}`)),
+                                        h('span', { className: 'zw-meta' }, ` ${item.id}`),
+                                        worldData.primaryAgent === item.id
+                                            ? h('span', { className: 'zw-meta', style: { color: 'var(--zw-gold-deep)' } }, ' · 主 agent · 对外唯一入口')
+                                            : null),
                                     h('span', { className: 'zw-meta' }, `${sessionText(session)} →`)));
                         }))
                         : h('p', { className: 'zw-meta' }, '还没有角色，点右上角「＋ 新建角色」开始建一个。')));
@@ -2384,7 +2387,11 @@ animation:none}
                 if (!world) return undefined;
                 let alive = true;
                 api('/world', { world })
-                    .then((json) => { if (alive) setAgents(json.agents || []); })
+                    .then((json) => {
+                        if (!alive) return;
+                        setAgents(json.agents || []);
+                        setPrimaryAgent(typeof json.primaryAgent === 'string' ? json.primaryAgent : '');
+                    })
                     .catch(() => { /* 拉不到就只显示「还没有角色」 */ });
                 return () => { alive = false; };
             }, [world]);
@@ -2417,6 +2424,10 @@ animation:none}
             const [sessionLimit, setSessionLimit] = React.useState('2');
             const [sessionBusy, setSessionBusy] = React.useState(false);
             const [sessionNote, setSessionNote] = React.useState('');
+            // 主 agent（对外通讯唯一入口）：从 GET /world 读，POST /world 保存
+            const [primaryAgent, setPrimaryAgent] = React.useState('');
+            const [primaryBusy, setPrimaryBusy] = React.useState(false);
+            const [primaryNote, setPrimaryNote] = React.useState('');
 
             const loadSchedule = React.useCallback(async () => {
                 try {
@@ -2559,6 +2570,24 @@ animation:none}
                 }
                 finally {
                     setSessionBusy(false);
+                }
+            };
+
+            const savePrimaryAgent = async () => {
+                if (primaryBusy || !primaryAgent) return;
+                setPrimaryBusy(true); setPrimaryNote('');
+                try {
+                    const json = await post('/world', { primaryAgent });
+                    setPrimaryAgent(json.primaryAgent || primaryAgent);
+                    setPrimaryNote(json.changed
+                        ? `已保存为主 agent${json.imBridge && json.imBridge.moved && json.imBridge.moved.length ? `；${json.imBridge.moved.length} 条自动绑定已跟过去` : ''}`
+                        : '没有变化');
+                }
+                catch (e) {
+                    setPrimaryNote(String(e.message || e));
+                }
+                finally {
+                    setPrimaryBusy(false);
                 }
             };
 
@@ -2707,6 +2736,19 @@ animation:none}
 
             return h('div', { className: 'zw-pane' },
                 h('div', { className: 'zw-bar' }, h('button', { className: 'zw-btn', onClick: onBack }, '← 总览')),
+                h('div', { className: 'zw-card' },
+                    h('div', { className: 'zw-label' }, '主 agent · 对外通讯唯一入口'),
+                    h('div', { className: 'zw-meta' }, '飞书、QQ、城主来信只允许主 agent 回信。改这里会把 IM 桥的 autoBind 与自动绑定一起改指新主 agent；手工绑定不动。'),
+                    h('div', { className: 'zw-bar' },
+                        h('select', {
+                            className: 'zw-input', style: { flex: '1 1 200px' }, 'aria-label': '主 agent',
+                            value: primaryAgent, onChange: (e) => setPrimaryAgent(e.target.value),
+                        },
+                            h('option', { value: '' }, '未指定（外部通讯全部关闭）'),
+                            agents.map((item) => h('option', { key: item.id, value: item.id }, `${item.name}（${item.id}）`))),
+                        h('button', { className: 'zw-btn primary', onClick: savePrimaryAgent, disabled: primaryBusy || !primaryAgent }, primaryBusy ? '保存中…' : '保存')),
+                    primaryAgent ? null : h('p', { className: 'zw-error', role: 'alert' }, '还没有指定主 agent：外部入口会拒绝，直到在这里选定一个。'),
+                    primaryNote ? h('p', { className: 'zw-meta', role: 'status' }, primaryNote) : null),
                 h('div', { className: 'zw-card' },
                     h('div', { className: 'zw-label' }, '世界根目录'),
                     h('div', { className: 'zw-meta' }, '所有世界都放在这个目录下；换目录不会迁移旧数据。'),

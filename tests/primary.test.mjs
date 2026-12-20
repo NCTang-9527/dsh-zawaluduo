@@ -11,7 +11,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { externalChannel, primaryAgentOf } from '../plugin/lib/primary.mjs';
+import { externalChannel, primaryAgentChoice, primaryAgentOf } from '../plugin/lib/primary.mjs';
 
 test('externalChannel：主 agent 通道开着', () => {
     const result = externalChannel({ primaryAgent: 'jingjing', agent: 'jingjing' });
@@ -26,10 +26,10 @@ test('externalChannel：别人一律不给（这就是省钱的那一条）', ()
     assert.equal(result.primary, 'jingjing');
 });
 
-test('externalChannel：没配主 agent 时不限制（老世界不能突然全哑）', () => {
+test('externalChannel：没配主 agent 时一律拒绝（失败关闭，不再 fail-open）', () => {
     for (const primaryAgent of [undefined, null, '', '   ']) {
         const result = externalChannel({ primaryAgent, agent: 'anyone' });
-        assert.equal(result.allowed, true, `primaryAgent=${JSON.stringify(primaryAgent)}`);
+        assert.equal(result.allowed, false, `primaryAgent=${JSON.stringify(primaryAgent)}`);
         assert.equal(result.primary, null);
         assert.equal(result.reason, 'no-primary-configured');
     }
@@ -52,4 +52,16 @@ test('primaryAgentOf：从世界设置里读，坏输入当没配', () => {
     assert.equal(primaryAgentOf(undefined), null);
     assert.equal(primaryAgentOf('jingjing'), null, '字符串不是设置对象');
     assert.equal(primaryAgentOf({ primaryAgent: 42 }), null);
+});
+
+test('primaryAgentChoice：只能选存在的角色；同一个值 changed=false；空值拒绝', () => {
+    assert.deepEqual(primaryAgentChoice({ current: null, candidate: ' alice ', agentIds: ['alice', 'bob'] }), {
+        ok: true, primaryAgent: 'alice', previous: null, changed: true,
+    });
+    assert.deepEqual(primaryAgentChoice({ current: 'alice', candidate: 'alice', agentIds: ['alice'] }), {
+        ok: true, primaryAgent: 'alice', previous: 'alice', changed: false,
+    });
+    assert.equal(primaryAgentChoice({ candidate: 'nobody', agentIds: ['alice'] }).error, 'UNKNOWN_AGENT');
+    assert.equal(primaryAgentChoice({ candidate: '  ', agentIds: ['alice'] }).error, 'BAD_PRIMARY_AGENT');
+    assert.equal(primaryAgentChoice({ candidate: 'alice', agentIds: null }).error, 'UNKNOWN_AGENT');
 });

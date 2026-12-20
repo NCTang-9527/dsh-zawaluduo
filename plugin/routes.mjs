@@ -6,6 +6,7 @@
  * 新增路由时必须同时登记这里与 scripts/route-probe.mjs，否则静态对账会失败。
  */
 import { join } from 'node:path';
+import { primaryAgentChoice } from './lib/primary.mjs';
 
 export const ROUTE_PREFIX = '/dsh-zawaluduo';
 
@@ -76,7 +77,7 @@ export const ROUTE_METHODS = Object.freeze({
     '/time': ['GET'],
     '/watch': ['GET', 'POST'],
     '/watch/wake': ['POST'],
-    '/world': ['GET'],
+    '/world': ['GET', 'POST'],
     '/world-start': ['POST'],
     '/world-stop': ['POST'],
     '/worlds': ['GET', 'POST'],
@@ -320,19 +321,38 @@ export async function applyAgentModel({
 
 /** GET /world：世界元信息 + 成员 + 设定/房间文档 + 建筑只读投影（全部注入）。 */
 export function buildWorldResponse({
-    world, listAgents, worldFileList, placesForOverview, readJsonSafe, worldPath, worldMeta, worldDocInfo,
+    world, listAgents, worldFileList, placesForOverview, readJsonSafe, worldPath, worldMeta, worldDocInfo, primaryAgent,
 }) {
     const agents = listAgents(world);
     const files = worldFileList(world);
     const places = placesForOverview(readJsonSafe(worldPath(world, 'map.json')));
     return {
         ...worldMeta(world),
+        primaryAgent: typeof primaryAgent === 'string' && primaryAgent ? primaryAgent : null,
         agents,
         lore: files.lore,
         roomDocs: files.roomDocs,
         worldDoc: worldDocInfo(world),
         places,
     };
+}
+
+/**
+ * POST /world {primaryAgent}：保存本世界的对外主 agent（T6.11 收口）。
+ * 只接受世界里存在的角色；写 world/settings.json#primaryAgent 并审计。
+ */
+export function applyPrimaryAgentPost({ world, body, listAgents, readJsonSafe, worldPath, writeFileAtomic, auditGenesis, ctx }) {
+    const agentIds = listAgents(world).map((item) => item && item.id).filter(Boolean);
+    const settingsPath = worldPath(world, 'settings.json');
+    const settings = readJsonSafe(settingsPath) ?? {};
+    const choice = primaryAgentChoice({ current: settings.primaryAgent, candidate: body && body.primaryAgent, agentIds });
+    if (!choice.ok)
+        return { status: 400, body: { error: choice.error, message: choice.message } };
+    if (choice.changed) {
+        writeFileAtomic(settingsPath, JSON.stringify({ ...settings, primaryAgent: choice.primaryAgent }, null, 2) + '\n');
+        auditGenesis(ctx, { action: 'world.primary.set', world, agent: choice.primaryAgent, previous: choice.previous });
+    }
+    return { status: 200, body: { ok: true, primaryAgent: choice.primaryAgent, changed: choice.changed, previous: choice.previous } };
 }
 
 /** GET /services：服务状态聚合（serviceStates 注入，可异步）。 */
@@ -956,11 +976,13 @@ export function applyClockPost({
 }
 
 /** DELETE /agent：id/confirm 校验、删除数据与外围残留、审计 agent.delete。 */
-export async function applyAgentDelete({ world, agent, confirm, validId, removeAgentData, auditGenesis, ctx }) {
+export async function applyAgentDelete({ world, agent, confirm, validId, removeAgentData, auditGenesis, ctx, primaryAgent }) {
     if (!validId(world) || !validId(agent))
         return { status: 400, body: { error: 'world and agent required' } };
     if (String(confirm ?? '') !== agent)
         return { status: 400, body: { error: 'CONFIRM_REQUIRED', message: '删除需要在 confirm 里再写一次角色 id' } };
+    if (primaryAgent && primaryAgent === agent)
+        return { status: 409, body: { error: 'PRIMARY_AGENT', message: '这是本世界的对外主 agent：先在世界设置里换一个主 agent，再删除。' } };
     const removed = await removeAgentData(world, agent, ctx);
     if (!removed)
         return { status: 404, body: { error: 'NOT_FOUND' } };

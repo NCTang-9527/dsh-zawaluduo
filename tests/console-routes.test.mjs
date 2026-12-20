@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import { join } from 'node:path';
 
 import {
-    applyAgentDelete, applyAgentModel, applyBrowseMkdir, applyChroniclePromote, applyClockPost, applyConfigModel, applyEconomyPost, applyFilePut, applyMapPost, applyMemorySettingsPost, applySessionHealthPost, applyPostCreate, applyPostDelete, applyRootConfig, applySchedulePost, buildAgentDetailResponse, buildAgentStatusResponse, buildAgentWorldResponse, buildAlbumResponse, buildAuditResponse, buildBrowseResponse, buildCheckpointResponse, buildChroniclePostResponse, buildChronicleRefResponse, buildChronicleResponse, buildClockGetResponse, buildConfigPayload, buildDiaryResponse, buildEconomyResponse, buildFileGetResponse, buildHealthPayload, buildMapGetResponse, buildMemorySettingsResponse, buildModelsPayload, buildPromptResponse, buildPromptTurnResponse, buildRosterRouteResponse, buildScheduleResponse, buildServicesResponse, buildSessionHealthResponse, buildTimeResponse, buildWatchResponse, buildWorldResponse, buildWorldsResponse, handleAgentCreate, handleAgentSay, handleAgentSession, handleAgentStop, handleAgentWake, handleChronicleRun, handleClockRun, handlePersona, handleScheduleRun, handleServiceToggle, handleWatchPost, handleWatchWake, handleWorldCreate, handleWorldStart, handleWorldStop, invokePhotoGet,
+    applyAgentDelete, applyAgentModel, applyBrowseMkdir, applyChroniclePromote, applyClockPost, applyConfigModel, applyEconomyPost, applyFilePut, applyMapPost, applyMemorySettingsPost, applySessionHealthPost, applyPostCreate, applyPostDelete, applyPrimaryAgentPost, applyRootConfig, applySchedulePost, buildAgentDetailResponse, buildAgentStatusResponse, buildAgentWorldResponse, buildAlbumResponse, buildAuditResponse, buildBrowseResponse, buildCheckpointResponse, buildChroniclePostResponse, buildChronicleRefResponse, buildChronicleResponse, buildClockGetResponse, buildConfigPayload, buildDiaryResponse, buildEconomyResponse, buildFileGetResponse, buildHealthPayload, buildMapGetResponse, buildMemorySettingsResponse, buildModelsPayload, buildPromptResponse, buildPromptTurnResponse, buildRosterRouteResponse, buildScheduleResponse, buildServicesResponse, buildSessionHealthResponse, buildTimeResponse, buildWatchResponse, buildWorldResponse, buildWorldsResponse, handleAgentCreate, handleAgentSay, handleAgentSession, handleAgentStop, handleAgentWake, handleChronicleRun, handleClockRun, handlePersona, handleScheduleRun, handleServiceToggle, handleWatchPost, handleWatchWake, handleWorldCreate, handleWorldStart, handleWorldStop, invokePhotoGet,
 } from '../plugin/routes.mjs';
 
 const NOW = Date.parse('2026-12-15T12:00:00Z');
@@ -421,9 +421,11 @@ test('T57 GET /world：聚合元信息/成员/lore/roomDocs/worldDoc/places，pl
         worldPath: (world, name) => `/${world}/${name}`,
         worldMeta: () => ({ id: 'w1', name: '测试世界', state: 'running' }),
         worldDocInfo: () => ({ title: '设定', words: 10 }),
+        primaryAgent: 'alice',
     });
     assert.deepEqual(body, {
         id: 'w1', name: '测试世界', state: 'running',
+        primaryAgent: 'alice',
         agents: [{ id: 'alice', name: '阿狸' }],
         lore: ['a.md'], roomDocs: ['b.md'], worldDoc: { title: '设定', words: 10 },
         places: [{ id: 'shop', name: '粮店', kind: 'shop' }],
@@ -439,6 +441,35 @@ test('T57 GET /world：map.json 缺失时 placesForOverview(undefined) 仍返回
         worldPath: () => '', worldMeta: () => ({ id: 'w1' }), worldDocInfo: () => ({ title: '', words: 0 }),
     });
     assert.deepEqual(body.places, []);
+});
+
+test('T6.11 POST /world：只接受存在的角色；写入 settings.primaryAgent 并审计；同值不重复写', () => {
+    const writes = [];
+    const audits = [];
+    const base = {
+        world: 'w1', body: { primaryAgent: 'bob' },
+        listAgents: () => [{ id: 'alice' }, { id: 'bob' }],
+        readJsonSafe: () => ({ beatTimes: ['08:00'], primaryAgent: 'alice', economy: { allowance: 50 } }),
+        worldPath: (world, name) => `/${world}/${name}`,
+        writeFileAtomic: (file, text) => writes.push({ file, text }),
+        auditGenesis: (ctx, entry) => audits.push({ ctx, entry }), ctx: { marker: 1 },
+    };
+    const ok = applyPrimaryAgentPost(base);
+    assert.equal(ok.status, 200);
+    assert.deepEqual(ok.body, { ok: true, primaryAgent: 'bob', changed: true, previous: 'alice' });
+    assert.equal(writes.length, 1);
+    assert.equal(writes[0].file, '/w1/settings.json');
+    assert.equal(JSON.parse(writes[0].text).primaryAgent, 'bob');
+    assert.equal(JSON.parse(writes[0].text).beatTimes[0], '08:00', '保留其他设置');
+    assert.deepEqual(audits, [{ ctx: { marker: 1 }, entry: { action: 'world.primary.set', world: 'w1', agent: 'bob', previous: 'alice' } }]);
+
+    const bad = applyPrimaryAgentPost({ ...base, body: { primaryAgent: 'nobody' } });
+    assert.equal(bad.status, 400);
+    assert.equal(bad.body.error, 'UNKNOWN_AGENT');
+    const same = applyPrimaryAgentPost({ ...base, body: { primaryAgent: 'alice' } });
+    assert.deepEqual(same.body, { ok: true, primaryAgent: 'alice', changed: false, previous: 'alice' });
+    assert.equal(writes.length, 1);
+    assert.equal(audits.length, 1);
 });
 
 test('T57 GET /services：异步 serviceStates 原样包进 services，world 正确传入', async () => {
@@ -1241,6 +1272,7 @@ test('T57 DELETE /agent：非法 id 400；confirm 不匹配 400；removeAgentDat
     assert.equal((await applyAgentDelete({ ...base, agent: '../bad' })).status, 400);
     assert.equal((await applyAgentDelete({ ...base, confirm: 'bob' })).body.error, 'CONFIRM_REQUIRED');
     assert.equal((await applyAgentDelete({ ...base, removeAgentData: async () => false })).status, 404);
+    assert.equal((await applyAgentDelete({ ...base, primaryAgent: 'alice' })).body.error, 'PRIMARY_AGENT');
     assert.equal(audits.length, 0);
     const ok = await applyAgentDelete(base);
     assert.deepEqual(ok, { status: 200, body: { ok: true, agent: 'alice', cleaned } });
