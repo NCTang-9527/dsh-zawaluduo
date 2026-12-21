@@ -7,15 +7,17 @@
  */
 import { join } from 'node:path';
 import { primaryAgentChoice } from './lib/primary.mjs';
+import { normalizeOwner } from './lib/owner.mjs';
+import { WORLD_LAYERS } from './lib/world-fields.mjs';
 
 export const ROUTE_PREFIX = '/dsh-zawaluduo';
 
 /** 不需要 DSH 会话 cookie 的唯一路由（/health 只报活，不含路径或身份）。 */
 export const PUBLIC_ROUTES = Object.freeze(['/health']);
 
-/** 当前 plugin/index.js 声明的全部路径（49 条；与 route-probe.staticCheck().declared 对账）。 */
+/** 当前 plugin/index.js 声明的全部路径（50 条；与 route-probe.staticCheck().declared 对账）。 */
 export const ROUTE_PATHS = Object.freeze([
-    '/agent', '/agent-model', '/agent-say', '/agent-session', '/agent-status', '/agent-stop',
+    '/agent', '/agent-allowance', '/agent-model', '/agent-say', '/agent-session', '/agent-status', '/agent-stop',
     '/agent-wake', '/agent-world', '/agents', '/album', '/audit', '/browse', '/browse/mkdir',
     '/checkpoint', '/chronicle', '/chronicle/promote', '/chronicle/ref', '/chronicle/run',
     '/clock', '/clock/run', '/config', '/config/model', '/diary', '/economy', '/file', '/health',
@@ -33,6 +35,7 @@ const ROUTE_SET = new Set(ROUTE_PATHS);
  */
 export const ROUTE_METHODS = Object.freeze({
     '/agent': ['DELETE', 'GET'],
+    '/agent-allowance': ['GET', 'POST'],
     '/agent-model': ['POST'],
     '/agent-say': ['POST'],
     '/agent-session': ['POST'],
@@ -107,7 +110,7 @@ export function routeAllows(path, method) {
  * GET /health 的 payload。依赖全部注入，便于单测；index.js 只负责把结果 sendJson。
  * 行为与抽取前一致：无根目录 → ok:true/faults:[]；有 city:reconcile → 就地复核一次并重读 faults。
  */
-export function buildHealthPayload({ baseRoot, readJson, layoutDataDir, healthFaults, reconcileAllCities, now = Date.now() }) {
+export function buildHealthPayload({ baseRoot, readJson, layoutDataDir, healthFaults, reconcileAllCities, trashStats, now = Date.now() }) {
     let toolIsolation = 'unknown';
     let faults = [];
     let checkedAt = new Date(now).toISOString();
@@ -127,7 +130,13 @@ export function buildHealthPayload({ baseRoot, readJson, layoutDataDir, healthFa
         }
     }
     catch { /* 没有根目录就是 unknown */ }
-    return { ok: faults.length === 0, checkedAt, toolIsolation, faults };
+    const payload = { ok: faults.length === 0, checkedAt, toolIsolation, faults };
+    // T68：回收站条数/占用/保留策略。只在调用方注入时带上，旧调用方与既有测试的 payload 形状不变。
+    if (typeof trashStats === 'function') {
+        try { payload.trash = trashStats(); }
+        catch { /* 统计失败不影响 /health */ }
+    }
+    return payload;
 }
 
 /** GET /models 的 payload：把 llm 的 provider/model 目录压成 {provider,model,name}，取不到就空。 */
@@ -322,6 +331,7 @@ export async function applyAgentModel({
 /** GET /world：世界元信息 + 成员 + 设定/房间文档 + 建筑只读投影（全部注入）。 */
 export function buildWorldResponse({
     world, listAgents, worldFileList, placesForOverview, readJsonSafe, worldPath, worldMeta, worldDocInfo, primaryAgent,
+    worldFields, worldPreview,
 }) {
     const agents = listAgents(world);
     const files = worldFileList(world);
@@ -331,10 +341,30 @@ export function buildWorldResponse({
         primaryAgent: typeof primaryAgent === 'string' && primaryAgent ? primaryAgent : null,
         agents,
         lore: files.lore,
-        roomDocs: files.roomDocs,
         worldDoc: worldDocInfo(world),
         places,
+        // T72：分层世界设定（shared/world.json）与模型读到的渲染副本。只在调用方注入时带。
+        ...(worldFields && typeof worldFields === 'object' ? { worldFields, worldLayers: WORLD_LAYERS } : {}),
+        ...(typeof worldPreview === 'string' ? { worldPreview } : {}),
     };
+}
+
+/**
+ * POST /world {fields}（T72）：保存世界设定的五层字段。
+ * 字段都必须是字符串（缺省按空串）；不合法 400 BAD_WORLD_FIELDS，不写盘。
+ */
+export function applyWorldFieldsPost({ world, body, saveWorldFields, auditGenesis, ctx }) {
+    const raw = body && body.fields;
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw))
+        return { status: 400, body: { error: 'BAD_WORLD_FIELDS', message: 'fields 要是一个对象' } };
+    for (const layer of WORLD_LAYERS) {
+        if (raw[layer.key] !== undefined && typeof raw[layer.key] !== 'string')
+            return { status: 400, body: { error: 'BAD_WORLD_FIELDS', message: `fields.${layer.key} 要是字符串` } };
+    }
+    const saved = saveWorldFields(world, raw);
+    try { auditGenesis?.(ctx, { action: 'world.fields.save', world }); }
+    catch { /* 审计失败不影响已保存的设定 */ }
+    return { status: 200, body: { ok: true, ...saved } };
 }
 
 /**
@@ -383,6 +413,7 @@ export async function buildSessionHealthResponse({
             world: target,
             autoReconnect: settings.autoReconnect,
             reconnectLimit: settings.reconnectLimit,
+            ...(settings.owner ? { owner: normalizeOwner(settings.owner) } : {}),
             agents: await sessionHealthReport(ctx, target),
         },
     };
@@ -657,6 +688,23 @@ export function applySessionHealthPost({ body, saveSettings, loadSettings }) {
             return { status: 400, body: { error: 'BAD_RECONNECT_LIMIT', message: 'reconnectLimit 要是 0–50 的整数' } };
         patch.reconnectLimit = limit;
     }
+    // T70：可配置的主人身份段。只收这五个字段；与现有值合并后归一，未传的字段保持不变。
+    if (body && body.owner !== undefined) {
+        const raw = body.owner;
+        const bad = (message) => ({ status: 400, body: { error: 'BAD_OWNER', message } });
+        if (!raw || typeof raw !== 'object' || Array.isArray(raw))
+            return bad('owner 要是一个对象');
+        if (raw.enabled !== undefined && typeof raw.enabled !== 'boolean')
+            return bad('owner.enabled 要 true/false');
+        for (const key of ['name', 'relation', 'note'])
+            if (raw[key] !== undefined && typeof raw[key] !== 'string')
+                return bad(`owner.${key} 要是字符串`);
+        if (raw.aliases !== undefined && (!Array.isArray(raw.aliases) || raw.aliases.some((a) => typeof a !== 'string')))
+            return bad('owner.aliases 要是字符串数组');
+        const before = loadSettings();
+        const current = before && before.owner && typeof before.owner === 'object' ? before.owner : {};
+        patch.owner = normalizeOwner({ ...current, ...raw });
+    }
     if (!Object.keys(patch).length)
         return { status: 400, body: { error: 'EMPTY_PATCH', message: '没有要保存的字段' } };
     try {
@@ -666,7 +714,15 @@ export function applySessionHealthPost({ body, saveSettings, loadSettings }) {
         return { status: 400, body: { error: 'BAD_SETTINGS', message: String(error?.message ?? error) } };
     }
     const settings = loadSettings();
-    return { status: 200, body: { ok: true, autoReconnect: settings.autoReconnect, reconnectLimit: settings.reconnectLimit } };
+    return {
+        status: 200,
+        body: {
+            ok: true,
+            autoReconnect: settings.autoReconnect,
+            reconnectLimit: settings.reconnectLimit,
+            ...(settings.owner ? { owner: normalizeOwner(settings.owner) } : {}),
+        },
+    };
 }
 
 /** GET /watch：观察者元信息、单独花费账（stepCost 折钱）与编年史天数。 */
@@ -1050,40 +1106,42 @@ export function handlePersona({
 /** GET /clock：时钟设置、今日花费、token 用量/上限、有效模型与 kinds 聚合。 */
 export function buildClockGetResponse({
     loadSettings, localDay, readSpend, readUsage, nextClockAt, unknownPricedModels, tokenGate, resolveModelSelection,
+    readUsageHistory,
 }) {
     const settings = loadSettings();
     const day = localDay();
     const spend = readSpend();
     const usage = readUsage();
-    return {
-        status: 200,
-        body: {
-            enabled: settings.clock.enabled,
-            time: settings.clock.time,
-            prompt: settings.clock.prompt,
-            dailyBudget: settings.dailyBudget ?? null,
-            today: day,
-            spend: Math.round((spend.day === day ? spend.yuan : 0) * 1e6) / 1e6,
-            lastClockDay: settings.lastClockDay ?? null,
-            budgetRemindedDay: settings.budgetRemindedDay ?? null,
-            nextRunAt: nextClockAt(settings.clock.time),
-            unpricedModels: [...unknownPricedModels],
-            tokens: {
-                used: usage.world?.total ?? 0,
-                worldLimit: settings.tokenWorldLimit ?? null,
-                agentLimit: settings.tokenAgentLimit ?? null,
-                over: !tokenGate({ worldTotal: usage.world?.total, worldLimit: settings.tokenWorldLimit }).run,
-                residents: Object.fromEntries(
-                    Object.entries(usage.residents ?? {}).map(([id, stat]) => [id, stat.total ?? 0]),
-                ),
-            },
-            models: (() => {
-                const resolved = resolveModelSelection(undefined);
-                return { effective: resolved.selection ?? null, source: resolved.source };
-            })(),
-            kinds: usage.kinds ?? {},
+    const body = {
+        enabled: settings.clock.enabled,
+        time: settings.clock.time,
+        prompt: settings.clock.prompt,
+        dailyBudget: settings.dailyBudget ?? null,
+        today: day,
+        spend: Math.round((spend.day === day ? spend.yuan : 0) * 1e6) / 1e6,
+        lastClockDay: settings.lastClockDay ?? null,
+        budgetRemindedDay: settings.budgetRemindedDay ?? null,
+        nextRunAt: nextClockAt(settings.clock.time),
+        unpricedModels: [...unknownPricedModels],
+        tokens: {
+            used: usage.world?.total ?? 0,
+            worldLimit: settings.tokenWorldLimit ?? null,
+            agentLimit: settings.tokenAgentLimit ?? null,
+            over: !tokenGate({ worldTotal: usage.world?.total, worldLimit: settings.tokenWorldLimit }).run,
+            residents: Object.fromEntries(
+                Object.entries(usage.residents ?? {}).map(([id, stat]) => [id, stat.total ?? 0]),
+            ),
         },
+        models: (() => {
+            const resolved = resolveModelSelection(undefined);
+            return { effective: resolved.selection ?? null, source: resolved.source };
+        })(),
+        kinds: usage.kinds ?? {},
     };
+    // T75：最近 7 天趋势（每天 total，缺的天补 0）。只在调用方注入时带，旧调用方形状不变。
+    if (typeof readUsageHistory === 'function')
+        body.history = readUsageHistory();
+    return { status: 200, body };
 }
 
 /** GET /prompt/turn：解析 world/agent/slot 并构造预览回合，返回 turnPrompt 文本。 */
@@ -1679,7 +1737,7 @@ export async function handleWorldCreate({
     const dir = worldDir(id);
     if (existsSync(layoutWorldMetaFile(baseRoot(), id)))
         return { status: 409, body: { error: 'ALREADY_EXISTS', message: '这个世界已经存在' } };
-    for (const sub of ['shared/lore', 'shared/room', 'shared/album', 'homes'])
+    for (const sub of ['shared/lore', 'shared/album', 'homes'])
         mkdirSync(join(dir, sub), { recursive: true });
     writeFileSync(layoutWorldMetaFile(baseRoot(), id), JSON.stringify({ schemaVersion: 2, id, name: name || id, createdAt: new Date(now).toISOString() }, null, 2) + '\n');
     ensureCityLord(id);
@@ -1749,4 +1807,101 @@ export async function handleWorldCreate({
 /** GET /photo：二进制/图片由 servePhoto 直接写响应；抽出仅为记录调用并便于单测路由参数。 */
 export function invokePhotoGet({ req, res, world, scope, agent, filePath, servePhoto }) {
     servePhoto(req, res, world, scope, agent, filePath);
+}
+
+// ---------- T74：按人零花 ----------
+
+/** 角色当前的零花视图：own=单独设置（没设是 null），effective=生效值，worldDefault=世界默认。 */
+export function allowanceView(meta, economy) {
+    const worldDefault = Number(economy?.allowance) || 0;
+    const raw = meta && meta.allowance;
+    const own = raw !== undefined && raw !== null && raw !== '' && Number.isFinite(Number(raw)) ? Number(raw) : null;
+    return { own, effective: own ?? worldDefault, worldDefault };
+}
+
+/** GET /agent-allowance?world=&agent=：返回 allowanceView，界面不用自己算默认回落。 */
+export function buildAgentAllowanceResponse({ world, agent, validId, agentDir, existsSync, layoutHomeFile, baseRoot, readJson, resolveEconomy, worldDir }) {
+    if (!validId(world) || !validId(agent))
+        return { status: 400, body: { error: 'world and agent required' } };
+    const metaFile = layoutHomeFile(baseRoot(), world, agent, 'agent.json');
+    if (!existsSync(metaFile))
+        return { status: 404, body: { error: 'NOT_FOUND' } };
+    const meta = readJson(metaFile) ?? {};
+    const economy = resolveEconomy(worldDir(world));
+    return { status: 200, body: { ok: true, world, agent, allowance: allowanceView(meta, economy) } };
+}
+
+/**
+ * POST /agent-allowance（T74）：`allowance` 设/清（null → 改回跟世界默认），`grant` 一次性发放。
+ * 先全部校验再写盘；金额范围 0–10000（allowance）或 >0–10000（grant），保留两位小数。
+ */
+export function applyAgentAllowancePost({
+    world, agent, body, validId, agentDir, existsSync, layoutHomeFile, baseRoot, readJson, writeFileSync,
+    resolveEconomy, worldDir, grantAllowance, auditGenesis, ctx,
+}) {
+    if (!validId(world) || !validId(agent))
+        return { status: 400, body: { error: 'world and agent required' } };
+    const metaFile = layoutHomeFile(baseRoot(), world, agent, 'agent.json');
+    if (!existsSync(metaFile))
+        return { status: 404, body: { error: 'NOT_FOUND' } };
+    const meta = readJson(metaFile) ?? {};
+    const hasSet = body && body.allowance !== undefined;
+    const hasGrant = body && body.grant !== undefined;
+    if (!hasSet && !hasGrant)
+        return { status: 400, body: { error: 'EMPTY_PATCH', message: '要给 allowance 或 grant' } };
+    let nextAllowance;
+    if (hasSet) {
+        if (body.allowance === null || body.allowance === '') {
+            nextAllowance = null;
+        }
+        else {
+            if (typeof body.allowance !== 'number' && typeof body.allowance !== 'string')
+                return { status: 400, body: { error: 'BAD_ALLOWANCE', message: 'allowance 要是 0–10000 的数字（或 null 改回默认）' } };
+            const n = Number(body.allowance);
+            if (!Number.isFinite(n) || n < 0 || n > 10000)
+                return { status: 400, body: { error: 'BAD_ALLOWANCE', message: 'allowance 要是 0–10000 的数字（或 null 改回默认）' } };
+            nextAllowance = Math.round(n * 100) / 100;
+        }
+    }
+    let grantAmount;
+    if (hasGrant) {
+        if (typeof body.grant !== 'number' && typeof body.grant !== 'string')
+            return { status: 400, body: { error: 'BAD_GRANT', message: 'grant 要是 0–10000 之间的正数' } };
+        const n = Number(body.grant);
+        if (!Number.isFinite(n) || n <= 0 || n > 10000)
+            return { status: 400, body: { error: 'BAD_GRANT', message: 'grant 要是 0–10000 之间的正数' } };
+        grantAmount = Math.round(n * 100) / 100;
+        if (grantAmount <= 0)
+            return { status: 400, body: { error: 'BAD_GRANT', message: 'grant 至少要 0.01' } };
+    }
+    if (hasSet) {
+        if (nextAllowance === null)
+            delete meta.allowance;
+        else
+            meta.allowance = nextAllowance;
+        writeFileSync(metaFile, JSON.stringify(meta, null, 2) + '\n');
+        try { auditGenesis?.(ctx, { action: 'agent.allowance.set', world, agent, allowance: nextAllowance }); }
+        catch { /* 审计失败不影响已保存 */ }
+    }
+    let grant;
+    if (hasGrant) {
+        const result = grantAllowance({
+            worldDir: worldDir(world), homeOf: (id) => agentDir(world, id), agent, amount: grantAmount,
+            note: typeof body.note === 'string' ? body.note : undefined,
+        });
+        if (!result || !result.ok)
+            return { status: 400, body: { error: 'BAD_GRANT', message: '发放失败' } };
+        grant = { amount: result.amount, money: result.money };
+        try { auditGenesis?.(ctx, { action: 'agent.allowance.grant', world, agent, amount: result.amount }); }
+        catch { /* 审计失败不影响已发放 */ }
+    }
+    const economy = resolveEconomy(worldDir(world));
+    return {
+        status: 200,
+        body: {
+            ok: true, world, agent,
+            allowance: allowanceView(meta, economy),
+            ...(grant ? { grant } : {}),
+        },
+    };
 }

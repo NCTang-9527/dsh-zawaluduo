@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import { join } from 'node:path';
 
 import {
-    applyAgentDelete, applyAgentModel, applyBrowseMkdir, applyChroniclePromote, applyClockPost, applyConfigModel, applyEconomyPost, applyFilePut, applyMapPost, applyMemorySettingsPost, applySessionHealthPost, applyPostCreate, applyPostDelete, applyPrimaryAgentPost, applyRootConfig, applySchedulePost, buildAgentDetailResponse, buildAgentStatusResponse, buildAgentWorldResponse, buildAlbumResponse, buildAuditResponse, buildBrowseResponse, buildCheckpointResponse, buildChroniclePostResponse, buildChronicleRefResponse, buildChronicleResponse, buildClockGetResponse, buildConfigPayload, buildDiaryResponse, buildEconomyResponse, buildFileGetResponse, buildHealthPayload, buildMapGetResponse, buildMemorySettingsResponse, buildModelsPayload, buildPromptResponse, buildPromptTurnResponse, buildRosterRouteResponse, buildScheduleResponse, buildServicesResponse, buildSessionHealthResponse, buildTimeResponse, buildWatchResponse, buildWorldResponse, buildWorldsResponse, handleAgentCreate, handleAgentSay, handleAgentSession, handleAgentStop, handleAgentWake, handleChronicleRun, handleClockRun, handlePersona, handleScheduleRun, handleServiceToggle, handleWatchPost, handleWatchWake, handleWorldCreate, handleWorldStart, handleWorldStop, invokePhotoGet,
+    applyAgentDelete, applyAgentAllowancePost, buildAgentAllowanceResponse, allowanceView, applyAgentModel, applyBrowseMkdir, applyChroniclePromote, applyClockPost, applyConfigModel, applyEconomyPost, applyFilePut, applyMapPost, applyMemorySettingsPost, applySessionHealthPost, applyPostCreate, applyPostDelete, applyPrimaryAgentPost, applyWorldFieldsPost, applyRootConfig, applySchedulePost, buildAgentDetailResponse, buildAgentStatusResponse, buildAgentWorldResponse, buildAlbumResponse, buildAuditResponse, buildBrowseResponse, buildCheckpointResponse, buildChroniclePostResponse, buildChronicleRefResponse, buildChronicleResponse, buildClockGetResponse, buildConfigPayload, buildDiaryResponse, buildEconomyResponse, buildFileGetResponse, buildHealthPayload, buildMapGetResponse, buildMemorySettingsResponse, buildModelsPayload, buildPromptResponse, buildPromptTurnResponse, buildRosterRouteResponse, buildScheduleResponse, buildServicesResponse, buildSessionHealthResponse, buildTimeResponse, buildWatchResponse, buildWorldResponse, buildWorldsResponse, handleAgentCreate, handleAgentSay, handleAgentSession, handleAgentStop, handleAgentWake, handleChronicleRun, handleClockRun, handlePersona, handleScheduleRun, handleServiceToggle, handleWatchPost, handleWatchWake, handleWorldCreate, handleWorldStart, handleWorldStop, invokePhotoGet,
 } from '../plugin/routes.mjs';
 
 const NOW = Date.parse('2026-12-15T12:00:00Z');
@@ -410,12 +410,12 @@ test('T57 POST /agent-model：会话无效或 selectModel 抛错 → 配置仍�
     assert.equal(throwing.writes.length, 1);
 });
 
-test('T57 GET /world：聚合元信息/成员/lore/roomDocs/worldDoc/places，places 来自只读投影', () => {
+test('T57 GET /world：聚合元信息/成员/lore/worldDoc/places（T73 起不再有 roomDocs），places 来自只读投影', () => {
     const projected = [];
     const body = buildWorldResponse({
         world: 'w1',
         listAgents: () => [{ id: 'alice', name: '阿狸' }],
-        worldFileList: () => ({ lore: ['a.md'], roomDocs: ['b.md'] }),
+        worldFileList: () => ({ lore: ['a.md'] }),
         placesForOverview: (map) => { projected.push(map); return [{ id: 'shop', name: '粮店', kind: 'shop' }]; },
         readJsonSafe: () => ({ places: [{ id: 'shop', name: '粮店', kind: 'shop', secret: 1 }] }),
         worldPath: (world, name) => `/${world}/${name}`,
@@ -427,7 +427,7 @@ test('T57 GET /world：聚合元信息/成员/lore/roomDocs/worldDoc/places，pl
         id: 'w1', name: '测试世界', state: 'running',
         primaryAgent: 'alice',
         agents: [{ id: 'alice', name: '阿狸' }],
-        lore: ['a.md'], roomDocs: ['b.md'], worldDoc: { title: '设定', words: 10 },
+        lore: ['a.md'], worldDoc: { title: '设定', words: 10 },
         places: [{ id: 'shop', name: '粮店', kind: 'shop' }],
     });
     assert.deepEqual(projected, [{ places: [{ id: 'shop', name: '粮店', kind: 'shop', secret: 1 }] }]);
@@ -436,7 +436,7 @@ test('T57 GET /world：聚合元信息/成员/lore/roomDocs/worldDoc/places，pl
 
 test('T57 GET /world：map.json 缺失时 placesForOverview(undefined) 仍返回空数组，不抛', () => {
     const body = buildWorldResponse({
-        world: 'w1', listAgents: () => [], worldFileList: () => ({ lore: [], roomDocs: [] }),
+        world: 'w1', listAgents: () => [], worldFileList: () => ({ lore: [] }),
         placesForOverview: (map) => (map?.places ?? []), readJsonSafe: () => undefined,
         worldPath: () => '', worldMeta: () => ({ id: 'w1' }), worldDocInfo: () => ({ title: '', words: 0 }),
     });
@@ -928,6 +928,43 @@ test('T69 POST /session-health：布尔 + 0–50 整数校验；成功写盘并�
     assert.equal(applySessionHealthPost({ body: { reconnectLimit: -1 }, saveSettings: () => {}, loadSettings: () => ({}) }).body.error, 'BAD_RECONNECT_LIMIT');
     assert.equal(applySessionHealthPost({ body: { reconnectLimit: 51 }, saveSettings: () => {}, loadSettings: () => ({}) }).body.error, 'BAD_RECONNECT_LIMIT');
     assert.equal(applySessionHealthPost({ body: {}, saveSettings: () => {}, loadSettings: () => ({}) }).body.error, 'EMPTY_PATCH');
+});
+
+test('T70 POST /session-health：owner 字段校验、合并保存、回生效值；GET 带回 owner', async () => {
+    let stored = {};
+    const saveSettings = (patch) => { stored = { ...stored, ...patch }; };
+    const loadSettings = () => ({ autoReconnect: false, reconnectLimit: 2, ...stored });
+    const r1 = applySessionHealthPost({ body: { owner: { enabled: true, name: '主人', aliases: ['城主'] } }, saveSettings, loadSettings });
+    assert.equal(r1.status, 200);
+    assert.equal(r1.body.owner.enabled, true);
+    assert.deepEqual(r1.body.owner.aliases, ['城主']);
+    assert.equal(r1.body.owner.relation, '');
+    // 第二次只改 relation，其它字段保留
+    const r2 = applySessionHealthPost({ body: { owner: { relation: '她唯一能说上话的人。' } }, saveSettings, loadSettings });
+    assert.equal(r2.body.owner.enabled, true);
+    assert.deepEqual(r2.body.owner.aliases, ['城主']);
+    assert.equal(r2.body.owner.relation, '她唯一能说上话的人。');
+    // 非法输入不写盘
+    const before = JSON.stringify(stored);
+    for (const owner of [null, [], 'x', { enabled: 'yes' }, { name: 3 }, { aliases: '城主' }, { aliases: [1] }]) {
+        const bad = applySessionHealthPost({ body: { owner }, saveSettings, loadSettings });
+        assert.equal(bad.status, 400);
+        assert.equal(bad.body.error, 'BAD_OWNER');
+    }
+    assert.equal(JSON.stringify(stored), before);
+    // GET /session-health 带 owner
+    const got = await buildSessionHealthResponse({
+        requestedWorld: '', world: 'w1', baseRoot: () => '/root', listWorlds: () => ['w1'], validId: () => true,
+        loadSettings, sessionHealthReport: async () => [], ctx: {},
+    });
+    assert.equal(got.status, 200);
+    assert.equal(got.body.owner.relation, '她唯一能说上话的人。');
+    // 旧 loadSettings 没有 owner 时响应形状不变
+    const legacy = await buildSessionHealthResponse({
+        requestedWorld: '', world: 'w1', baseRoot: () => '/root', listWorlds: () => ['w1'], validId: () => true,
+        loadSettings: () => ({ autoReconnect: true, reconnectLimit: 3 }), sessionHealthReport: async () => [], ctx: {},
+    });
+    assert.equal('owner' in legacy.body, false);
 });
 
 test('T57 GET /watch：无根409；无会话/无花费 → exists:false spend:null；有花费时 stepCost 折钱并保留原字段', () => {
@@ -2021,7 +2058,7 @@ test('T57 POST /worlds：无 agentId →建4子目录+world.json+ensureCityLord/
     assert.equal(r.status, 201);
     assert.deepEqual(r.body.world, { id: 'newworld', name: '新世界' });
     assert.equal(r.body.agent, undefined);
-    assert.deepEqual(state.mkdirs.map((m) => m.dir), ['/root/worlds/newworld/shared/lore', '/root/worlds/newworld/shared/room', '/root/worlds/newworld/shared/album', '/root/worlds/newworld/homes']);
+        assert.deepEqual(state.mkdirs.map((m) => m.dir), ['/root/worlds/newworld/shared/lore', '/root/worlds/newworld/shared/album', '/root/worlds/newworld/homes']);
     assert.ok(state.mkdirs.every((m) => m.opts.recursive === true));
     assert.equal(state.writes.length, 1);
     assert.equal(state.writes[0].file, '/root/worlds/newworld/world.json');
@@ -2086,4 +2123,152 @@ test('新建世界不带首角色：不调 savePersonaFields', async () => {
     const r = await handleWorldCreate(deps);
     assert.equal(r.status, 201);
     assert.equal(called, 0);
+});
+
+test('T68 /health payload：注入 trashStats 时带回收站摘要；统计失败不影响 ok；不注入则无该字段', () => {
+    const { deps } = healthDeps({ root: '/world-root' });
+    const trash = { count: 3, bytes: 2048, keepDays: 30, keepCount: 50 };
+    const withTrash = buildHealthPayload({ ...deps, trashStats: () => trash });
+    assert.deepEqual(withTrash.trash, trash);
+    assert.equal(withTrash.ok, true);
+    const broken = buildHealthPayload({ ...deps, trashStats: () => { throw new Error('boom'); } });
+    assert.equal(broken.ok, true);
+    assert.equal('trash' in broken, false);
+    const plain = buildHealthPayload(deps);
+    assert.equal('trash' in plain, false);
+});
+
+test('T75 GET /clock：注入 readUsageHistory 时带近 7 天 history；不注入则形状不变', () => {
+    const history = [{ day: '2026-12-10', total: 0 }, { day: '2026-12-16', total: 120 }];
+    const base = {
+        loadSettings: () => ({ clock: { enabled: true, time: '00:30', prompt: '记一笔' }, tokenWorldLimit: 100 }),
+        localDay: () => '2026-12-16', readSpend: () => ({ day: '2026-12-16', yuan: 1 }),
+        readUsage: () => ({ world: { total: 120 }, residents: {}, kinds: {} }),
+        nextClockAt: () => 'x', unknownPricedModels: [], tokenGate: () => ({ run: false }), resolveModelSelection: () => ({}),
+    };
+    const withHistory = buildClockGetResponse({ ...base, readUsageHistory: () => history }).body;
+    assert.deepEqual(withHistory.history, history);
+    assert.equal(withHistory.tokens.used, 120);
+    const without = buildClockGetResponse(base).body;
+    assert.equal('history' in without, false);
+});
+
+test('T72 POST /world {fields}：字段类型校验；成功回 fields/text 并写审计；失败不写盘', () => {
+    const saved = [];
+    const audits = [];
+    const deps = {
+        world: 'w1',
+        saveWorldFields: (world, fields) => { saved.push([world, fields]); return { fields: { ...fields }, text: '# 新世界' }; },
+        auditGenesis: (ctx, entry) => audits.push([ctx, entry]),
+        ctx: { marker: 1 },
+    };
+    for (const fields of [null, [], 'x', { 世界名: 3 }, { 规矩: ['a'] }]) {
+        const bad = applyWorldFieldsPost({ ...deps, body: { fields } });
+        assert.equal(bad.status, 400);
+        assert.equal(bad.body.error, 'BAD_WORLD_FIELDS');
+    }
+    assert.equal(saved.length, 0);
+    const ok = applyWorldFieldsPost({ ...deps, body: { fields: { 世界名: '新世界', 这是什么地方: '地方' } } });
+    assert.equal(ok.status, 200);
+    assert.equal(ok.body.ok, true);
+    assert.equal(ok.body.text, '# 新世界');
+    assert.deepEqual(ok.body.fields, { 世界名: '新世界', 这是什么地方: '地方' });
+    assert.equal(saved.length, 1);
+    assert.equal(saved[0][0], 'w1');
+    assert.deepEqual(audits[0][1], { action: 'world.fields.save', world: 'w1' });
+});
+
+test('T72 GET /world：注入 worldFields/worldPreview 时带五层字段与渲染副本；不注入则形状不变', () => {
+    const base = {
+        world: 'w1', listAgents: () => [], worldFileList: () => ({ lore: [] }),
+        placesForOverview: () => [], readJsonSafe: () => ({}), worldPath: (w, n) => `/${w}/${n}`,
+        worldMeta: () => ({ id: 'w1', name: '测试世界' }), worldDocInfo: () => ({ path: 'world.md', exists: true, bytes: 1 }),
+        primaryAgent: null,
+    };
+    const withFields = buildWorldResponse({ ...base, worldFields: { 世界名: '新世界' }, worldPreview: '# 新世界' });
+    assert.deepEqual(withFields.worldFields, { 世界名: '新世界' });
+    assert.equal(withFields.worldLayers.length, 5);
+    assert.equal(withFields.worldPreview, '# 新世界');
+    const legacy = buildWorldResponse(base);
+    assert.equal('worldFields' in legacy, false);
+    assert.equal('worldLayers' in legacy, false);
+    assert.equal('worldPreview' in legacy, false);
+});
+
+test('T74 allowanceView：没设/设 0/设 80 与默认回落', () => {
+    assert.deepEqual(allowanceView({}, { allowance: 50 }), { own: null, effective: 50, worldDefault: 50 });
+    assert.deepEqual(allowanceView({ allowance: 0 }, { allowance: 50 }), { own: 0, effective: 0, worldDefault: 50 });
+    assert.deepEqual(allowanceView({ allowance: 80 }, { allowance: 50 }), { own: 80, effective: 80, worldDefault: 50 });
+    assert.deepEqual(allowanceView({ allowance: 'x' }, { allowance: 50 }), { own: null, effective: 50, worldDefault: 50 });
+});
+
+test('T74 GET /agent-allowance：校验 / 404 / 正常返回 allowanceView', () => {
+    const base = {
+        validId: (v) => typeof v === 'string' && /^[\w.-]+$/.test(v),
+        agentDir: (w, a) => `/root/worlds/${w}/homes/${a}`,
+        existsSync: () => true,
+        layoutHomeFile: (root, w, a, name) => `${root}/worlds/${w}/homes/${a}/${name}`,
+        baseRoot: () => '/root',
+        readJson: () => ({ id: 'a', allowance: 80 }),
+        resolveEconomy: () => ({ allowance: 50 }),
+        worldDir: (w) => `/root/worlds/${w}`,
+    };
+    assert.equal(buildAgentAllowanceResponse({ ...base, world: '../bad', agent: 'a' }).status, 400);
+    assert.equal(buildAgentAllowanceResponse({ ...base, world: 'w', agent: 'a', existsSync: () => false }).status, 404);
+    const ok = buildAgentAllowanceResponse({ ...base, world: 'w', agent: 'a' });
+    assert.equal(ok.status, 200);
+    assert.deepEqual(ok.body.allowance, { own: 80, effective: 80, worldDefault: 50 });
+});
+
+test('T74 POST /agent-allowance：先校验再写盘；设置/清除/一次性发放与审计', () => {
+    const state = { meta: { id: 'a', name: 'A' }, writes: [], grants: [], audits: [] };
+    const deps = {
+        world: 'w', agent: 'a',
+        validId: (v) => typeof v === 'string' && /^[\w.-]+$/.test(v),
+        agentDir: (w, a) => `/root/worlds/${w}/homes/${a}`,
+        existsSync: () => true,
+        layoutHomeFile: () => '/root/worlds/w/homes/a/agent.json',
+        baseRoot: () => '/root',
+        readJson: () => state.meta,
+        writeFileSync: (file, text) => { state.writes.push(text); state.meta = JSON.parse(text); },
+        resolveEconomy: () => ({ allowance: 50 }),
+        worldDir: () => '/root/worlds/w',
+        grantAllowance: (opts) => { state.grants.push(opts); return { ok: true, amount: opts.amount, money: 100 }; },
+        auditGenesis: (ctx, entry) => state.audits.push(entry),
+        ctx: {},
+    };
+    assert.equal(applyAgentAllowancePost({ ...deps, body: {} }).body.error, 'EMPTY_PATCH');
+    for (const allowance of [-1, 10001, 'abc', true])
+        assert.equal(applyAgentAllowancePost({ ...deps, body: { allowance } }).body.error, 'BAD_ALLOWANCE');
+    for (const grant of [0, -5, 10001, 'abc'])
+        assert.equal(applyAgentAllowancePost({ ...deps, body: { grant } }).body.error, 'BAD_GRANT');
+    assert.equal(applyAgentAllowancePost({ ...deps, body: { allowance: 80, grant: -1 } }).body.error, 'BAD_GRANT');
+    assert.equal(state.writes.length, 0, '任何一项不合法都不写盘、不发钱');
+    assert.equal(applyAgentAllowancePost({ ...deps, existsSync: () => false, body: { allowance: 1 } }).status, 404);
+
+    const set = applyAgentAllowancePost({ ...deps, body: { allowance: '80' } });
+    assert.equal(set.status, 200);
+    assert.equal(state.meta.allowance, 80);
+    assert.deepEqual(set.body.allowance, { own: 80, effective: 80, worldDefault: 50 });
+    assert.equal(state.audits.at(-1).action, 'agent.allowance.set');
+
+    const cleared = applyAgentAllowancePost({ ...deps, body: { allowance: null } });
+    assert.equal(cleared.status, 200);
+    assert.equal('allowance' in state.meta, false);
+    assert.deepEqual(cleared.body.allowance, { own: null, effective: 50, worldDefault: 50 });
+
+    const granted = applyAgentAllowancePost({ ...deps, body: { grant: 12.34 } });
+    assert.equal(granted.status, 200);
+    assert.equal(state.grants.length, 1);
+    assert.equal(state.grants[0].amount, 12.34);
+    assert.equal(state.grants[0].worldDir, '/root/worlds/w');
+    assert.deepEqual(granted.body.grant, { amount: 12.34, money: 100 });
+    assert.equal(state.audits.at(-1).action, 'agent.allowance.grant');
+
+    const both = applyAgentAllowancePost({ ...deps, body: { allowance: 0, grant: 5 } });
+    assert.equal(both.status, 200);
+    assert.equal(state.meta.allowance, 0);
+    assert.equal(both.body.allowance.own, 0);
+    assert.equal(both.body.allowance.effective, 0);
+    assert.equal(state.grants.length, 2);
 });

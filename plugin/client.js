@@ -224,6 +224,12 @@ background:linear-gradient(180deg,var(--zw-gold),var(--zw-gold-deep))}
 .zw-home-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:14px;align-items:stretch}
 .zw-stat-value{font:600 26px/1.15 var(--zw-serif);letter-spacing:.01em}
 .zw-stat-line{display:flex;flex-wrap:wrap;gap:6px 8px;min-width:0}
+.zw-usage-trend{display:flex;flex-direction:column;gap:4px;margin-top:6px;min-width:0}
+.zw-usage-day{display:flex;align-items:center;gap:6px;min-width:0}
+.zw-usage-daylabel{flex:0 0 auto;font-size:11.5px;color:var(--zw-soft);font-variant-numeric:tabular-nums}
+.zw-usage-track{flex:1 1 auto;min-width:36px;height:6px;border-radius:999px;background:var(--zw-line-soft);overflow:hidden}
+.zw-usage-fill{display:block;height:100%;border-radius:999px;background:var(--zw-gold);opacity:.82}
+.zw-usage-dayvalue{flex:0 0 auto;min-width:52px;text-align:right;font-size:11.5px;color:var(--zw-soft);font-variant-numeric:tabular-nums}
 .zw-pill{display:inline-flex;align-items:center;gap:4px;border:1px solid var(--zw-line-soft);border-radius:999px;padding:3px 8px;font-size:11.5px;color:var(--zw-soft);max-width:100%;overflow-wrap:anywhere}
 .zw-tile{display:flex;flex-direction:column;gap:5px;align-items:flex-start;text-align:left;min-width:0;width:100%;padding:12px 14px;border:1px solid var(--zw-line-soft);border-radius:12px;background:transparent;color:inherit;cursor:pointer;font:inherit}
 .zw-tile:hover{border-color:color-mix(in srgb,var(--zw-gold) 48%,var(--zw-line));background:color-mix(in srgb,var(--zw-gold) 8%,transparent)}
@@ -819,7 +825,8 @@ animation:none}
                 if (!text || busy) return;
                 setBusy(true); setError('');
                 try {
-                    const json = await post('/posts', { world, agent, text });
+                    // 控制台路由要求 ?world=&agent= 在查询串上（POST body 里的 world 不参与路由校验）。
+                    const json = await post('/posts', { world, agent, text }, { world, agent });
                     setDraft('');
                     onChanged(json.posts);
                 }
@@ -1337,6 +1344,7 @@ animation:none}
                             h(Kv, { k: '日记', v: (agentData.diary || []).length }),
                             h(Kv, { k: '笔记 & 投稿', v: files.length }))),
                     h(WorldStateLine, { world, agent }),
+                    h(AgentAllowanceCard, { world, agent, onChanged: () => onRefresh() }),
                     h('div', { className: 'zw-card' },
                         h('div', { className: 'zw-label' }, '模型'),
                         h(AgentModel, { world, agent, models, meta: agentData.meta, onSaved: onRefresh })),
@@ -1468,6 +1476,9 @@ animation:none}
                 h('div', { className: 'zw-label' }, '死信与故障'),
                 h('div', { className: 'zw-meta' }, `最近 24 小时 ${recent.length} 条死信 · 累计 ${Number(info.total) || 0} 条`),
                 h('div', { className: 'zw-meta', role: 'status' }, `系统故障：${faultText}`),
+                info.trash
+                    ? h('div', { className: 'zw-meta' }, `回收站：${Number(info.trash.count) || 0} 条 · ${fmtBytes(Number(info.trash.bytes) || 0)}（保留 ${info.trash.keepDays} 天 / 最多 ${info.trash.keepCount} 条）`)
+                    : null,
                 (info.errors || []).map((message, index) => h('p', { key: `e${index}`, className: 'zw-error', role: 'alert' }, message)),
                 faults.length
                     ? h('div', { className: 'zw-list' }, faults.map((fault, index) => h('div', { key: `${fault.key || 'fault'}-${index}`, className: 'zw-item plain' },
@@ -1666,7 +1677,7 @@ animation:none}
         }
 
         /** T75：Token 用量卡（首页用；数据来自 /clock 与 /watch）。 */
-        function UsageSummaryCard({ tokens, kinds, watch, agents, loading }) {
+        function UsageSummaryCard({ tokens, kinds, watch, agents, loading, history }) {
             const usageResidents = tokens
                 ? Object.entries(tokens.residents || {}).map(([id, total]) => ({
                     id,
@@ -1679,6 +1690,9 @@ animation:none}
                     .sort((a, b) => b.total - a.total)
                 : [];
             const USAGE_KIND_LABEL = { slot: '行动钟', summary: '日结', user: '对话', manual: '手动小钟' };
+            // T75 尾巴：近 7 天趋势（/clock.history，每天一个 total，缺的天补 0）。
+            const usageDays = Array.isArray(history) ? history : [];
+            const usageMax = Math.max(1, ...usageDays.map((item) => Number(item && item.total) || 0));
             return h('div', { className: 'zw-card' },
                 h('div', { className: 'zw-label' }, 'Token 用量（今天）'),
                 tokens
@@ -1693,6 +1707,18 @@ animation:none}
                     : null,
                 usageKinds.length
                     ? h('div', { className: 'zw-stat-line' }, usageKinds.map((item) => h('span', { key: item.kind, className: 'zw-pill' }, `${USAGE_KIND_LABEL[item.kind] || item.kind} ${fmtTokens(item.total)}`)))
+                    : null,
+                usageDays.length
+                    ? h('div', { className: 'zw-usage-trend', 'aria-label': '近 7 天 token 用量' },
+                        h('div', { className: 'zw-meta' }, '近 7 天'),
+                        usageDays.map((item) => {
+                            const total = Number(item && item.total) || 0;
+                            const width = Math.max(2, Math.round(total / usageMax * 100));
+                            return h('div', { key: item.day, className: 'zw-usage-day', title: `${item.day}：${fmtTokens(total)} token` },
+                                h('span', { className: 'zw-usage-daylabel' }, String(item.day || '').slice(5)),
+                                h('span', { className: 'zw-usage-track' }, h('span', { className: 'zw-usage-fill', style: { width: `${width}%` } })),
+                                h('span', { className: 'zw-usage-dayvalue' }, fmtTokens(total)));
+                        }))
                     : null,
                 h('div', { className: 'zw-meta' },
                     watch && watch.spend
@@ -1750,7 +1776,7 @@ animation:none}
                         h('span', { className: 'zw-pill' }, worldState)),
                     h('div', { className: 'zw-meta' }, `${agents.length} 个成员 · 主 agent：${worldData.primaryAgent || '未指定'}`)),
                 h('div', { className: 'zw-home-grid' },
-                    h(UsageSummaryCard, { tokens, kinds, watch: state.watch, agents, loading: state.loading }),
+                    h(UsageSummaryCard, { tokens, kinds, watch: state.watch, agents, loading: state.loading, history: state.clock && state.clock.history }),
                     h('div', { className: 'zw-card' },
                         h('div', { className: 'zw-label' }, '会话健康'),
                         h('div', { className: 'zw-stat-value' }, state.loading ? '…' : (healthAgents.length ? (badHealth.length ? `${badHealth.length} 个需关注` : '全部正常') : '—')),
@@ -1778,7 +1804,7 @@ animation:none}
                         h('button', { className: 'zw-tile', onClick: () => onScreen('runtime') }, h('strong', null, '去运行页配置 →')))),
                 h('div', { className: 'zw-home-grid' },
                     h('button', { className: 'zw-tile', onClick: () => onScreen('overview') },
-                        h('strong', null, '进入世界内容 →'), h('span', { className: 'zw-meta' }, '设定 · 房间 · 公共相册 · 编年史 · 建筑 · 地图')),
+                        h('strong', null, '进入世界内容 →'), h('span', { className: 'zw-meta' }, '设定 · 公共相册 · 编年史 · 建筑 · 地图')),
                     h('button', { className: 'zw-tile', onClick: () => onScreen('roles') },
                         h('strong', null, '角色 →'), h('span', { className: 'zw-meta' }, `${agents.length} 个成员 · 主 agent 徽标 · 会话状态`)),
                     h('button', { className: 'zw-tile', onClick: () => onScreen('runtime') },
@@ -1790,14 +1816,12 @@ animation:none}
                     : null);
         }
 
-        /** 世界总览：只有世界内容（成员 / 设定 / 房间 / 相册 / 世界信息） */
+        /** 世界总览：只有世界内容（成员 / 设定 / 相册 / 世界信息） */
         function WorldOverview({ worldData, onScreen, onNewWorld }) {
             const agents = worldData.agents || [];
-            const room = worldData.roomDocs || [];
             const places = Array.isArray(worldData.places) ? worldData.places : [];
             const sections = [
                 { key: 'settings', label: '世界设定', detail: `${(worldData.lore || []).length} 份设定 · 主文件${worldData.worldDoc && worldData.worldDoc.exists ? '已写' : '待补'}` },
-                { key: 'room', label: '房间', detail: `${room.length} 份` },
                 { key: 'album', label: '公共相册', detail: '点开看' },
                 { key: 'chronicle', label: '编年史', detail: '按天记录大事' },
                 { key: 'buildings', label: '建筑', detail: `${places.length} 个地点 · 自定义地图开发中` },
@@ -1873,10 +1897,96 @@ animation:none}
                         : h('p', { className: 'zw-meta' }, '还没有角色，点右上角「＋ 新建角色」开始建一个。')));
         }
 
-        /** 世界设定：世界主文件（world.md）+ 设定文件（lore/*.md） */
+        /** T72：世界设定的五层填空（shared/world.json → shared/world.md，城主段由插件保留）。 */
+        function WorldFieldsForm({ world, onSaved, setError }) {
+            const [state, setState] = React.useState({ loading: true, fields: {}, layers: [] });
+            const [busy, setBusy] = React.useState(false);
+            const [savedAt, setSavedAt] = React.useState('');
+            const [preview, setPreview] = React.useState(false);
+            const [rendered, setRendered] = React.useState('');
+
+            React.useEffect(() => {
+                let alive = true;
+                setState({ loading: true, fields: {}, layers: [] });
+                api('/world', { world }).then(
+                    (json) => { if (alive) setState({ loading: false, fields: json.worldFields || {}, layers: json.worldLayers || [] }); },
+                    (e) => { if (alive) { setState({ loading: false, fields: {}, layers: [] }); setError(String(e.message || e)); } },
+                );
+                return () => { alive = false; };
+            }, [world]);
+
+            const setField = (key, value) => {
+                setState((s) => ({ ...s, fields: { ...s.fields, [key]: value } }));
+                setSavedAt('');
+            };
+
+            const save = async () => {
+                setBusy(true); setError('');
+                try {
+                    const json = await post('/world', { world, fields: state.fields }, { world });
+                    setRendered(json.text || '');
+                    setSavedAt(new Date().toLocaleTimeString());
+                    if (onSaved) onSaved();
+                }
+                catch (e) {
+                    setError(String(e.message || e));
+                }
+                finally {
+                    setBusy(false);
+                }
+            };
+
+            const showPreview = async () => {
+                if (preview) {
+                    setPreview(false);
+                    return;
+                }
+                try {
+                    const json = await api('/world', { world });
+                    setRendered(json.worldPreview || '');
+                    setPreview(true);
+                }
+                catch (e) {
+                    setError(String(e.message || e));
+                }
+            };
+
+            if (state.loading) return h('p', { className: 'zw-meta' }, '读取中…');
+            return h('div', { className: 'zw-pane' },
+                h('div', { className: 'zw-bar' },
+                    h('span', { className: 'zw-meta' }, '分层填空：存 shared/world.json，渲染成 shared/world.md；「城主」段由插件维护，不会被覆盖'),
+                    h('span', { className: 'zw-spacer' }),
+                    savedAt ? h('span', { className: 'zw-meta' }, '已保存 ' + savedAt) : null,
+                    h('button', { className: 'zw-btn', onClick: showPreview, 'aria-expanded': preview }, preview ? '收起预览' : '预览模型读到的'),
+                    h('button', { className: 'zw-btn primary', onClick: save, disabled: busy }, busy ? '保存中…' : '保存')),
+                preview
+                    ? h('div', { className: 'zw-card' },
+                        h('div', { className: 'zw-label' }, '模型读到的世界设定'),
+                        h('p', { className: 'zw-pre' }, rendered || '（空）'))
+                    : null,
+                state.layers.map((layer) => h('div', { key: layer.key, className: 'zw-card' },
+                    h('div', { className: 'zw-label' }, layer.key),
+                    h('div', { className: 'zw-meta' }, layer.hint),
+                    layer.rows === 1
+                        ? h('input', {
+                            className: 'zw-input',
+                            'aria-label': layer.key,
+                            value: state.fields[layer.key] || '',
+                            onChange: (e) => setField(layer.key, e.target.value),
+                        })
+                        : h('textarea', {
+                            className: 'zw-text',
+                            'aria-label': layer.key,
+                            style: { minHeight: 22 + layer.rows * 22 },
+                            value: state.fields[layer.key] || '',
+                            spellCheck: false,
+                            onChange: (e) => setField(layer.key, e.target.value),
+                        }))));
+        }
+
+        /** 世界设定：分层世界设定（world.json → world.md）+ 设定文件（lore/*.md） */
         function WorldSettings({ world, worldData, onBack, onRefresh, onOpenFile, setError }) {
             const lore = worldData.lore || [];
-            const doc = worldData.worldDoc || {};
             const [name, setName] = React.useState('');
             const [busy, setBusy] = React.useState(false);
             const create = async () => {
@@ -1907,9 +2017,8 @@ animation:none}
             return h('div', { className: 'zw-pane' },
                 h('div', { className: 'zw-bar' }, h('button', { className: 'zw-btn', onClick: onBack }, '← 总览')),
                 h('div', { className: 'zw-card' },
-                    h('div', { className: 'zw-label' }, '世界主文件'),
-                    h('div', { className: 'zw-meta' }, doc.exists ? `shared/world.md · ${fmtBytes(doc.bytes)}` : '还没有 shared/world.md；写一份，它会作为「世界」注入她的提示词'),
-                    h(Editor, { world, scope: 'world', agent: '', file: { path: 'world.md', name: 'world.md' }, onSaved: onRefresh })),
+                    h('div', { className: 'zw-label' }, '世界设定'),
+                    h(WorldFieldsForm, { world, onSaved: onRefresh, setError })),
                 h('div', { className: 'zw-card' },
                     h('div', { className: 'zw-label' }, '设定文件'),
                     lore.length
@@ -2109,7 +2218,7 @@ animation:none}
         /** 地图：地点 + 道路 + T52 格子视图。 */
         function WorldMap({ world, onBack, setError }) {
             const [state, setState] = React.useState({ loading: true, places: [], roads: [], start: '' });
-            const [newPlace, setNewPlace] = React.useState({ id: '', name: '', kind: 'scenery', room: '', x: '', y: '' });
+            const [newPlace, setNewPlace] = React.useState({ id: '', name: '', kind: 'scenery', x: '', y: '' });
             const [newRoad, setNewRoad] = React.useState({ from: '', to: '', ap: '2' });
             const [busy, setBusy] = React.useState(false);
             const [note, setNote] = React.useState('');
@@ -2223,8 +2332,8 @@ animation:none}
                     }
                     coords = { x, y };
                 }
-                save([...state.places, { id, name, kind: newPlace.kind, room: newPlace.room.trim() || undefined, ...coords }], state.roads);
-                setNewPlace({ id: '', name: '', kind: 'scenery', room: '', x: '', y: '' });
+                save([...state.places, { id, name, kind: newPlace.kind, ...coords }], state.roads);
+                setNewPlace({ id: '', name: '', kind: 'scenery', x: '', y: '' });
             };
 
             const addRoad = () => {
@@ -2313,7 +2422,7 @@ animation:none}
                     state.places.length
                         ? h('div', { className: 'zw-list' }, state.places.map((place) => h('div', { key: place.id, className: 'zw-item plain' },
                             h('div', { className: 'zw-row' },
-                                h('span', null, `${place.name}（${place.id}）`, h('span', { className: 'zw-meta' }, ` · ${place.kind}${place.room ? ' · ' + place.room : ''}${mapCoordValid(place) ? ` · (${place.x},${place.y})` : ' · 未填坐标'}`)),
+                                h('span', null, `${place.name}（${place.id}）`, h('span', { className: 'zw-meta' }, ` · ${place.kind}${mapCoordValid(place) ? ` · (${place.x},${place.y})` : ' · 未填坐标'}`)),
                                 h('span', { className: 'zw-actions' },
                                     h('input', { className: 'zw-input', style: { flex: '0 0 66px' }, type: 'number', min: 0, step: 1, placeholder: 'x', 'aria-label': `${place.id} 的 x 坐标`, value: coordValue(place, 'x'), onChange: (e) => setCoordValue(place, 'x', e.target.value), disabled: busy }),
                                     h('input', { className: 'zw-input', style: { flex: '0 0 66px' }, type: 'number', min: 0, step: 1, placeholder: 'y', 'aria-label': `${place.id} 的 y 坐标`, value: coordValue(place, 'y'), onChange: (e) => setCoordValue(place, 'y', e.target.value), disabled: busy }),
@@ -2328,7 +2437,6 @@ animation:none}
                             h('option', { value: 'shop' }, '商店'),
                             h('option', { value: 'workplace' }, '工作'),
                             h('option', { value: 'home' }, '家')),
-                        h('input', { className: 'zw-input', style: { flex: '1 1 120px' }, placeholder: '房间目录（可选）', 'aria-label': '房间目录', value: newPlace.room, onChange: (e) => setNewPlace({ ...newPlace, room: e.target.value }) }),
                         h('input', { className: 'zw-input', style: { flex: '0 0 82px' }, type: 'number', min: 0, step: 1, placeholder: 'x（可选）', 'aria-label': '新地点 x 坐标', value: newPlace.x, onChange: (e) => setNewPlace({ ...newPlace, x: e.target.value }) }),
                         h('input', { className: 'zw-input', style: { flex: '0 0 82px' }, type: 'number', min: 0, step: 1, placeholder: 'y（可选）', 'aria-label': '新地点 y 坐标', value: newPlace.y, onChange: (e) => setNewPlace({ ...newPlace, y: e.target.value }) }),
                         h('button', { className: 'zw-btn', onClick: addPlace, disabled: busy }, '＋ 地点')),
@@ -2363,6 +2471,101 @@ animation:none}
         }
 
         /** 角色当前的世界状态：位置、行动值、米钱邮票。 */
+        /** T74：按人零花卡（角色概览）。单独设置 / 改回世界默认 / 一次性发放。 */
+        function AgentAllowanceCard({ world, agent, onChanged }) {
+            const [state, setState] = React.useState({ loading: true, info: null, error: '' });
+            const [ownText, setOwnText] = React.useState('');
+            const [grantText, setGrantText] = React.useState('');
+            const [busy, setBusy] = React.useState('');
+            const [note, setNote] = React.useState('');
+
+            const load = React.useCallback(async () => {
+                try {
+                    const json = await api('/agent-allowance', { world, agent });
+                    const info = json.allowance || null;
+                    setState({ loading: false, info, error: '' });
+                    setOwnText(info && info.own !== null && info.own !== undefined ? String(info.own) : '');
+                }
+                catch (e) {
+                    setState({ loading: false, info: null, error: String(e.message || e) });
+                }
+            }, [world, agent]);
+            React.useEffect(() => { load(); }, [load]);
+
+            const save = async (value) => {
+                if (busy) return;
+                setBusy('set'); setNote('');
+                try {
+                    const json = await post('/agent-allowance', { world, agent, allowance: value }, { world, agent });
+                    const info = json.allowance || null;
+                    setState({ loading: false, info, error: '' });
+                    setOwnText(info && info.own !== null && info.own !== undefined ? String(info.own) : '');
+                    setNote(value === null ? '已改回跟世界默认' : '已保存，下一次日结生效');
+                    if (onChanged) onChanged();
+                }
+                catch (e) {
+                    setNote(String(e.message || e));
+                }
+                finally {
+                    setBusy('');
+                }
+            };
+
+            const grant = async () => {
+                const amount = Number(grantText);
+                if (!Number.isFinite(amount) || amount <= 0) {
+                    setNote('发放金额要大于 0');
+                    return;
+                }
+                const ok = await askConfirm({
+                    title: '一次性发放零花',
+                    message: `直接给「${agent}」的账上加 ¥${amount}（只发这一次，不改每天零花，也不动日结）。继续？`,
+                    confirmLabel: '发放',
+                });
+                if (!ok) return;
+                setBusy('grant'); setNote('');
+                try {
+                    const json = await post('/agent-allowance', { world, agent, grant: amount }, { world, agent });
+                    setGrantText('');
+                    setNote(`已发放 ¥${json.grant ? json.grant.amount : amount}，现在 ¥${json.grant ? json.grant.money : '—'}`);
+                    await load();
+                    if (onChanged) onChanged();
+                }
+                catch (e) {
+                    setNote(String(e.message || e));
+                }
+                finally {
+                    setBusy('');
+                }
+            };
+
+            if (state.loading) return h('div', { className: 'zw-card' }, h('div', { className: 'zw-label' }, '零花'), h('p', { className: 'zw-meta' }, '读取中…'));
+            if (state.error) return h('div', { className: 'zw-card' }, h('div', { className: 'zw-label' }, '零花'), h('p', { className: 'zw-error', role: 'alert' }, state.error));
+            const info = state.info || { own: null, effective: 0, worldDefault: 0 };
+            const own = info.own !== null && info.own !== undefined;
+            return h('div', { className: 'zw-card' },
+                h('div', { className: 'zw-label' }, '零花'),
+                h('div', { className: 'zw-meta' },
+                    own ? `单独设置：每天 ¥${info.own}（世界默认 ¥${info.worldDefault}）` : `跟世界默认：每天 ¥${info.worldDefault}`),
+                h('div', { className: 'zw-meta' }, `当前每天发：¥${info.effective}；日结时自动发到她的账上。`),
+                h('div', { className: 'zw-bar' },
+                    h('input', {
+                        className: 'zw-input', style: { flex: '1 1 120px' }, type: 'number', min: 0, max: 10000, step: '0.01',
+                        'aria-label': '每日零花', placeholder: `跟世界默认（${info.worldDefault}）`,
+                        value: ownText, onChange: (e) => setOwnText(e.target.value),
+                    }),
+                    h('button', { className: 'zw-btn primary', onClick: () => save(ownText === '' ? null : Number(ownText)), disabled: Boolean(busy) }, busy === 'set' ? '保存中…' : '保存'),
+                    h('button', { className: 'zw-btn', onClick: () => save(null), disabled: Boolean(busy) || !own }, '改回默认')),
+                h('div', { className: 'zw-bar' },
+                    h('input', {
+                        className: 'zw-input', style: { flex: '1 1 120px' }, type: 'number', min: 0.01, max: 10000, step: '0.01',
+                        'aria-label': '一次性发放金额', placeholder: '一次性发放金额（元）',
+                        value: grantText, onChange: (e) => setGrantText(e.target.value),
+                    }),
+                    h('button', { className: 'zw-btn', onClick: grant, disabled: Boolean(busy) }, busy === 'grant' ? '发放中…' : '一次性发放')),
+                note ? h('p', { className: 'zw-meta', role: 'status' }, note) : null);
+        }
+
         function WorldStateLine({ world, agent }) {
             const [state, setState] = React.useState(null);
             React.useEffect(() => {
@@ -2396,7 +2599,7 @@ animation:none}
             const [loading, setLoading] = React.useState(true);
             const [busy, setBusy] = React.useState(false);
             const [note, setNote] = React.useState('');
-            const [ops, setOps] = React.useState({ loading: true, recent: [], total: 0, faults: [], healthOk: null, errors: [] });
+            const [ops, setOps] = React.useState({ loading: true, recent: [], total: 0, faults: [], healthOk: null, trash: null, errors: [] });
 
             const load = React.useCallback(async () => {
                 try {
@@ -2417,6 +2620,7 @@ animation:none}
                 let total = 0;
                 let faults = [];
                 let healthOk = null;
+                let trash = null;
                 if (rosterResult.status === 'fulfilled') {
                     const view = (rosterResult.value && rosterResult.value.worlds && rosterResult.value.worlds[world]) || {};
                     recent = Array.isArray(view.deadLettersRecent) ? view.deadLettersRecent : [];
@@ -2429,11 +2633,12 @@ animation:none}
                     const health = healthResult.value || {};
                     faults = Array.isArray(health.faults) ? health.faults : [];
                     healthOk = typeof health.ok === 'boolean' ? health.ok : null;
+                    trash = health.trash && typeof health.trash === 'object' ? health.trash : null;
                 }
                 else {
                     errors.push('健康检查读取失败：' + String((healthResult.reason && healthResult.reason.message) || healthResult.reason));
                 }
-                setOps({ loading: false, recent, total, faults, healthOk, errors });
+                setOps({ loading: false, recent, total, faults, healthOk, trash, errors });
             }, [world, setError]);
 
             React.useEffect(() => { load(); }, [load]);
@@ -2556,6 +2761,10 @@ animation:none}
             const [sessionLimit, setSessionLimit] = React.useState('2');
             const [sessionBusy, setSessionBusy] = React.useState(false);
             const [sessionNote, setSessionNote] = React.useState('');
+            // T70：主人身份段（settings.owner）。名字/别名/关系/备注，启用后才进 system prompt。
+            const [owner, setOwner] = React.useState({ enabled: false, name: '主人', aliases: '', relation: '', note: '' });
+            const [ownerBusy, setOwnerBusy] = React.useState(false);
+            const [ownerNote, setOwnerNote] = React.useState('');
             // 主 agent（对外通讯唯一入口）：从 GET /world 读，POST /world 保存
             const [primaryAgent, setPrimaryAgent] = React.useState('');
             const [primaryBusy, setPrimaryBusy] = React.useState(false);
@@ -2679,6 +2888,15 @@ animation:none}
                     const json = await api('/session-health', { world });
                     setSessionAuto(json.autoReconnect === true);
                     setSessionLimit(String(json.reconnectLimit ?? 2));
+                    if (json.owner && typeof json.owner === 'object') {
+                        setOwner({
+                            enabled: json.owner.enabled === true,
+                            name: json.owner.name || '主人',
+                            aliases: Array.isArray(json.owner.aliases) ? json.owner.aliases.join('、') : '',
+                            relation: json.owner.relation || '',
+                            note: json.owner.note || '',
+                        });
+                    }
                 }
                 catch (e) {
                     setSessionNote(String(e.message || e));
@@ -2705,11 +2923,43 @@ animation:none}
                 }
             };
 
+            const saveOwner = async () => {
+                if (ownerBusy) return;
+                setOwnerBusy(true); setOwnerNote('');
+                try {
+                    const json = await post('/session-health', {
+                        owner: {
+                            enabled: owner.enabled === true,
+                            name: owner.name,
+                            aliases: String(owner.aliases || '').split(/[、,，\s]+/).map((s) => s.trim()).filter(Boolean),
+                            relation: owner.relation,
+                            note: owner.note,
+                        },
+                    });
+                    if (json.owner) {
+                        setOwner({
+                            enabled: json.owner.enabled === true,
+                            name: json.owner.name || '主人',
+                            aliases: Array.isArray(json.owner.aliases) ? json.owner.aliases.join('、') : '',
+                            relation: json.owner.relation || '',
+                            note: json.owner.note || '',
+                        });
+                    }
+                    setOwnerNote('已保存。下一次组装 system prompt 生效（已开始的请求不受影响）。');
+                }
+                catch (e) {
+                    setOwnerNote(String(e.message || e));
+                }
+                finally {
+                    setOwnerBusy(false);
+                }
+            };
+
             const savePrimaryAgent = async () => {
                 if (primaryBusy || !primaryAgent) return;
                 setPrimaryBusy(true); setPrimaryNote('');
                 try {
-                    const json = await post('/world', { primaryAgent });
+                    const json = await post('/world', { primaryAgent }, { world });
                     setPrimaryAgent(json.primaryAgent || primaryAgent);
                     setPrimaryNote(json.changed
                         ? `已保存为主 agent${json.imBridge && json.imBridge.moved && json.imBridge.moved.length ? `；${json.imBridge.moved.length} 条自动绑定已跟过去` : ''}`
@@ -2930,14 +3180,15 @@ animation:none}
                     h('div', { className: 'zw-bar' },
                         h('input', { className: 'zw-input', style: { flex: '1 1 100px' }, placeholder: '米价', 'aria-label': '米价', value: economy.ricePrice, onChange: (e) => setEconomy({ ...economy, ricePrice: e.target.value }) }),
                         h('input', { className: 'zw-input', style: { flex: '1 1 100px' }, placeholder: '邮票价', 'aria-label': '邮票价', value: economy.stampPrice, onChange: (e) => setEconomy({ ...economy, stampPrice: e.target.value }) }),
-                        h('input', { className: 'zw-input', style: { flex: '1 1 100px' }, placeholder: '每天零花', 'aria-label': '每天零花', value: economy.allowance, onChange: (e) => setEconomy({ ...economy, allowance: e.target.value }) }),
+                            h('input', { className: 'zw-input', style: { flex: '1 1 100px' }, placeholder: '世界默认零花', 'aria-label': '世界默认零花', value: economy.allowance, onChange: (e) => setEconomy({ ...economy, allowance: e.target.value }) }),
                         h('input', { className: 'zw-input', style: { flex: '1 1 100px' }, placeholder: '房租/天', 'aria-label': '房租', value: economy.rentPerDay, onChange: (e) => setEconomy({ ...economy, rentPerDay: e.target.value }) })),
                     h('div', { className: 'zw-bar' },
                         h('input', { className: 'zw-input', style: { flex: '1 1 100px' }, placeholder: '每回合吃几袋', 'aria-label': '每回合吃几袋', value: economy.mealsPerTurn, onChange: (e) => setEconomy({ ...economy, mealsPerTurn: e.target.value }) }),
                         h('input', { className: 'zw-input', style: { flex: '1 1 100px' }, placeholder: '每回合行动值', 'aria-label': '每回合行动值', value: economy.ap, onChange: (e) => setEconomy({ ...economy, ap: e.target.value }) }),
                         h('input', { className: 'zw-input', style: { flex: '1 1 100px' }, placeholder: '米补货上限', 'aria-label': '米补货上限', value: economy.riceStock, onChange: (e) => setEconomy({ ...economy, riceStock: e.target.value }) }),
                         h('input', { className: 'zw-input', style: { flex: '1 1 100px' }, placeholder: '邮票补货上限', 'aria-label': '邮票补货上限', value: economy.stampStock, onChange: (e) => setEconomy({ ...economy, stampStock: e.target.value }) })),
-                    // T16：一行预览。算错了主人会照着错的数配经济，所以这行由后端算（同一张表）。
+                        h('div', { className: 'zw-meta' }, '「世界默认零花」给未单独设置的角色用；按人设置和一次性发放去角色页「概览 → 零花」。'),
+                        // T16：一行预览。算错了主人会照着错的数配经济，所以这行由后端算（同一张表）。
                     economyPreview ? h('p', { className: 'zw-meta', role: 'status' }, economyPreview) : null,
                     h('p', { className: 'zw-meta' },
                         '货架上现在：米 ',
@@ -3007,6 +3258,35 @@ animation:none}
                         h('button', { className: 'zw-btn', onClick: saveSessionHealth, disabled: sessionBusy }, sessionBusy ? '保存中…' : '保存')),
                     h('div', { className: 'zw-meta' }, '工作区不匹配不会自动续（否则两个角色会共用上下文）；运行页的「会话健康」卡可以看每个角色当前状态。'),
                     sessionNote ? h('p', { className: 'zw-meta', role: 'status' }, sessionNote) : null),
+                // ---------- T70：主人身份 ----------
+                h('div', { className: 'zw-card' },
+                    h('div', { className: 'zw-label' }, '主人身份'),
+                    h('div', { className: 'zw-meta' }, '写进 system prompt 的固定一段：居民怎么称呼你、你和她是什么关系。不启用就不出现；提示词按前缀缓存，同一段内容越稳定越省。'),
+                    h('div', { className: 'zw-bar' },
+                        h('label', { className: 'zw-meta', style: { display: 'flex', gap: 6, alignItems: 'center', cursor: 'pointer' } },
+                            h('input', { type: 'checkbox', checked: owner.enabled === true, onChange: (e) => setOwner({ ...owner, enabled: e.target.checked }) }),
+                            '启用主人身份段'),
+                        h('button', { className: 'zw-btn', onClick: saveOwner, disabled: ownerBusy }, ownerBusy ? '保存中…' : '保存')),
+                    h('div', { className: 'zw-bar' },
+                        h('input', {
+                            className: 'zw-input', style: { flex: '1 1 120px' }, placeholder: '称呼（默认：主人）', 'aria-label': '主人称呼',
+                            value: owner.name, onChange: (e) => setOwner({ ...owner, name: e.target.value }),
+                        }),
+                        h('input', {
+                            className: 'zw-input', style: { flex: '1 1 160px' }, placeholder: '别名，用顿号或逗号分隔', 'aria-label': '主人别名',
+                            value: owner.aliases, onChange: (e) => setOwner({ ...owner, aliases: e.target.value }),
+                        })),
+                    h('div', { className: 'zw-bar' },
+                        h('input', {
+                            className: 'zw-input', style: { flex: '1 1 100%' }, placeholder: '关系（一句话，例如：你是她在这个世界之外唯一能说上话的人）', 'aria-label': '主人关系',
+                            value: owner.relation, onChange: (e) => setOwner({ ...owner, relation: e.target.value }),
+                        })),
+                    h('div', { className: 'zw-bar' },
+                        h('input', {
+                            className: 'zw-input', style: { flex: '1 1 100%' }, placeholder: '备注（可选，一小段）', 'aria-label': '主人备注',
+                            value: owner.note, onChange: (e) => setOwner({ ...owner, note: e.target.value }),
+                        })),
+                    ownerNote ? h('p', { className: 'zw-meta', role: 'status' }, ownerNote) : null),
                 // ---------- T31：记忆 ----------
                 h('div', { className: 'zw-card' },
                     h('div', { className: 'zw-label' }, '记忆'),
@@ -3469,17 +3749,6 @@ animation:none}
                         setError,
                     });
                 }
-                if (screen === 'room') {
-                    return h(WorldSection, {
-                        title: '房间',
-                        onBack: () => setScreen('overview'),
-                        children: h(FileList, {
-                            files: (worldData.roomDocs || []).map((f) => ({ ...f, label: f.name })),
-                            empty: '房间里还没有 md。',
-                            onOpen: (f) => setOpenFile({ scope: 'world', path: f.path, readOnly: true }),
-                        }),
-                    });
-                }
                 if (screen === 'album') {
                     return h(WorldSection, {
                         title: '公共相册',
@@ -3526,7 +3795,7 @@ animation:none}
 
             const heroState = agent
                 ? `${sessionText(session)}${agentData && agentData.meta && agentData.meta.woke ? ' · 已唤醒过' : ''}`
-                : `${worldData.state === 'running' ? '运行中' : '已停止'} · ${(worldData.agents || []).length} 个成员 · ${(worldData.roomDocs || []).length} 份房间文档`;
+                : `${worldData.state === 'running' ? '运行中' : '已停止'} · ${(worldData.agents || []).length} 个成员`;
 
             return h('div', { className: 'zw-studio-scroll', style: { '--accent': accent, '--on-accent': inkOn(accent) } },
                 h('div', { className: 'zw zw-wide' },

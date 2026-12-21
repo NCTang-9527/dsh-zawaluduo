@@ -2,8 +2,16 @@
 
 本项目三个包（根 `dsh-zawaluduo` 工作区、`dsh-zawaluduo-console`、`dsh-zawaluduo-agent`）同号。每个版本一行，详细变更见各版本对应的项目文档与提交记录。
 
-## Unreleased — 2026-12-18 / 2026-12-19（尚未发布）
+## Unreleased — 2026-12-18 / 2026-12-21（尚未发布）
 
+- **T68 尾巴 · 回收站保留策略（2026-12-21）**：`settings.json` 新增 `trashKeepDays`（默认 30）与 `trashKeepCount`（默认 50），0 = 关掉该维度；`plugin/lib/trash-retention.mjs` 纯函数算要删哪些（先超期、再超量，最近删的永远保留）。删角色后、启动约 2 分钟后、每日 00:20 会话卫生同批清理。`/health` 带 `trash { count, bytes, keepDays, keepCount }`，运行页「死信与故障」卡显示回收站条数/占用/策略。冒烟负例新增断言：删角色回执 `cleaned` 存在、`skipped` 为空、`/session-health` 不再列出临时角色、存在时工作区注册表不再含该 id。测试 +11。
+- **T70 尾巴 · 可配置的主人身份段（2026-12-21）**：`settings.owner { enabled, name, aliases[], relation, note }`（默认未启用，老世界提示词不变）。启用后经 `plugin/lib/owner.mjs` 渲染成固定一段，由 `renderIdentity()` 放进 `{{zawaluduo_identity}}` 变量（预设 persona 段是 `complete: true`，section 会被压掉），排在「世界」段之后、「可读 lore」之前。设置页新增「主人身份」卡，走 `GET/POST /session-health` 读写（字段校验，非法 400 `BAD_OWNER` 不写盘）。启用时 `alignCityLordOwnerWords()` 只把渲染副本里城主段的固定称呼句换成配置的称呼，`shared/world.md` 原文不改。测试 +7。
+- **T75 尾巴 · token 按天留存 + 近 7 天趋势（2026-12-21）**：`usage.json` 新增 `days`（最多 30 天），顶层仍是当天；旧格式在第一次跨天写入时由 `plugin/lib/usage-history.mjs` 迁进 `days`。`GET /clock` 带 `history`（近 7 个自然日，含今天，缺的天补 0）。首页「Token 用量（今天）」卡下方新增「近 7 天」条图（用主题色 `--zw-gold`，只显示 token，不出现券）。测试 +8。
+- **VM 验收脚本**：`scripts/vm/check.sh` 的城主段断言从 `city-lord:v3` 更新到 `v4`（送信措辞 12-21 已升到 v4，旧断言导致 VM 套件在「验收」步假红）。2026-12-21 本地 `check-local`：120 个语法文件、813/813 单测、47 路径文件、49 路由。
+- **T72 世界设定改成五层填空 + 预览（2026-12-21）**：新增 `plugin/lib/world-fields.mjs`（五层：世界名 / 这是什么地方 / 城里有什么 / 规矩 / 补充）。`GET /world` 带 `worldFields`/`worldLayers`/`worldPreview`；`POST /world {fields}` 校验后保存：写 `shared/world.json` → 渲染 `shared/world.md`（用 `mergeCityLordSection` 拼回城主段，不被表单覆盖）→ 返回模型读到的文本。旧世界没有 `world.json` 时从 `world.md` 猜一次（`# 标题`→世界名，正文→这是什么地方，`## 城里有什么`/`## 规矩` 认层，其余→补充；GET 不写盘，保存时才落 world.json）。设置页「世界设定」改为 `WorldFieldsForm`（五层 +「预览模型读到的」），不再给 `world.md` 裸编辑器。测试 +10（823/823）。
+- **修旧 bug（2026-12-21）**：设置页「保存主 agent」的 `POST /world` 与「发说说」的 `POST /posts` 以前没把 `?world=` 放在查询串上（只在 body），被路由总闸回 400 `world required`（VM 实测复现）。现在两个调用都带查询串。`POST /world {fields}` 同样带 `?world=`。
+- **T74 按人零花 + 一次性发放（2026-12-21）**：`agent.json` 新增可选 `allowance`（0–10000；没写回落世界默认 `economy.allowance`；写 0 = 不发）。`gateway/world.mjs` 的 `settleDaily()` 按人优先（返回 `allowanceSource`），新增 `grantAllowance()`（写 `status.money` + `ledger.jsonl` 的 `kind:'allowance', once:true`，不动 `lastSettle`；`ledgerRowsForAgent` 显示「一次性零花」）。新路由 `GET/POST /agent-allowance`（49→50 条；GET 进只读探针，POST 需 `?world=&agent=`，也接受 body）：设/清每日零花、一次性发放，校验 0–10000、拒绝布尔/非数字，审计 `agent.allowance.set` / `agent.allowance.grant`。角色页概览新增「零花」卡（当前值/单独或默认/改回默认/一次性发放带确认）；世界经济卡「每天零花」改叫「世界默认零花」并注明未单独设置的角色用它。测试 +10（833/833）。
+- **T73 世界不该有自己的房间（2026-12-21）**：新增 `plugin/lib/room-migration.mjs`（先整目录备份、幂等、可 dryRun）：`shared/room/` 顶层身份文件在单角色世界 → `homes/<id>/`，其它 md → `shared/lore/`，图片 → `shared/album/`；多角色/没有角色时身份文件 → `shared/lore/旧房间-*` 并记 `ambiguous`；同名冲突加后缀，内容相同去重；不认识的格式留在原处并报告。插件启动时对每个世界自动跑（`migrateWorldRoom`），另有 `scripts/migrate-room.mjs --dry-run`。删 `ROOM_IDENTITY_FILES`、`roomDocs`、总览「房间」卡、`screen === 'room'`、地点表单「房间目录」与地点列表的 room 显示、底部房间文档数；新建世界不再建 `shared/room`；公共相册 `photoList` / `servePhoto` 改读 `shared/album`。只读窗户 `server/server.mjs`：相册读 `shared/album`，`/about` 与 `/room/<name>` 下线，`/api/overview` 不再有 `roomDocs`。测试 +7（840/840）。
 - **DSH 0.3.0-rc.4 兼容**：engines 放开到 `<0.4.0-0`；`connection`/`connection.authentication` 注入与 `/health` anonymous；async sessionController.list、扁平 cwd、数字 updatedAt；workspaceRegistry 归档；permissionPresets.catalog/resolve；sessions.create 用 `sessions.get()` 取活 Session。
 - **T71 新建角色带人设**：`POST /agents` / `POST /worlds` 可带 `fields`/`prompt`，在建会话与唤醒前写 persona.json/persona.md/who.md/prompt.md；新建角色改成单独一屏。
 - **IM 中转桥（可选）**：官方 `@deepseek-ai/dsh-im-bundle` 的 `im/message` → 本仓 Host `imBridge` → 现有 `runUserTurn`（user 回合、AP=0、主 agent 限定）→ 取本轮最后一段 assistant 文本发回聊天。`im-bindings.json`（chatKey→world/agent/users 白名单）+ `data/im-bridge.json`（message.key 幂等账本）+ 稳定 operationId 回执；`GET/POST /dsh-zawaluduo/im-bridge`。
@@ -18,6 +26,7 @@
 - **T75 token 用量面板（今日部分）**：设置页新增「Token 用量（今天）」卡：世界合计/上限/是否超、按居民排行、按回合类型（行动钟/日结/对话/手动小钟）聚合、观察者单列（calls/¥，不计入世界 token）。鲸元券按 D-89 暂缓；`usage.json` 目前只保留当天，**近 7 天趋势尚未做**。本地 784/784。
 - **首页（信息架构调整，2026-12-20）**：THE WORLD 顶层改为「首页 / 世界 / 角色 / 运行 / 设置」，默认落到首页；「世界」成为下一层的世界内容页。首页聚合：世界状态 + 主 agent、**Token 用量（今天）**（从设置页搬来，`UsageSummaryCard` 复用）、会话健康摘要、死信与故障摘要、对外通讯摘要（桥/机器人/最近回信）、快捷入口。各接口用 `Promise.allSettled` 独立容错。设置页不再重复用量卡。本地 784/784。
 - **首页改成卡片网格（2026-12-20）**：不是一行行文字——`zw-home-grid` 响应式网格里的指标卡（大数字 `zw-stat-value`）+ 居民/类型胶囊（`zw-pill`）+ 卡片式快捷入口（`zw-tile`）：Token 用量、会话健康、死信与故障、对外通讯并排；世界状态与快捷入口单独成卡。本地 784/784。
+- **送信只是世界观，不要求书信格式（2026-12-21）**：`userTurnPrompt()` 不再写「回信 / 写信 / 信上写」，改成「城主从城外给你传话来了」「城主这次说的话——原文」；结尾明说「直接回话就行，像平常说话那样——不用写成信、不用书信格式，也不用汇报、不用结束回合」。城主段（`citylord.mjs`）同步把「回信再递出去」改为「你的回话也会带出去」，并加一句「信只是说法……不用写成书信格式」，`CITY_LORD_VERSION` 3 → 4（老世界下次启动自动升块，块外文本不动）。`tests/wake-source.test.mjs` +1、`tests/citylord.test.mjs` +2，本地 787/787。**尚未部署到 VM**（当次网络不可达）。
 
 ## Unreleased — 2026-12-16 / 2026-12-17（尚未发布）
 

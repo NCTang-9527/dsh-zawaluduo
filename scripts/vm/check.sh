@@ -163,7 +163,8 @@ echo
 echo "== 8. 世界设定版本"
 WORLD_MD="$(cat "$ROOT/worlds/$WORLD/shared/world.md" 2>/dev/null)"
 assert_has "城主设定已写入" "$WORLD_MD" 'zawaluduo:city-lord:begin'
-assert_has "设定是 v3（只有信）" "$WORLD_MD" 'city-lord:v3'
+assert_has "设定是 v4（送信只是说法）" "$WORLD_MD" 'city-lord:v4'
+assert_has "v4 措辞：不用写成书信格式" "$WORLD_MD" '不用写成书信格式'
 assert_hasnt "不再说「直接跟你说话」" "$WORLD_MD" '直接跟你说话'
 
 echo

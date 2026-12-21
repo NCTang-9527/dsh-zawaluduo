@@ -51,7 +51,7 @@ function makeRoot() {
     return root;
 }
 
-function runSmoke(args) {
+function runSmoke(args, env = {}) {
     return new Promise((resolve, reject) => {
         // DSH 沙箱不允许 node:test 的 piped stdio（spawn EPERM）；输出走临时文件而不是管道。
         const stamp = `${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}`;
@@ -61,7 +61,7 @@ function runSmoke(args) {
         const errFd = openSync(errFile, 'w');
         let child;
         try {
-            child = spawn(process.execPath, [SMOKE, ...args], { cwd: REPO, stdio: ['ignore', outFd, errFd] });
+            child = spawn(process.execPath, [SMOKE, ...args], { cwd: REPO, env: { ...process.env, ...env }, stdio: ['ignore', outFd, errFd] });
         }
         finally {
             closeSync(outFd);
@@ -89,9 +89,12 @@ function runSmoke(args) {
     });
 }
 
-async function runCase({ wakeError = 'GATEWAY_DOWN', woke = false, gatewayAlive = false } = {}) {
+async function runCase({ wakeError = 'GATEWAY_DOWN', woke = false, gatewayAlive = false, sessionResidue = false, registryResidue = false, skipped = [] } = {}) {
     const root = makeRoot();
+    const dshHome = join(root, 'dsh-home');
+    mkdirSync(join(dshHome, 'storages'), { recursive: true });
     const calls = [];
+    let createdId = '';
     const consoleMock = await listen((req, res, body) => {
         const path = new URL(req.url, 'http://x').pathname;
         calls.push({ method: req.method, path, body });
@@ -102,6 +105,9 @@ async function runCase({ wakeError = 'GATEWAY_DOWN', woke = false, gatewayAlive 
         }
         if (req.method === 'POST' && path === '/dsh-zawaluduo/agents') {
             const parsed = JSON.parse(body || '{}');
+            createdId = parsed.id;
+            if (registryResidue)
+                writeFileSync(join(dshHome, 'storages', 'workspace.json'), JSON.stringify([{ id: 'ws-temp', path: `homes/${parsed.id}/workspace`, sessionIds: [] }]));
             json(res, 201, {
                 ok: true,
                 agent: { id: parsed.id, name: parsed.name },
@@ -115,7 +121,18 @@ async function runCase({ wakeError = 'GATEWAY_DOWN', woke = false, gatewayAlive 
             return;
         }
         if (req.method === 'DELETE' && path === '/dsh-zawaluduo/agent') {
-            json(res, 200, { ok: true, agent: 'deleted' });
+            json(res, 200, {
+                ok: true, agent: 'deleted',
+                cleaned: { detached: [], archived: [], workspace: 'ws-temp' },
+                ...(skipped.length ? { skipped } : {}),
+            });
+            return;
+        }
+        if (req.method === 'GET' && path === '/dsh-zawaluduo/session-health') {
+            json(res, 200, {
+                ok: true,
+                agents: sessionResidue ? [{ agent: createdId, health: 'missing' }] : [{ agent: 'alice', health: 'ok' }],
+            });
             return;
         }
         json(res, 404, { error: 'NOT_FOUND' });
@@ -135,7 +152,7 @@ async function runCase({ wakeError = 'GATEWAY_DOWN', woke = false, gatewayAlive 
         const result = await runSmoke([
             '--root', root, '--world', 'default', '--base', consoleMock.url,
             '--gateway', gatewayUrl, '--cookie', 'dsh-auth=test', '--json', '--expect-gateway-down',
-        ]);
+        ], { DSH_HOME: dshHome });
         const report = JSON.parse(result.stdout);
         return { ...result, report, calls };
     }
@@ -159,6 +176,30 @@ test('T59 负例：网关不可达且返回 GATEWAY_DOWN/woke:false → 通过�
     assert.equal(payload.world, 'default');
     assert.ok(calls.some((call) => call.method === 'POST' && call.path === '/dsh-zawaluduo/agent-stop' && JSON.parse(call.body).agent === payload.id));
     assert.ok(calls.some((call) => call.method === 'DELETE' && call.path === '/dsh-zawaluduo/agent'));
+    assert.ok(report.results.some((item) => item.name === '删角色返回清理回执 cleaned' && item.ok));
+    assert.ok(report.results.some((item) => item.name === '删角色没有跳过项（skipped 为空）' && item.ok));
+    assert.ok(report.results.some((item) => item.name === '删除后 /session-health 不再列出临时角色' && item.ok));
+});
+
+test('T68 冒烟断言：删完 /session-health 仍列着临时角色 → 失败', async () => {
+    const { code, report } = await runCase({ sessionResidue: true });
+    assert.equal(code, 1);
+    assert.equal(report.ok, false);
+    assert.ok(report.results.some((item) => item.name === '删除后 /session-health 不再列出临时角色' && item.ok === false));
+});
+
+test('T68 冒烟断言：删角色回执带 skipped → 失败，不把跳过当干净', async () => {
+    const { code, report } = await runCase({ skipped: [{ step: 'archiveSession', id: 's-1', error: 'busy' }] });
+    assert.equal(code, 1);
+    assert.equal(report.ok, false);
+    assert.ok(report.results.some((item) => item.name === '删角色没有跳过项（skipped 为空）' && item.ok === false));
+});
+
+test('T68 冒烟断言：工作区注册表里仍有临时角色 → 失败', async () => {
+    const { code, report } = await runCase({ registryResidue: true });
+    assert.equal(code, 1);
+    assert.equal(report.ok, false);
+    assert.ok(report.results.some((item) => item.name === '删除后工作区注册表不再含临时角色' && item.ok === false));
 });
 
 test('T59 负例：网关误报 woke:true → 失败，但临时角色仍被清理', async () => {

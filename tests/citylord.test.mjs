@@ -17,6 +17,7 @@ import assert from 'node:assert/strict';
 
 import {
     CITY_LORD_BEGIN, CITY_LORD_END, CITY_LORD_SECTION, CITY_LORD_VERSION, CITY_LORD_VERSION_MARK,
+    CITY_LORD_ALIAS_SENTENCE, alignCityLordOwnerWords,
     cityLordVersion, hasCityLordSection, mergeCityLordSection,
 } from '../plugin/lib/citylord.mjs';
 
@@ -48,6 +49,12 @@ test('CITY_LORD_SECTION：城主不在世界里，只通信（v3 的核心）', 
     assert.match(CITY_LORD_SECTION, /只有信/);
     // 反过来盯一句：绝不能再出现「他直接跟你说话」——那样对话提示词就没法自洽
     assert.ok(!/直接跟你说话/.test(CITY_LORD_SECTION), 'v3 删掉了「城主直接跟你说话」');
+});
+
+test('CITY_LORD_SECTION：送信只是说法，不要求书信格式（v4）', () => {
+    assert.match(CITY_LORD_SECTION, /不用写成书信格式/);
+    assert.match(CITY_LORD_SECTION, /像平常说话那样/);
+    assert.ok(!CITY_LORD_SECTION.includes('回信'), '不再用「回信」这种要求书信格式的说法');
 });
 
 test('CITY_LORD_SECTION：够短——它在 system prompt 里，每个请求都带着', () => {
@@ -111,4 +118,29 @@ test('mergeCityLordSection：升级之后不会再叠一段', () => {
     assert.equal(twice.changed, false);
     assert.equal((once.match(new RegExp(CITY_LORD_BEGIN, 'g')) ?? []).length, 1);
     assert.equal((once.match(new RegExp(CITY_LORD_END, 'g')) ?? []).length, 1);
+});
+
+test('mergeCityLordSection：v3 旧块（还写着「回信」）自动升到 v4，块外文本保留', () => {
+    const v3 = `${CITY_LORD_BEGIN}\n<!-- zawaluduo:city-lord:v3 -->\n## 城主\n\n旧措辞：回信再递出去。\n${CITY_LORD_END}`;
+    const mine = `# 世界\n\n我的开头。\n\n${v3}\n\n我的结尾。\n`;
+    const merged = mergeCityLordSection(mine);
+    assert.equal(merged.changed, true);
+    assert.equal(merged.from, 3);
+    assert.equal(merged.to, CITY_LORD_VERSION);
+    assert.ok(merged.text.includes('我的开头。'));
+    assert.ok(merged.text.includes('我的结尾。'));
+    assert.ok(merged.text.includes('不用写成书信格式'));
+    assert.ok(!merged.text.includes('旧措辞：回信再递出去。'));
+});
+
+test('T70 owner 启用时只改渲染副本的称呼句：不改 world.md 原文，未启用原样返回', () => {
+    const owner = { enabled: true, name: '阿城', aliases: ['城主'] };
+    const adapted = alignCityLordOwnerWords(CITY_LORD_SECTION, owner);
+    assert.ok(!adapted.includes(CITY_LORD_ALIAS_SENTENCE), '旧的固定称呼句被替换');
+    assert.ok(adapted.includes('镇上的人叫他「阿城」、「城主」——都是同一个人。'));
+    assert.ok(adapted.includes('不用写成书信格式'), '其它措辞不动');
+    assert.equal(alignCityLordOwnerWords(CITY_LORD_SECTION, { ...owner, enabled: false }), CITY_LORD_SECTION);
+    assert.equal(alignCityLordOwnerWords(CITY_LORD_SECTION, undefined), CITY_LORD_SECTION);
+    assert.equal(alignCityLordOwnerWords('没有那句话的文本', owner), '没有那句话的文本');
+    assert.equal(CITY_LORD_SECTION.includes(CITY_LORD_ALIAS_SENTENCE), true, '模板本身仍含默认句（world.md 不被改写）');
 });

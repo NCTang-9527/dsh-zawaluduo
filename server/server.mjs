@@ -15,8 +15,7 @@
  *   /diary/<date>    某天日记
  *   /album           相册                        ?limit=&before=
  *   /photo/<path>    图片
- *   /about           房间文档
- *   /room/<name>     单个文档
+ *   （T73：/about 与 /room/<name> 已下线；公共图片改读 shared/album）
  *   /api/overview    数据
  *   /health          健康检查（唯一不需要认证）
  *
@@ -100,12 +99,8 @@ if (!policy.ok) {
 if (policy.warning)
     console.error(`⚠ ${policy.warning}`);
 
-/** v2 布局：<root>/shared/room；旧的扁平布局退回 <root>/room。 */
-const roomDir = existsSync(join(config.root, 'shared', 'room'))
-    ? resolve(join(config.root, 'shared', 'room'))
-    : existsSync(join(config.root, 'room'))
-        ? resolve(join(config.root, 'room'))
-        : undefined;
+/** T73：公共相册在 <root>/shared/album（旧 shared/room 的图片由插件启动时迁移过来）。 */
+const albumDir = resolve(join(config.root, 'shared', 'album'));
 
 /** 角色家：<root>/homes/<id>/（有 agent.json 才算）。没有就是旧版单角色布局。 */
 function listHomes() {
@@ -216,11 +211,10 @@ function walkPhotos(root, limit) {
 }
 
 function listPhotos() {
-    if (!roomDir) return [];
-    return walkPhotos(roomDir, MAX_PHOTOS).map((p) => ({
+    return walkPhotos(albumDir, MAX_PHOTOS).map((p) => ({
         name: p.name,
         size: p.size,
-        rel: p.path.slice(roomDir.length + 1).split(sep).join('/'),
+        rel: p.path.slice(albumDir.length + 1).split(sep).join('/'),
     })).sort((a, b) => (a.rel < b.rel ? 1 : -1));
 }
 
@@ -234,34 +228,6 @@ function readDiary(date, { agent } = {}) {
         try { found.push({ from: source.from, text: readFileSync(file, 'utf8') }); } catch { /* 读不到就跳过 */ }
     }
     return found;
-}
-
-// 房间里的自述文件：我是谁.md / 我的房间.md / 图鉴.md …… 只读顶层 .md
-function listRoomDocs() {
-    if (!roomDir) return [];
-    let entries = [];
-    try { entries = readdirSync(roomDir, { withFileTypes: true }); } catch { return []; }
-    return entries
-        .filter((e) => e.isFile() && e.name.endsWith('.md') && !e.name.startsWith('.'))
-        .map((e) => {
-            let size = 0;
-            try { size = statSync(join(roomDir, e.name)).size; } catch { /* 忽略 */ }
-            return { name: e.name, size };
-        })
-        .sort((a, b) => (a.name < b.name ? -1 : 1));
-}
-
-/** 房间文档：先做字符串边界，再解真实路径（T02a/T04：软链不能跑出 room）。 */
-function readRoomDoc(name) {
-    if (!roomDir || !/^[^/\\]+\.md$/.test(name) || name.startsWith('.')) return undefined;
-    const file = resolve(join(roomDir, name));
-    if (!file.startsWith(roomDir + sep) || !existsSync(file)) return undefined;
-    try {
-        if (!isInside(realPathOf(roomDir), realPathOf(file)))
-            return undefined;
-        return readFileSync(file, 'utf8');
-    }
-    catch { return undefined; }
 }
 
 // ---------- 分页 ----------
@@ -323,7 +289,7 @@ function layout(title, body, active, { agent } = {}) {
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>${esc(title)}</title><style>${CSS}</style></head><body><div class="wrap">
 <header><h1>${esc(config.title)}</h1>
-<nav><a href="/" class="${active === 'home' ? 'on' : ''}">时间线</a><a href="/diary" class="${active === 'diary' ? 'on' : ''}">日记</a><a href="/album" class="${active === 'album' ? 'on' : ''}">相册</a><a href="/about" class="${active === 'about' ? 'on' : ''}">她的房间</a></nav></header>
+<nav><a href="/" class="${active === 'home' ? 'on' : ''}">时间线</a><a href="/diary" class="${active === 'diary' ? 'on' : ''}">日记</a><a href="/album" class="${active === 'album' ? 'on' : ''}">相册</a></nav></header>
 ${who}
 ${body}
 <footer>世界宿主 v0.2 · 只读 · ${new Date().toISOString().slice(0, 16).replace('T', ' ')}</footer>
@@ -368,24 +334,10 @@ function diaryPage(date, { agent } = {}) {
 function albumPage({ limit, before }) {
     const { page, next } = paginate(listPhotos(), { limit: limit ?? 60, cursor: before, keyOf: (p) => p.rel });
     const body = page.length
-        ? `<p class="meta">共 ${listPhotos().length} 张${roomDir ? ' · ' + esc(roomDir) : ''}</p><div class="grid">${page.map((p) => `<a href="/photo/${encodeURI(p.rel)}" target="_blank" rel="noreferrer" title="${esc(p.name)}"><img src="/photo/${encodeURI(p.rel)}" alt="${esc(p.name)}" loading="lazy"></a>`).join('')}</div>`
-        : '<p class="empty">房间里还没有图片。</p>';
+        ? `<p class="meta">共 ${listPhotos().length} 张${albumDir ? ' · ' + esc(albumDir) : ''}</p><div class="grid">${page.map((p) => `<a href="/photo/${encodeURI(p.rel)}" target="_blank" rel="noreferrer" title="${esc(p.name)}"><img src="/photo/${encodeURI(p.rel)}" alt="${esc(p.name)}" loading="lazy"></a>`).join('')}</div>`
+        : '<p class="empty">公共相册里还没有图片。</p>';
     const more = next ? `<p class="more"><a href="/album?before=${encodeURIComponent(next)}">更早 →</a></p>` : '';
     return layout('相册', body + more, 'album');
-}
-
-function aboutPage() {
-    const docs = listRoomDocs();
-    const body = docs.length
-        ? `<p class="meta">她房间里的 ${docs.length} 个文件</p>` + docs.map((d) => `<div class="card"><a class="plain" href="/room/${encodeURIComponent(d.name)}"><p class="text"><strong>${esc(d.name)}</strong></p><div class="meta">${d.size} 字节</div></a></div>`).join('')
-        : '<p class="empty">房间里还没有 .md 文件。</p>';
-    return layout('她的房间', body, 'about');
-}
-
-function roomDocPage(name) {
-    const markdown = readRoomDoc(name);
-    if (markdown === undefined) return layout('没有这个文件', '<div class="card"><p class="empty">没有这个文件。</p><p><a href="/about">← 返回</a></p></div>', 'about');
-    return layout(name, `<div class="card"><div class="meta">${esc(name)}</div><pre class="body">${esc(markdown)}</pre></div><p class="meta"><a href="/about">← 返回</a></p>`, 'about');
 }
 
 // ---------- HTTP ----------
@@ -430,15 +382,14 @@ function authorized(req) {
 }
 
 function servePhoto(res, rawRel) {
-    if (!roomDir) return send(res, 404, 'text/plain; charset=utf-8', 'no room');
     let rel;
     try { rel = decodeURIComponent(rawRel); } catch { rel = rawRel; }
-    const target = resolve(join(roomDir, rel));
-    if (!target.startsWith(roomDir + sep) || !IMAGE_EXT.has(extname(target).toLowerCase()) || !existsSync(target))
+    const target = resolve(join(albumDir, rel));
+    if (!target.startsWith(albumDir + sep) || !IMAGE_EXT.has(extname(target).toLowerCase()) || !existsSync(target))
         return send(res, 404, 'text/plain; charset=utf-8', 'not found');
-    // T02a/T04：软链不能把图片指到房间外
+    // T02a/T04：软链不能把图片指到相册外
     try {
-        if (!isInside(realPathOf(roomDir), realPathOf(target)))
+        if (!isInside(realPathOf(albumDir), realPathOf(target)))
             return send(res, 404, 'text/plain; charset=utf-8', 'not found');
     }
     catch {
@@ -487,20 +438,17 @@ const server = createServer((req, res) => {
             posts: readPosts({ agent }),
             diary: listDiary({ agent }),
             photos: listPhotos(),
-            roomDocs: listRoomDocs(),
         }));
     }
     if (path === '/' || path === '/index.html') return send(res, 200, 'text/html; charset=utf-8', homePage({ agent, limit, before }));
     if (path === '/diary' || path === '/diary/') return send(res, 200, 'text/html; charset=utf-8', diaryIndex({ agent, limit, before }));
     if (path.startsWith('/diary/')) return send(res, 200, 'text/html; charset=utf-8', diaryPage(decodeURIComponent(path.slice('/diary/'.length)), { agent }));
     if (path === '/album') return send(res, 200, 'text/html; charset=utf-8', albumPage({ limit, before }));
-    if (path === '/about') return send(res, 200, 'text/html; charset=utf-8', aboutPage());
-    if (path.startsWith('/room/')) return send(res, 200, 'text/html; charset=utf-8', roomDocPage(decodeURIComponent(path.slice('/room/'.length))));
     if (path.startsWith('/photo/')) return servePhoto(res, path.slice('/photo/'.length));
     return send(res, 404, 'text/html; charset=utf-8', layout('没有这一页', '<p class="empty">没有这一页。</p>', ''));
 });
 
 server.listen(config.port, config.host, () => {
-    console.log(`worldhost 已启动: http://${config.host}:${config.port}  root=${config.root}  room=${roomDir ?? '(none)'}`);
+    console.log(`worldhost 已启动: http://${config.host}:${config.port}  root=${config.root}  album=${albumDir}`);
     console.log(`  认证：${hasAuth ? `开（${Object.keys(users).join(', ')}）` : isLoopbackHost(config.host) ? '关（只绑回环）' : '关（--insecure）'}`);
 });

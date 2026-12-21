@@ -141,7 +141,7 @@ export function ledgerRowsForAgent(worldDir, agentId, limit = 20) {
         let text = '';
         if (entry.kind === 'allowance' && entry.agent === agentId) {
             delta = Number(entry.amount) || 0;
-            text = '零花';
+            text = entry.once ? '一次性零花' : '零花';
         }
         else if (entry.kind === 'rent' && entry.agent === agentId) {
             delta = -(Number(entry.amount) || 0);
@@ -553,7 +553,21 @@ export function settleDaily({ worldDir, homeOf, agent, day = today(), economy, c
     if (s.lastSettle === day)
         return { ok: true, skipped: 'ALREADY_SETTLED', status: s };
     const cfg = economy ?? resolveEconomy(worldDir);
-    const allowance = Number(cfg.allowance);
+    // T74：按人零花。agent.json 里显式写了 allowance 就用它（0 也是有效值：不发），
+    // 没写/写坏了就回落到世界默认 economy.allowance。
+    let allowance = Number(cfg.allowance);
+    let allowanceSource = 'world';
+    try {
+        const meta = readJson(homeFileOf(worldDir, homeOf, agent, 'agent.json')) ?? {};
+        if (meta.allowance !== undefined && meta.allowance !== null && meta.allowance !== '') {
+            const own = Number(meta.allowance);
+            if (Number.isFinite(own) && own >= 0) {
+                allowance = own;
+                allowanceSource = 'agent';
+            }
+        }
+    }
+    catch { /* 读不到 agent.json 就按世界默认发 */ }
     if (Number.isFinite(allowance) && allowance > 0) {
         s.money = Math.round((s.money + allowance) * 100) / 100;
         appendLine(worldFileOf(worldDir, 'ledger.jsonl'), { kind: 'allowance', agent, amount: allowance, days: 1 });
@@ -581,7 +595,28 @@ export function settleDaily({ worldDir, homeOf, agent, day = today(), economy, c
         }
     }
     catch { /* 承诺出问题不该挡住结算 */ }
-    return { ok: true, status: s, allowance, rent };
+    return { ok: true, status: s, allowance, allowanceSource, rent };
+}
+
+/**
+ * T74：一次性发放零花（城主手动给钱，不是日结）。
+ *
+ * 不改 `lastSettle`（不影响当天的日结）；直接加 `status.money`，写一条
+ * `kind:'allowance'` 的账（`once:true`，`ledgerRowsForAgent` 会显示成「一次性零花」）。
+ * 金额由调用方（路由层）校验范围；这里只拒绝非正数。
+ */
+export function grantAllowance({ worldDir, homeOf, agent, amount, note } = {}) {
+    const value = Math.round(Number(amount) * 100) / 100;
+    if (!Number.isFinite(value) || value <= 0)
+        return { ok: false, error: 'BAD_AMOUNT' };
+    const s = readStatusOf(worldDir, homeOf, agent);
+    s.money = Math.round(((Number(s.money) || 0) + value) * 100) / 100;
+    appendLine(worldFileOf(worldDir, 'ledger.jsonl'), {
+        kind: 'allowance', agent, amount: value, once: true,
+        ...(note ? { note: String(note).slice(0, 120) } : {}),
+    });
+    saveStatusOf(worldDir, homeOf, agent, s);
+    return { ok: true, amount: value, money: s.money };
 }
 
 /**
@@ -1574,6 +1609,7 @@ export function createWorldEngine({ worldDir, agents, homeOf }) {
         // T15b：拆开的两半，给插件与单测直接用
         eatMeal: (id, turn) => eatMeal({ worldDir, homeOf, agent: id, turn }),
         settleDaily: (id, day) => settleDaily({ worldDir, homeOf, agent: id, day: day ?? today() }),
+        grantAllowance: (id, amount, note) => grantAllowance({ worldDir, homeOf, agent: id, amount, note }),
     };
 }
 

@@ -54,11 +54,11 @@ import { audit, auditDays, budgetAudit, needsAudit, readAudit } from './lib/audi
 import {
     describeGap, describeMoment, humanizeGap, renderTimeBlock,
 } from './lib/clockface.mjs';
-import { mergeCityLordSection } from './lib/citylord.mjs';
+import { mergeCityLordSection, alignCityLordOwnerWords } from './lib/citylord.mjs';
 import { debtLine, mergeRulesSection } from './lib/rules.mjs';
 import { placesForOverview } from './lib/world-places.mjs';
 import { autoRoads } from './lib/map-layout.mjs';
-import { applyAgentDelete, applyAgentModel, applyBrowseMkdir, applyChroniclePromote, applyClockPost, applyConfigModel, applyEconomyPost, applyFilePut, applyMapPost, applyMemorySettingsPost, applySessionHealthPost, applyPostCreate, applyPostDelete, applyPrimaryAgentPost, applyRootConfig, applySchedulePost, buildAgentDetailResponse, buildAgentStatusResponse, buildAgentWorldResponse, buildAlbumResponse, buildAuditResponse, buildBrowseResponse, buildCheckpointResponse, buildChroniclePostResponse, buildChronicleRefResponse, buildChronicleResponse, buildClockGetResponse, buildConfigPayload, buildDiaryResponse, buildEconomyResponse, buildFileGetResponse, buildHealthPayload, buildMapGetResponse, buildMemorySettingsResponse, buildModelsPayload, buildPromptResponse, buildPromptTurnResponse, buildRosterRouteResponse, buildScheduleResponse, buildServicesResponse, buildSessionHealthResponse, buildTimeResponse, buildWatchResponse, buildWorldResponse, buildWorldsResponse, handleAgentSay, handleAgentSession, handleAgentStop, handleAgentCreate, handleAgentWake, handleChronicleRun, handleClockRun, handlePersona, handleScheduleRun, handleServiceToggle, handleWatchPost, handleWatchWake, handleWorldCreate, handleWorldStart, handleWorldStop, invokePhotoGet } from './routes.mjs';
+import { applyAgentDelete, applyAgentModel, applyBrowseMkdir, applyChroniclePromote, applyClockPost, applyConfigModel, applyEconomyPost, applyFilePut, applyMapPost, applyMemorySettingsPost, applySessionHealthPost, applyPostCreate, applyPostDelete, applyPrimaryAgentPost, applyWorldFieldsPost, applyRootConfig, applySchedulePost, buildAgentDetailResponse, applyAgentAllowancePost, buildAgentAllowanceResponse, buildAgentStatusResponse, buildAgentWorldResponse, buildAlbumResponse, buildAuditResponse, buildBrowseResponse, buildCheckpointResponse, buildChroniclePostResponse, buildChronicleRefResponse, buildChronicleResponse, buildClockGetResponse, buildConfigPayload, buildDiaryResponse, buildEconomyResponse, buildFileGetResponse, buildHealthPayload, buildMapGetResponse, buildMemorySettingsResponse, buildModelsPayload, buildPromptResponse, buildPromptTurnResponse, buildRosterRouteResponse, buildScheduleResponse, buildServicesResponse, buildSessionHealthResponse, buildTimeResponse, buildWatchResponse, buildWorldResponse, buildWorldsResponse, handleAgentSay, handleAgentSession, handleAgentStop, handleAgentCreate, handleAgentWake, handleChronicleRun, handleClockRun, handlePersona, handleScheduleRun, handleServiceToggle, handleWatchPost, handleWatchWake, handleWorldCreate, handleWorldStart, handleWorldStop, invokePhotoGet } from './routes.mjs';
 import { externalChannel, primaryAgentOf } from './lib/primary.mjs';
 import {
     SUMMARY_KINDS, buildTurnFacts, packForPrompt, readSummaryForPrompt, renderTurnSummary,
@@ -78,7 +78,7 @@ import {
     restockShops,
     updateEconomy,
     updateShops,
-    ledgerBriefForAgent,
+    ledgerBriefForAgent, grantAllowance,
 } from '../gateway/world.mjs';
 import { clearFault, healthFaults, recordFault } from './lib/faults.mjs';
 import { appendLine as appendJsonlLine } from './lib/store.mjs';
@@ -146,6 +146,11 @@ import { chooseModel, pickModelSelection } from './lib/models.mjs';
 import { wakeSourceFor, userTurnContextSource } from './lib/wake-source.mjs';
 import { bindTurnKind, clearTurnKind } from './lib/turn-kind.mjs';
 import { releaseWorkspace, sessionIdsFor, workspaceRecordFor } from './lib/agent-cleanup.mjs';
+import { planTrashPrune, trashRetention } from './lib/trash-retention.mjs';
+import { normalizeOwner, renderOwnerSection } from './lib/owner.mjs';
+import { usageTrend, withUsageDay } from './lib/usage-history.mjs';
+import { cleanWorldFields, fieldsFromWorldMarkdown, renderWorldFields } from './lib/world-fields.mjs';
+import { migrateRoomDir } from './lib/room-migration.mjs';
 import {
     createImBridgeRuntime, imReplyOperationId, normalizeImBridgeConfig, normalizeImBridgeState,
     parseImBridgeConfigText, summarizeImBridgeRecord, applyImBridgeAction, serializeImBridgeConfig,
@@ -355,7 +360,101 @@ async function removeAgentData(world, agent, ctx = ctxRefForLog) {
     const token = join(root, 'tokens', `${agent}.token`);
     if (existsSync(token))
         rmSync(token, { force: true });
+    // 新条目刚进来是最新的，不会立刻被清掉；顺手按策略收一下旧的（T68）。
+    try { pruneTrash(); }
+    catch { /* 回收站清理失败不影响删除结果 */ }
     return { ok: true, cleaned: released.cleaned, skipped: released.skipped };
+}
+
+/** 回收站目录占用的字节数（递归；读不了的项跳过，不因一项坏掉报错）。 */
+function trashBytes(dir) {
+    let bytes = 0;
+    let seen = 0;
+    const walk = (path) => {
+        let entries;
+        try {
+            entries = readdirSync(path, { withFileTypes: true });
+        }
+        catch {
+            return;
+        }
+        for (const entry of entries) {
+            if (seen > 20000)
+                return;
+            try {
+                if (entry.isSymbolicLink())
+                    continue;
+                if (entry.isDirectory())
+                    walk(join(path, entry.name));
+                else {
+                    bytes += statSync(join(path, entry.name)).size;
+                    seen += 1;
+                }
+            }
+            catch { /* 单个文件读不了就跳过 */ }
+        }
+    };
+    walk(dir);
+    return bytes;
+}
+
+/** 回收站现状：条数、占用与当前生效的保留策略（控制台「运行」页显示用）。 */
+function trashSummary() {
+    const { keepDays, keepCount } = trashRetention(loadSettings());
+    const summary = { count: 0, bytes: 0, keepDays, keepCount };
+    const root = baseRoot();
+    if (!root)
+        return summary;
+    const dir = layoutTrashDir(root);
+    if (!existsSync(dir))
+        return summary;
+    try {
+        for (const entry of readdirSync(dir, { withFileTypes: true })) {
+            if (!entry.isDirectory())
+                continue;
+            summary.count += 1;
+        }
+        summary.bytes = trashBytes(dir);
+    }
+    catch { /* 读不了就当 0 */ }
+    return summary;
+}
+
+/**
+ * 按保留策略清理回收站（T68 / D-89）：只删超期或超量的，最近删的永远保留。
+ * 启动后与每日 00:20 的会话卫生同批跑；失败不影响归档。
+ */
+function pruneTrash() {
+    const root = baseRoot();
+    if (!root)
+        return { removed: [], kept: 0 };
+    const dir = layoutTrashDir(root);
+    if (!existsSync(dir))
+        return { removed: [], kept: 0 };
+    const entries = [];
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+        if (!entry.isDirectory())
+            continue;
+        try {
+            entries.push({ name: entry.name, mtimeMs: statSync(join(dir, entry.name)).mtimeMs });
+        }
+        catch { /* 读不到 mtime 的条目留给下一次 */ }
+    }
+    const plan = planTrashPrune(entries, { ...trashRetention(loadSettings()), now: Date.now() });
+    const removed = [];
+    for (const name of plan.remove) {
+        try {
+            rmSync(join(dir, name), { recursive: true, force: true });
+            removed.push(name);
+        }
+        catch (error) {
+            try {
+                ctxRefForLog?.logger?.warn?.(`dsh-zawaluduo: 清理回收站 ${name} 失败：${String(error?.message ?? error)}`);
+            }
+            catch { /* 没日志就算了 */ }
+        }
+    }
+    return { removed, kept: plan.keep.length };
 }
 
 // ---------- 世界服务：检测 + 启停 ----------
@@ -1011,24 +1110,11 @@ function writeText(file, text) {
     }
 }
 
-/** 房间里的角色身份文件：属于角色，不属于世界；世界层不展示 */
-const ROOM_IDENTITY_FILES = new Set(['我是谁.md', 'who.md', 'persona.md', 'prompt.md']);
-
-/** 世界层的内容：设定（lore）、房间（room 顶层 md），并把身份文件挑出来 */
+/** 世界层的内容只有设定（lore）。T73：世界房间已退场（旧 shared/room 由 migrateWorldRoom 迁移）。 */
 function worldFileList(world) {
     const lore = [];
     listMarkdown(layoutSharedFile(baseRoot(), world, 'lore'), 'lore', 0, lore, 'lore');
-    const room = [];
-    listMarkdown(layoutSharedFile(baseRoot(), world, 'room'), 'room', 0, room, 'room', 0);
-    const roomDocs = [];
-    const roomIgnored = [];
-    for (const item of room) {
-        if (ROOM_IDENTITY_FILES.has(item.name))
-            roomIgnored.push(item.name);
-        else
-            roomDocs.push(item);
-    }
-    return { lore, roomDocs, roomIgnored };
+    return { lore };
 }
 
 /** 世界主文件（shared/world.md）：可能还没写 */
@@ -1041,6 +1127,49 @@ function worldDocInfo(world) {
     }
     catch { /* ignore */ }
     return { path: 'world.md', exists: existsSync(file), bytes };
+}
+
+/** T72：世界设定的分层字段存 shared/world.json；没有它时从 world.md 猜一次（不写盘）。 */
+function readWorldFields(world) {
+    const root = baseRoot();
+    const jsonFile = layoutSharedFile(root, world, 'world.json');
+    if (existsSync(jsonFile)) {
+        try {
+            const parsed = JSON.parse(stripBom(readFileSync(jsonFile, 'utf8')));
+            if (parsed && typeof parsed === 'object' && !Array.isArray(parsed))
+                return cleanWorldFields(parsed);
+        }
+        catch { /* 坏 JSON：落到从 world.md 猜 */ }
+    }
+    const md = readTextSafe(layoutSharedFile(root, world, 'world.md'));
+    let fallback = world;
+    try { fallback = worldMeta(world).name || world; }
+    catch { /* 没有 world.json 元信息就用 world id */ }
+    return fieldsFromWorldMarkdown(md, fallback);
+}
+
+/** 模型此刻读到的世界设定（world.md 的渲染副本 + owner 称呼对齐），给预览用。 */
+function worldPreviewText(world) {
+    let text = readTextSafe(layoutSharedFile(baseRoot(), world, 'world.md')).trim();
+    try { text = alignCityLordOwnerWords(text, loadSettings().owner); }
+    catch { /* 设置读不到就显示 world.md 原文 */ }
+    return text;
+}
+
+/**
+ * T72：保存世界设定五层 → shared/world.json → 渲染 shared/world.md。
+ * 城主块始终用 mergeCityLordSection 重新拼上（代码管理的段落不被表单覆盖）。
+ */
+function saveWorldFields(world, fields) {
+    const root = baseRoot();
+    const clean = cleanWorldFields(fields);
+    const jsonFile = layoutSharedFile(root, world, 'world.json');
+    const mdFile = layoutSharedFile(root, world, 'world.md');
+    mkdirSync(dirname(jsonFile), { recursive: true });
+    writeFileAtomic(jsonFile, JSON.stringify(clean, null, 2) + '\n');
+    const merged = mergeCityLordSection(renderWorldFields(clean));
+    writeFileAtomic(mdFile, merged.text.endsWith('\n') ? merged.text : `${merged.text}\n`);
+    return { fields: clean, text: worldPreviewText(world) };
 }
 
 // ---------- 编年史（世界大事记，按天一个文件） ----------
@@ -1334,8 +1463,7 @@ async function runChronicleAllWorlds(ctx) {
 
 function fileList(world, scope, agent) {
     if (scope === 'world') {
-        const { lore, roomDocs } = worldFileList(world);
-        return [...lore, ...roomDocs];
+        return worldFileList(world).lore;
     }
     return listAgentFiles(world, agent);
 }
@@ -1469,13 +1597,13 @@ function agentAlbumDir(world, agent) {
     return layoutHomeFile(baseRoot(), world, agent, 'public/album');
 }
 
-/** 世界的共享房间：`<world>/shared/room`。 */
-function sharedRoomDir(world) {
-    return layoutSharedFile(baseRoot(), world, 'room');
+/** 公共相册目录：`<world>/shared/album`（T73 起；旧 shared/room 的图片由迁移搬到这里）。 */
+function sharedAlbumDir(world) {
+    return layoutSharedFile(baseRoot(), world, 'album');
 }
 
 function photoList(world, scope, agent) {
-    const root = scope === 'agent' ? agentAlbumDir(world, agent) : sharedRoomDir(world);
+    const root = scope === 'agent' ? agentAlbumDir(world, agent) : sharedAlbumDir(world);
     if (!existsSync(root))
         return [];
     const base = resolve(root);
@@ -1572,8 +1700,8 @@ function authorizeRequest(ctx, req, res) {
 }
 
 function servePhoto(req, res, world, scope, agent, relPath) {
-    // 相册：角色自己的 `public/album`，或世界的 `shared/room`（与 `photoList` 同源）
-    const root = scope === 'agent' ? agentAlbumDir(world, agent) : sharedRoomDir(world);
+    // 相册：角色自己的 `public/album`，或世界的 `shared/album`（与 `photoList` 同源）
+    const root = scope === 'agent' ? agentAlbumDir(world, agent) : sharedAlbumDir(world);
     const target = safeJoin(resolve(root), relPath);
     if (!target || !IMAGE_EXT.has(extname(target).toLowerCase()) || !existsSync(target)) {
         sendJson(res, 404, { error: 'not found' });
@@ -1864,6 +1992,10 @@ export function loadSettings() {
         archiveSessions: raw.archiveSessions !== false,
         archiveKeepDays: Number.isFinite(raw.archiveKeepDays) && raw.archiveKeepDays > 0 ? Math.floor(raw.archiveKeepDays) : 30,
         archiveLimit: Number.isFinite(raw.archiveLimit) && raw.archiveLimit > 0 ? Math.floor(raw.archiveLimit) : 50,
+        // T68 / D-89：回收站保留策略。默认 30 天 / 50 条；0 表示关掉那一维（不自动删）。
+        ...trashRetention(raw),
+        // T70：可配置的「主人身份」段。默认未启用（老世界提示词不变）。
+        owner: normalizeOwner(raw.owner),
         // T09b：轮换关掉时，日结后按阈值主动压一次（把白天的压缩挪到谷时）
         compactAfterSummary: raw.compactAfterSummary !== false,
         compactAfterSummaryTokens: Number.isFinite(raw.compactAfterSummaryTokens) && raw.compactAfterSummaryTokens > 0 ? Math.floor(raw.compactAfterSummaryTokens) : 60000,
@@ -1977,12 +2109,20 @@ function addUsageUsage(usage, agent, kind) {
         };
     }
     mkdirSync(layoutDataDir(baseRoot()), { recursive: true });
-    writeFileAtomic(usageFile(), JSON.stringify({
-        day: today.day,
+    // T75：除了顶层当天，还把每天记进 days（最多 30 天），首页近 7 天趋势从这里读。
+    // 旧格式（只有顶层）在第一次跨天写入时由 withUsageDay 自动迁进 days，不丢历史。
+    const raw = readJson(usageFile()) ?? {};
+    writeFileAtomic(usageFile(), JSON.stringify(withUsageDay(raw, today.day, {
         world: next.world,
         residents: next.residents,
         kinds,
-    }, null, 2) + '\n');
+    }), null, 2) + '\n');
+}
+
+/** 最近 7 个自然日的 token 总量（含今天；没记录的天补 0）。 */
+function readUsageHistory(days = 7) {
+    const raw = readJson(usageFile()) ?? {};
+    return usageTrend(raw, localDay(), days);
 }
 
 /** 今天这个居民用了多少 token。 */
@@ -2716,11 +2856,15 @@ function armSessionHygiene(ctx) {
                         await archiveOldSessions(ctx);
                     }
                     catch { /* 归档失败不该影响世界 */ }
+                    try { pruneTrash(); }
+                    catch { /* 回收站清理失败不该影响世界 */ }
                     schedule();
                 }, Math.max(1000, next.getTime() - now.getTime()));
             };
             startup = setTimeout(() => {
                 archiveOldSessions(ctx).catch(() => {});
+                try { pruneTrash(); }
+                catch { /* 回收站清理失败不该影响世界 */ }
             }, 120_000);
             schedule();
             return () => {
@@ -3510,6 +3654,30 @@ function ensureCityLord(world) {
 }
 
 /**
+ * T73：把一个旧世界的 `shared/room/` 迁走（身份文件→homes、md→lore、图片→album）。
+ * 先整目录备份到 `<root>/backup/room-<world>-<stamp>`；幂等，没 room 目录直接跳过。
+ */
+function migrateWorldRoom(world) {
+    const root = baseRoot();
+    if (!root)
+        return { changed: false };
+    const roomDir = layoutSharedFile(root, world, 'room');
+    if (!existsSync(roomDir))
+        return { changed: false };
+    const homeIds = [];
+    try {
+        for (const entry of readdirSync(layoutHomesDir(root, world), { withFileTypes: true })) {
+            if (entry.isDirectory())
+                homeIds.push(entry.name);
+        }
+    }
+    catch { /* 没有 homes 就当没有角色：身份文件进 lore 并记 ambiguous */ }
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+    const backupDir = layoutBackupDir(root, `room-${world}-${stamp}`);
+    return migrateRoomDir({ worldDir: layoutWorldDir(root, world), homeIds, backupDir });
+}
+
+/**
  * 确保世界规则文件里有插件管理的那一块（T44）。
  *
  * 与 ensureCityLord 同样的时机：只在启动时和建世界时调，不在渲染提示词时写盘。
@@ -3835,7 +4003,7 @@ function userTurnPrompt(world, agent, text, turn) {
     // 对话回合也带时间：她要知道现在是哪一天、离上次醒着过了多久。
     // 这条几乎不花钱（3 行），但少了它，压缩之后她会把「刚才」当成「上次醒着」。
     lines.push(timeBlockFor(world, agent).text);
-    lines.push(`城外送来一封信。写信的是城主——镇上的人也有叫他主人的，是同一个人。你是 ${meta.name || agent}，现在在${place.name}。`);
+    lines.push(`城主从城外给你传话来了——镇上的人也有叫他主人的，是同一个人。你是 ${meta.name || agent}，现在在${place.name}。`);
     lines.push(`你身上：米 ${status.rice ?? 0} 袋，钱 ¥${status.money ?? 0}，邮票 ${status.stamps ?? 0} 张。`);
     const ledgerBrief = ledgerBriefForAgent(worldDir(world), agent, 6);
     if (ledgerBrief)
@@ -3844,26 +4012,27 @@ function userTurnPrompt(world, agent, text, turn) {
     // 是新会话里的第一句话，她手上只有人设和这段事实。没有它，昨天买的米、
     // 昨天欠的那句话，她一概答不上来——而主人问的往往正是这些。
     // 只带事实摘要（几行、约 40 token），不带日记正文；而且只带**她自己那份**（T4.3）。
-    // T4.5c：对话回合**不带偶遇**——她是写信，不是过日子；信息已经够多。
+    // T4.5c：对话回合**不带偶遇**——她是在回话，不是过日子；信息已经够多。
     const dayFacts = dayFactsBlock(world, agent, { includeEncounters: false });
     if (dayFacts)
         lines.push(dayFacts);
-    // T4.1：写信的时候她也在「过日子」，上一轮做过什么同样该在手上。
+    // T4.1：回话的时候她也在「过日子」，上一轮做过什么同样该在手上。
     const previousTurn = previousTurnBlock(world, agent);
     if (previousTurn)
         lines.push(previousTurn);
     lines.push('');
-    lines.push('下面那条消息就是城主这次寄来的信——信上写的原文，一字未改。');
+    lines.push('下面那条消息就是城主这次说的话——原文，一字未改。');
     lines.push('');
-    // 「信」不是修辞：城主不在这个世界里（world.md 的城主段就是这么写的），
-    // 所以这里不能说「他跟你说话」，否则又变成两层提示词打架。
-    lines.push('他不在这个世界里，你们之间只有信——这一封从城外递进来，你的回话就是回信，会有人带出去。');
-    lines.push('这一轮只回信：不能出门、不能买东西、不能给别人留言或寄信（这些留到你自己的回合）。');
+    // 城主不在这个世界里（world.md 的城主段就是这么写的），所以这里不能说「他跟你说话」，
+    // 否则又变成两层提示词打架。「送信」只是世界观说法：回话就按平常说话来，不要求书信格式。
+    lines.push('他不在这个世界里，你们只能这样隔空说话——他的话从城外递进来，你的回话也会带出去。');
+    lines.push('这一轮只回话：不能出门、不能买东西、不能给别人留言或寄信（这些留到你自己的回合）。');
     if (unread.length) {
         lines.push(`另外有 ${unread.length} 条别人留的话，你已经看到了，下一轮再回：`);
         for (const message of unread.slice(-UNREAD_LIMIT))
             lines.push(`- ${message.from}：${String(message.text ?? '').slice(0, 80)}`);
-    }    lines.push('直接写回信，不用汇报、不用结束回合。');
+    }
+    lines.push('直接回话就行，像平常说话那样——不用写成信、不用书信格式，也不用汇报、不用结束回合。');
     return { context: lines.join('\n'), human: text };
 }
 /**
@@ -4672,9 +4841,21 @@ function renderIdentity(home) {
     // 世界目录是 `<root>/worlds/<w>`：退两层拿根，再走 layout 取共享区
     const layoutRoot = dirname(worldRoot);
     const layoutWorld = basename(worldRoot);
-    const world = readTextSafe(layoutSharedFile(baseRoot() ?? layoutRoot, layoutWorld, 'world.md')).trim();
-    if (world)
+    // T70：可配置的主人身份段（settings.owner）。默认未启用 → 空串，不改变老世界的提示词。
+    // 走这个变量而不是 systemPrompt.section：预设 persona 段是 complete，section 会被压掉。
+    let ownerSettings;
+    let owner = '';
+    try { ownerSettings = loadSettings().owner; owner = renderOwnerSection(ownerSettings); }
+    catch { /* 根目录未配置/设置读不到：不加主人段，不影响其它身份内容 */ }
+    let world = readTextSafe(layoutSharedFile(baseRoot() ?? layoutRoot, layoutWorld, 'world.md')).trim();
+    if (world) {
+        // 城主段里写死的称呼句按 owner 配置改写（只改渲染副本，不回写 world.md）。
+        try { world = alignCityLordOwnerWords(world, ownerSettings); }
+        catch { /* 改写出错就用原文 */ }
         parts.push(`# 世界\n\n${world}`);
+    }
+    if (owner)
+        parts.push(owner);
     const loreDir = layoutSharedFile(baseRoot() ?? layoutRoot, layoutWorld, 'lore');
     if (existsSync(loreDir)) {
         try {
@@ -5343,6 +5524,23 @@ export function apply(ctx) {
         });
     }
     catch { /* 没有 effect 就算了 */ }
+    // T73：旧世界的 shared/room 退场（身份文件→homes、md→lore、图片→album），先备份、幂等。
+    try {
+        ctx.effect(() => {
+            for (const world of listWorlds()) {
+                try {
+                    const report = migrateWorldRoom(world);
+                    if (report && report.changed) {
+                        ctx.logger?.info?.(`dsh-zawaluduo: 房间迁移 ${world} —— 搬 ${report.moved.length}、去重 ${report.deduped.length}、待归属 ${report.ambiguous.length}、留下 ${report.leftover.length}`);
+                    }
+                }
+                catch (error) {
+                    ctx.logger?.warn?.(`dsh-zawaluduo: 房间迁移 ${world} 失败：${String(error && error.message || error)}`);
+                }
+            }
+        });
+    }
+    catch { /* 没有 effect 就靠脚本 */ }
     // T44：老世界也要有规则文件。与城主设定同一套块管理：块内带版本可升级，块外用户文本不动。
     try {
         ctx.effect(() => {
@@ -5446,7 +5644,7 @@ export function apply(ctx) {
                     // 旧字段（toolIsolation）原样保留，老调用方不会断。
                     // T57：payload 逻辑已抽到 routes.mjs#buildHealthPayload，便于直接单测；这里只注入依赖并发送。
                     sendJson(res, 200, buildHealthPayload({
-                        baseRoot, readJson, layoutDataDir, healthFaults, reconcileAllCities,
+                        baseRoot, readJson, layoutDataDir, healthFaults, reconcileAllCities, trashStats: trashSummary,
                     }));
                     return;
                 }
@@ -5569,6 +5767,7 @@ export function apply(ctx) {
                 if (path === '/clock' && method === 'GET') {
                     const result = buildClockGetResponse({
                         loadSettings, localDay, readSpend, readUsage, nextClockAt, unknownPricedModels, tokenGate, resolveModelSelection,
+                        readUsageHistory,
                     });
                     sendJson(res, result.status, result.body);
                     return;
@@ -5971,6 +6170,32 @@ export function apply(ctx) {
                     return;
                 }
 
+                // T74：按人零花（GET 看当前值 / POST 设单独零花、清回默认、一次性发放）。
+                if (path === '/agent-allowance' && method === 'GET') {
+                    const result = buildAgentAllowanceResponse({
+                        world, agent, validId, agentDir, existsSync, layoutHomeFile, baseRoot, readJson, resolveEconomy, worldDir,
+                    });
+                    sendJson(res, result.status, result.body);
+                    return;
+                }
+                if (path === '/agent-allowance' && method === 'POST') {
+                    let body;
+                    try {
+                        body = await readBody(req);
+                    }
+                    catch {
+                        sendJson(res, 400, { error: 'BAD_JSON' });
+                        return;
+                    }
+                    const result = applyAgentAllowancePost({
+                        world: String(body?.world ?? world ?? ''), agent: String(body?.agent ?? agent ?? ''), body,
+                        validId, agentDir, existsSync, layoutHomeFile, baseRoot, readJson, writeFileSync,
+                        resolveEconomy, worldDir, grantAllowance, auditGenesis, ctx,
+                    });
+                    sendJson(res, result.status, result.body);
+                    return;
+                }
+
                 if (path === '/agents' && method === 'POST') {
                     if (!baseRoot()) {
                         sendJson(res, 409, { error: 'CONFIG_REQUIRED', message: '请先指定世界根目录' });
@@ -6043,6 +6268,14 @@ export function apply(ctx) {
                         sendJson(res, 400, { error: 'BAD_JSON' });
                         return;
                     }
+                    // T72：世界设定分层表单（shared/world.json → world.md）；没有 fields 时走原来的主 agent 保存。
+                    if (body && body.fields !== undefined) {
+                        const result = applyWorldFieldsPost({
+                            world, body, saveWorldFields, auditGenesis, ctx,
+                        });
+                        sendJson(res, result.status, result.body);
+                        return;
+                    }
                     const result = applyPrimaryAgentPost({
                         world, body, listAgents, readJsonSafe, worldPath, writeFileAtomic, auditGenesis, ctx,
                     });
@@ -6061,12 +6294,13 @@ export function apply(ctx) {
                     return;
                 }
                 if (path === '/world' && method === 'GET') {
-                    // 世界层只回世界内容：元信息、成员、设定、房间、主文件。
+                    // 世界层只回世界内容：元信息、成员、设定、主文件。
                     // 服务走 /services，相册走 /album，模型走 /config。
                     // T57：世界总览聚合抽到 routes.mjs#buildWorldResponse。
                     sendJson(res, 200, buildWorldResponse({
                         world, listAgents, worldFileList, placesForOverview, readJsonSafe, worldPath, worldMeta, worldDocInfo,
                         primaryAgent: primaryAgentOfWorld(world),
+                        worldFields: readWorldFields(world), worldPreview: worldPreviewText(world),
                     }));
                     return;
                 }

@@ -338,6 +338,29 @@ async function checkGatewayDown(cookie) {
             }, 15000);
             record(removed.ok && removed.status === 200, '清理临时负例角色',
                 removed.ok ? `HTTP ${removed.status} ${tempId}` : (removed.error || `HTTP ${removed.status}`));
+            // T68：删完不能只看 200——要核对清理回执，再去会话健康和（存在时）工作区注册表确认没有残留。
+            const receipt = removed.json && typeof removed.json === 'object' ? removed.json : {};
+            const cleaned = receipt.cleaned && typeof receipt.cleaned === 'object' ? receipt.cleaned : null;
+            const skipped = Array.isArray(receipt.skipped) ? receipt.skipped : [];
+            record(Boolean(cleaned), '删角色返回清理回执 cleaned',
+                cleaned ? `workspace=${cleaned.workspace ?? '—'} detached=${(cleaned.detached || []).length} archived=${(cleaned.archived || []).length}` : '响应里没有 cleaned');
+            record(skipped.length === 0, '删角色没有跳过项（skipped 为空）',
+                skipped.length ? JSON.stringify(skipped).slice(0, 240) : 'skipped=[]');
+            const health = await tryFetch(`${CONSOLE}/session-health?world=${encodeURIComponent(worldId)}`, { headers: { cookie } }, 15000);
+            const healthAgents = health.json && Array.isArray(health.json.agents) ? health.json.agents : [];
+            const stillListed = healthAgents.some((item) => item && (item.agent === tempId || item.id === tempId));
+            record(health.ok && health.status === 200 && !stillListed, '删除后 /session-health 不再列出临时角色',
+                health.ok ? (stillListed ? `仍有 ${tempId}` : `agents=${healthAgents.length}`) : (health.error || `HTTP ${health.status}`));
+            const registryFile = join(dshHome, 'storages', 'workspace.json');
+            if (existsSync(registryFile)) {
+                let residue = false;
+                try {
+                    residue = readFileSync(registryFile, 'utf8').includes(tempId);
+                }
+                catch { /* 读不了就不下结论 */ }
+                record(!residue, '删除后工作区注册表不再含临时角色',
+                    residue ? `workspace.json 仍含 ${tempId}` : `检查 ${registryFile}`);
+            }
         }
     }
 }

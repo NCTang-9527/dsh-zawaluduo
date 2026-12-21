@@ -33,8 +33,9 @@
         └── .gateway-token         网关 token
 ```
 
-规则：`shared/` 只放世界自己的东西。角色的身份、日记、三视图、QQ 下载、画图脚本都不进 `shared/`；
-旧路径 `F:\DSH-Worlds\room` 是指向 `shared/room` 的 junction，提示词里的绝对路径继续可用。
+规则：`shared/` 只放世界自己的东西（世界设定 `world.md`/`world.json`、`lore/`、公共相册 `album/`）。
+角色的身份、日记、三视图、QQ 下载、画图脚本都不进 `shared/`。T73 起 `shared/room/` 已退场：
+启动时先备份再迁移（单角色身份文件进 `homes/<id>/`，其它 md 进 `lore/`，图片进 `album/`）。
 
 `<root>/tokens/<agent>.token`、`<root>/trash/`、`<root>/audit/` 见 [05 世界文件系统](../../docs/05-世界文件系统与多角色.md)。
 常驻服务的 pid 记在 `<root>/run/`，日志在 `<root>/logs/`；可选配置 `<root>/services.json` 或 `worlds/<world>/services.json`。
@@ -102,8 +103,8 @@ POST   /posts               DELETE /posts/<index>
 
 写入白名单：`who.md`、`persona.md`、`prompt.md`、`private/**`、`public/**`、`outbox/**` 下的 `.md`；
 世界层可写 `shared/world.md` 与 `shared/lore/*.md`（一级文件可新建）；
-`diary/`、`space/`、`.dsh/`、`workspace/` 不可写。房间（`shared/room/`）在 UI 里只读，
-其中的角色身份文件（`我是谁.md` 等）不会显示在世界层。详见 [07 控制台参考](../../docs/07-控制台参考.md)。
+`diary/`、`space/`、`.dsh/`、`workspace/` 不可写。T73 起世界层不再有「房间」入口
+（角色页「笔记」看 `homes/<id>/private/`，旧房间内容已迁移到 `homes/<id>/` 或 `shared/lore/`）。详见 [07 控制台参考](../../docs/07-控制台参考.md)。
 
 ## 世界启停与常驻服务
 

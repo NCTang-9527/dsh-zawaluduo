@@ -20,7 +20,7 @@
  *      最后调成了自我怀疑。
  */
 /** 当前措辞的版本号。改正文就 +1，老世界会在下次启动时自动升级这一段。 */
-export const CITY_LORD_VERSION = 3;
+export const CITY_LORD_VERSION = 4;
 
 /** 标记块。用注释当边界，控制台里看得见，重复合并也不会叠。 */
 export const CITY_LORD_BEGIN = '<!-- zawaluduo:city-lord:begin -->';
@@ -30,11 +30,38 @@ export const CITY_LORD_END = '<!-- zawaluduo:city-lord:end -->';
 export const CITY_LORD_VERSION_MARK = `<!-- zawaluduo:city-lord:v${CITY_LORD_VERSION} -->`;
 
 /**
+ * T70：城主段里写死的称呼句。`owner` 启用时，渲染出来的副本由
+ * `alignCityLordOwnerWords()` 换成配置的称呼；`shared/world.md` 原文不动。
+ */
+export const CITY_LORD_ALIAS_SENTENCE = '**有人叫他城主，也有人叫他主人——是同一个人。** 这两个称呼镇上的人都认得。';
+
+/**
+ * T70：把渲染出来的城主段里的固定称呼句换成 `settings.owner` 的称呼。
+ * 只改系统提示词里的副本，不回写文件；未启用或原文没有这句话 → 原样返回。
+ */
+export function alignCityLordOwnerWords(text, owner) {
+    if (typeof text !== 'string' || !owner || owner.enabled !== true)
+        return text;
+    const names = [];
+    for (const value of [owner.name, ...(Array.isArray(owner.aliases) ? owner.aliases : [])]) {
+        const name = typeof value === 'string' ? value.trim() : '';
+        if (name && !names.includes(name))
+            names.push(name);
+    }
+    if (!names.length)
+        return text;
+    return text.replace(CITY_LORD_ALIAS_SENTENCE, `**镇上的人叫他${names.map((name) => `「${name}」`).join('、')}——都是同一个人。**`);
+}
+
+/**
  * 设定正文。**改动这里会改所有世界的提示词**，所以尽量短、尽量只写不可协商的部分。
  *
  * v3（2026-12-06 用户拍板）改掉的是「城主会直接跟你说话」——
  * 他**不在世界里**，见不到面，跟居民之间只有信（以后还有 QQ 之类的外部通讯）。
  * 这一句必须和 `userTurnPrompt()` 的说法一起改，否则又是一次「两个名字一个人」那种冲突。
+ *
+ * v4（2026-12-21 用户口径）：「送信」只是世界观说法，**不要求写成书信格式**。
+ * 措辞里把「回信」改成「回话」，并明确说像平常说话那样回就行；`userTurnPrompt()` 同步改。
  */
 export const CITY_LORD_SECTION = [
     CITY_LORD_BEGIN,
@@ -49,10 +76,10 @@ export const CITY_LORD_SECTION = [
     '世界停着的时候，是城主把雾驱散的。你醒来时雾已经散了——你不知道他什么时候来、为什么来，'
         + '也不用去问、不用去找他。你只需要知道：雾是城主散的。',
     '',
-    '**城主跟镇上的人之间只有信。** 他的信从城外递进来，回信再递出去。这是唯一的路——'
-        + '没有见面的可能，也不用等他出现。',
+    '**城主跟镇上的人之间只有信。** 他的信从城外递进来，你的回话也会带出去——这是唯一的联系，'
+        + '没有见面的可能，也不用等他出现。信只是说法：像平常说话那样回就行，不用写成书信格式。',
     '',
-    '**有人叫他城主，也有人叫他主人——是同一个人。** 这两个称呼镇上的人都认得。',
+    CITY_LORD_ALIAS_SENTENCE,
     CITY_LORD_END,
 ].join('\n');
 

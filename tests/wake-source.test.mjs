@@ -70,3 +70,19 @@ test('接线契约：轮换后的新会话显式起名（因为自动回合不�
     assert.ok(host.includes("ctx.get?.('sessionTitle')"));
     assert.ok(host.includes('title.rename(liveSession, `${item.name || item.id} · ${String(day).slice(5)}`)'));
 });
+
+test('主人说话只是「送信」的世界观：提示词不再要求回信/书信格式', () => {
+    const host = readFileSync(join(import.meta.dirname, '..', 'plugin', 'index.js'), 'utf8');
+    const start = host.indexOf('function userTurnPrompt(');
+    const end = host.indexOf('return { context: lines.join', start);
+    assert.ok(start > 0 && end > start, '要能定位 userTurnPrompt 的函数体');
+    const fn = host.slice(start, end);
+    for (const word of ['回信', '写信', '一封信', '信上写', '寄来的信'])
+        assert.ok(!fn.includes(word), `userTurnPrompt 里不该再出现「${word}」（语音/书信格式的要求）`);
+    assert.ok(fn.includes('不用写成信、不用书信格式'), '要明确告诉模型：不用写成信、不用书信格式');
+    assert.ok(fn.includes('像平常说话那样'));
+    // 原有约束不能丢：仍叫城主/主人，这一轮仍不能动世界
+    assert.ok(fn.includes('城主') && fn.includes('主人'));
+    assert.ok(fn.includes('这一轮只回话'));
+    assert.ok(fn.includes('不能出门'));
+});

@@ -123,7 +123,7 @@ test('T69：运行页会话健康卡读 /session-health，中断可重连、工�
 });
 
 test('T6.11 主 agent：设置页选择/保存，角色列表有徽标，换主 agent 联动 IM 桥', () => {
-    assert.ok(client.includes("post('/world', { primaryAgent })"), '设置页 POST /world 保存主 agent');
+    assert.ok(client.includes("post('/world', { primaryAgent }, { world })"), '设置页 POST /world 保存主 agent（带 ?world=）');
     assert.ok(client.includes('主 agent · 对外唯一入口'), '角色列表/设置页有主 agent 文案');
     assert.ok(client.includes("'aria-label': '主 agent'"), '有主 agent 选择器');
     assert.ok(client.includes("worldData.primaryAgent === item.id"), '角色列表按主 agent 打徽标');
@@ -145,7 +145,7 @@ test('T75：今日 token 用量卡搬到首页（合计/按人/按类型/观察�
     assert.ok(usage.includes('USAGE_KIND_LABEL'));
     assert.ok(usage.includes('（单列）'));
     const home = client.slice(client.indexOf('function WorldHome('), client.indexOf('function WorldOverview('));
-    assert.ok(home.includes('h(UsageSummaryCard, { tokens, kinds, watch: state.watch, agents, loading: state.loading })'));
+    assert.ok(home.includes('h(UsageSummaryCard, { tokens, kinds, watch: state.watch, agents, loading: state.loading, history: state.clock && state.clock.history })'));
     const config = client.slice(client.indexOf('function WorldConfig('));
     assert.ok(!config.includes("'Token 用量（今天）'"), '设置页不再重复用量卡');
 });
@@ -244,4 +244,120 @@ test('新建角色改为下一级屏：角色列表只留入口按钮，表单�
     assert.ok(client.includes("onCreated: reloadWorld"), '建完刷新世界数据但不离开');
     assert.ok(client.includes("h('button', { className: 'zw-btn primary', onClick: onCancel }, '← 返回角色列表')"), '建完可返回角色列表，token 仍只显示这一次');
     assert.ok(client.includes("onScreen(agents.length ? 'roles' : 'new-agent')"), '世界总览无角色时直接进新建屏');
+});
+
+test('T68 运行页显示回收站条数/占用与保留策略（来自 /health.trash）', () => {
+    assert.ok(host.includes('trashStats: trashSummary'), '/health 注入回收站摘要');
+    assert.ok(host.includes('...trashRetention(raw)'), 'settings 用 trashRetention 归一保留天数/条数');
+    assert.ok(host.includes("from './lib/trash-retention.mjs'"), '引入回收站保留策略模块');
+    assert.ok(host.includes('function pruneTrash('), '有回收站清理函数');
+    assert.ok(host.includes('planTrashPrune(entries'), '清理用纯函数规划');
+    const start = client.indexOf('function RuntimeDeadLetters(');
+    const end = client.indexOf('/** 世界总览：', start);
+    assert.ok(start > 0 && end > start);
+    const block = client.slice(start, end);
+    assert.ok(block.includes('回收站：${Number(info.trash.count) || 0} 条'), '显示条数');
+    assert.ok(block.includes('fmtBytes(Number(info.trash.bytes) || 0)'), '显示占用');
+    assert.ok(block.includes('保留 ${info.trash.keepDays} 天 / 最多 ${info.trash.keepCount} 条'), '显示保留策略');
+    const runtime = client.slice(client.indexOf('function WorldRuntime('), client.indexOf('function WorldConfig('));
+    assert.ok(runtime.includes('trash = health.trash && typeof health.trash === \'object\' ? health.trash : null'), 'Runtime 读 /health.trash');
+    assert.ok(runtime.includes('setOps({ loading: false, recent, total, faults, healthOk, trash, errors })'), 'trash 进 ops 状态');
+});
+
+test('T70 主人身份段：设置页可编辑并 POST /session-health，宿主在 renderIdentity 里渲染', () => {
+    const config = client.slice(client.indexOf('function WorldConfig('));
+    assert.ok(config.includes("post('/session-health', {"), '复用 /session-health 保存');
+    assert.ok(config.includes('saveOwner'), '有保存函数');
+    assert.ok(config.includes('主人身份'), '设置页有卡片标题');
+    assert.ok(config.includes('启用主人身份段'), '有启用开关');
+    assert.ok(config.includes('主人称呼') && config.includes('主人别名') && config.includes('主人关系') && config.includes('主人备注'), '四个输入项齐全');
+    assert.ok(host.includes('renderOwnerSection(ownerSettings)'), 'renderIdentity 注入主人身份段');
+    assert.ok(host.includes('alignCityLordOwnerWords(world, ownerSettings)'), '城主段称呼句按 owner 改写渲染副本');
+    const idStart = host.indexOf('function renderIdentity(');
+    const idEnd = host.indexOf('const IDENTITY_VARIABLE', idStart);
+    assert.ok(idStart > 0 && idEnd > idStart);
+    const body = host.slice(idStart, idEnd);
+    assert.ok(body.includes('if (owner)') && body.includes('parts.push(owner)'), '未启用/空串时不追加');
+    assert.ok(body.includes('parts.push(`# 世界\\n\\n${world}`)'));
+    assert.ok(body.indexOf('if (owner)') > body.indexOf('parts.push(`# 世界'), '排在「世界」段之后');
+    assert.ok(body.indexOf('if (owner)') < body.indexOf('loreDir'), '排在 lore 列表之前');
+});
+
+test('T75 近 7 天趋势：用量卡用 /clock.history 画每天的条，缺数据不显示', () => {
+    const usage = client.slice(client.indexOf('function UsageSummaryCard('), client.indexOf('function WorldHome('));
+    assert.ok(usage.includes('history'));
+    assert.ok(usage.includes('近 7 天'));
+    assert.ok(usage.includes('zw-usage-trend'));
+    assert.ok(usage.includes('item.day') && usage.includes('item.total'));
+    assert.ok(usage.includes('usageDays.length'), '没有历史数据时不渲染空图');
+    const home = client.slice(client.indexOf('function WorldHome('), client.indexOf('function WorldOverview('));
+    assert.ok(home.includes('history: state.clock && state.clock.history'), '首页把 /clock.history 传给用量卡');
+    assert.ok(host.includes('readUsageHistory'), '/clock 注入近 7 天读取函数');
+    assert.ok(host.includes('withUsageDay(raw, today.day'), 'addUsageUsage 按天留存');
+    assert.ok(!usage.includes('券'), '鲸元券不做，面板里不出现券');
+});
+
+test('T72 世界设定改成五层填空 + 预览：设置页用 WorldFieldsForm，不再直接编辑 world.md', () => {
+    const form = client.slice(client.indexOf('function WorldFieldsForm('), client.indexOf('function WorldSettings('));
+    assert.ok(form.includes("api('/world', { world })"), '读 /world 的分层字段');
+    assert.ok(form.includes("post('/world', { world, fields: state.fields }, { world })"), '保存走 POST /world {fields}（带 ?world=）');
+    assert.ok(form.includes('json.worldFields') && form.includes('json.worldLayers'), '用返回的字段与层定义渲染表单');
+    assert.ok(form.includes('预览模型读到的'), '有预览按钮');
+    assert.ok(form.includes('json.worldPreview'), '预览用模型读到的渲染副本');
+    assert.ok(form.includes('json.text'), '保存回执的渲染文本也能看');
+    const settings = client.slice(client.indexOf('function WorldSettings('), client.indexOf('function WorldChronicle('));
+    assert.ok(settings.includes('h(WorldFieldsForm, { world, onSaved: onRefresh, setError })'), 'WorldSettings 真的挂上了分层表单');
+    assert.ok(!settings.includes("file: { path: 'world.md', name: 'world.md' }"), '不再给 world.md 裸编辑器');
+    assert.ok(host.includes('function readWorldFields(') && host.includes('function saveWorldFields('), '宿主有读写函数');
+    assert.ok(host.includes('mergeCityLordSection(renderWorldFields(clean))'), '保存时用 mergeCityLordSection 拼回城主段');
+    assert.ok(host.includes('worldFields: readWorldFields(world), worldPreview: worldPreviewText(world)'), 'GET /world 注入字段与预览');
+    assert.ok(host.includes('if (body && body.fields !== undefined)'), 'POST /world 有 fields 分支');
+    assert.ok(routes.includes('export function applyWorldFieldsPost('), '有字段校验 handler');
+    // 顺带修掉：POST /world（主 agent）与 POST /posts 以前没把 ?world= 放查询串，被总闸 400 world required。
+    assert.ok(client.includes("post('/posts', { world, agent, text }, { world, agent })"), '说说 POST 带 world/agent 查询串');
+});
+
+test('T74 按人零花：角色概览零花卡读写 /agent-allowance，世界经济卡标成默认值', () => {
+    const card = client.slice(client.indexOf('function AgentAllowanceCard('), client.indexOf('function WorldStateLine('));
+    assert.ok(card.includes("api('/agent-allowance', { world, agent })"), 'GET 当前零花');
+    assert.ok(card.includes("post('/agent-allowance', { world, agent, allowance: value }, { world, agent })"), 'POST 设置/清除零花（带查询串）');
+    assert.ok(card.includes("post('/agent-allowance', { world, agent, grant: amount }, { world, agent })"), 'POST 一次性发放');
+    assert.ok(card.includes('一次性发放'));
+    assert.ok(card.includes('改回默认'));
+    assert.ok(card.includes('askConfirm'), '发放前确认');
+    const view = client.slice(client.indexOf('function AgentView('), client.indexOf('function serviceStatusText('));
+    assert.ok(view.includes('h(AgentAllowanceCard, { world, agent, onChanged: () => onRefresh() })'), '概览真的挂上了零花卡');
+    assert.ok(client.includes("placeholder: '世界默认零花'"), '世界经济卡标为默认');
+    assert.ok(client.includes('按人设置和一次性发放去角色页'), '注明按人设置入口');
+    assert.ok(host.includes("if (path === '/agent-allowance' && method === 'GET')"));
+    assert.ok(host.includes("if (path === '/agent-allowance' && method === 'POST')"));
+    assert.ok(routes.includes("'/agent-allowance': ['GET', 'POST']"), '路由契约登记新路由');
+});
+test('T73 世界不该有自己的房间：UI/宿主/窗户都不再暴露房间；相册改 shared/album；启动迁移', () => {
+    // 源码契约：client 里没有房间入口/地点房间字段/roomDocs 引用
+    assert.ok(!client.includes('roomDocs'), 'client 不再读 roomDocs');
+    assert.ok(!client.includes("screen === 'room'"), 'room 屏已删');
+    assert.ok(!client.includes("key: 'room'"), '总览不再有房间卡');
+    assert.ok(!client.includes('房间目录'), '地点表单不再有房间目录');
+    assert.ok(!client.includes('份房间文档'), '底部不再显示房间文档数');
+    const overview = client.slice(client.indexOf('function WorldOverview('), client.indexOf('function RoleList('));
+    assert.ok(overview.includes("label: '世界设定'") && overview.includes("label: '公共相册'"), '总览还有世界设定与公共相册');
+    // 宿主：不再有房间文档，共享相册目录改 shared/album
+    assert.ok(!host.includes('ROOM_IDENTITY_FILES'), 'ROOM_IDENTITY_FILES 防御代码已删');
+    assert.ok(!host.includes('roomDocs'), '宿主不再产出 roomDocs');
+    assert.ok(host.includes('function sharedAlbumDir('), '共享相册目录函数');
+    assert.ok(host.includes("layoutSharedFile(baseRoot(), world, 'album')"), '共享相册读 shared/album');
+    assert.ok(host.includes("photoList(world, scope, agent)") && host.includes('sharedAlbumDir(world)'), 'photoList 用 shared/album');
+    assert.ok(host.includes('function migrateWorldRoom('), '有旧房间迁移入口');
+    assert.ok(host.includes('migrateRoomDir({ worldDir: layoutWorldDir(root, world), homeIds, backupDir })'), '启动迁移先备份再搬');
+    assert.ok(host.includes('const report = migrateWorldRoom(world);'), '启动时对每个世界跑迁移');
+    assert.ok(!routes.includes('roomDocs'), 'routes 的 world 响应不再含 roomDocs');
+    assert.ok(!routes.includes("'shared/room'"), '建世界不再建 shared/room');
+    // 只读窗户
+    const srv = readFileSync(join(ROOT, 'server', 'server.mjs'), 'utf8');
+    assert.ok(srv.includes("join(config.root, 'shared', 'album')"), '窗户相册读 shared/album');
+    assert.ok(!srv.includes("path === '/about'"), '/about 已下线');
+    assert.ok(!srv.includes("path.startsWith('/room/')"), '/room/ 已下线');
+    assert.ok(!srv.includes('roomDocs:'), '/api/overview 不再有 roomDocs');
+    assert.ok(!srv.includes('房间里的'), '窗户不再有房间文案');
 });
