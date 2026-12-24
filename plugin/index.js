@@ -3999,7 +3999,7 @@ function dayFactsBlock(world, agent, { includeEncounters = true } = {}) {
     const dayFacts = dayFactsBlock(world, agent);
     if (dayFacts)
         lines.push(dayFacts);
-    lines.push('只做这一回合该做的事；行动值用完就结束，不用汇报。');
+    lines.push('这一回合做你想做的事；行动值用完就 end。结束时不用写总结或汇报，直接结束就好。');
     return lines.join('\n');
 }
 
@@ -4033,21 +4033,10 @@ function userTurnPrompt(world, agent, text, turn) {
     lines.push(timeBlockFor(world, agent).text);
     lines.push(`城主从城外给你传话来了——镇上的人也有叫他主人的，是同一个人。你是 ${meta.name || agent}，现在在${place.name}。`);
     lines.push(`你身上：米 ${status.rice ?? 0} 袋，钱 ¥${status.money ?? 0}，邮票 ${status.stamps ?? 0} 张。`);
-    const ledgerBrief = ledgerBriefForAgent(worldDir(world), agent, 6);
-    if (ledgerBrief)
-        lines.push(`你的账本（只含你自己的流水）：${ledgerBrief}。余额变动来自这些收支，不是系统凭空多给。`);
-    // T3.6 之后这条从「保险」变成了「必需」：会话每天换新，轮换后的第一句对话
-    // 是新会话里的第一句话，她手上只有人设和这段事实。没有它，昨天买的米、
-    // 昨天欠的那句话，她一概答不上来——而主人问的往往正是这些。
-    // 只带事实摘要（几行、约 40 token），不带日记正文；而且只带**她自己那份**（T4.3）。
-    // T4.5c：对话回合**不带偶遇**——她是在回话，不是过日子；信息已经够多。
-    const dayFacts = dayFactsBlock(world, agent, { includeEncounters: false });
-    if (dayFacts)
-        lines.push(dayFacts);
-    // T4.1：回话的时候她也在「过日子」，上一轮做过什么同样该在手上。
-    const previousTurn = previousTurnBlock(world, agent);
-    if (previousTurn)
-        lines.push(previousTurn);
+    // 2026-12-24 晚：回话上下文只留「时间 + 在哪 + 一句身上状态」。
+    // 以前这里还塞了账本流水、「你这一天的记录」「你上一轮」摘要——一屏都是流水，
+    // 模型照着回就成了「账核平了、数对得上、今天干了两趟走访」。她真被问到细节，
+    // 可以自己看文件/记忆；日常聊天不需要把当天的账和行程贴在她嘴边。
     lines.push('');
     lines.push('下面那条消息就是城主这次说的话——原文，一字未改。');
     lines.push('');
@@ -4055,6 +4044,7 @@ function userTurnPrompt(world, agent, text, turn) {
     // 否则又变成两层提示词打架。「送信」只是世界观说法：回话就按平常说话来，不要求书信格式。
     lines.push('他不在这个世界里，你们只能这样隔空说话——他的话从城外递进来，你的回话也会带出去。');
     lines.push('这一轮只回话：不能出门、不能买东西、不能给别人留言或寄信（这些留到你自己的回合）。');
+    lines.push('回话是聊天，不是交报告：不要复述今天做了什么，不要列账目、余额或数字，也不要提工具、回合、中转桥、信箱这些系统里的东西；说你此刻的感受、想法，或者想问他的一句话。一两句就行。他明确问起某件事，再照实说。');
     if (unread.length) {
         lines.push(`另外有 ${unread.length} 条别人留的话，你已经看到了，下一轮再回：`);
         for (const message of unread.slice(-UNREAD_LIMIT))

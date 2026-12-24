@@ -86,3 +86,15 @@ test('主人说话只是「送信」的世界观：提示词不再要求回信/�
     assert.ok(fn.includes('这一轮只回话'));
     assert.ok(fn.includes('不能出门'));
 });
+
+test('回话不是报流水：userTurnPrompt 不再塞账本/当天记录/上一轮摘要，并明确「聊天不是交报告」', () => {
+    const host = readFileSync(join(import.meta.dirname, '..', 'plugin', 'index.js'), 'utf8');
+    const start = host.indexOf('function userTurnPrompt(');
+    const end = host.indexOf('return { context: lines.join', start);
+    assert.ok(start > 0 && end > start);
+    const fn = host.slice(start, end);
+    for (const banned of ['ledgerBriefForAgent', 'dayFactsBlock', 'previousTurnBlock', '你的账本（只含你自己的流水）'])
+        assert.ok(!fn.includes(banned), `userTurnPrompt 里不该再出现 ${banned}（2026-12-24 去流水）`);
+    assert.ok(fn.includes('回话是聊天，不是交报告'), '要明确告诉她回话是聊天不是交报告');
+    assert.ok(fn.includes('你身上：米'), '保留一句简短状态，方便回答「我还有多少钱」这类问题');
+});

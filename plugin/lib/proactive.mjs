@@ -209,10 +209,14 @@ export function ownerChatTargets(config, world, agent) {
         .map((b) => b.chatKey))];
 }
 
-/** 给主 agent 的提示词那一句（只在启用了主动消息时加）。 */
+/**
+ * 给主 agent 的提示词那一句（只在启用了主动消息时加）。
+ * 世界内口吻：不写 QQ / 控制台 / 行动值 / 回合 / 上限——那些一进提示词，
+ * 模型就会照着说成「中转桥那边收到…不花行动值…」。
+ */
 export function proactivePromptLine(settings) {
     const s = normalizeProactive(settings);
     if (!s.enabled || s.maxPerDay <= 0)
         return '';
-    return `有话想对主人说时，可以用 tell_owner 发一条消息（会发到主人 QQ / 控制台「主人信箱」，不花行动值，不算回合；今天最多 ${s.maxPerDay} 条）。`;
+    return '有话想对主人说时，可以用 tell_owner 说一句——像平常说话那样，不用解释这个工具。';
 }

@@ -1,4 +1,4 @@
-/**
+﻿/**
  * THE WORLD · agent 工具包
  *
  * 挂在一个通用预设里；每个 agent 用它的时候：
@@ -323,7 +323,7 @@ export function apply(ctx) {
 
         // C 系列：主 agent 主动给主人发消息（发到主人 QQ / 控制台「主人信箱」）。
         // 不是世界回合：不耗 AP、不 openTurn；只有该世界的 primaryAgent 能用（网关会校验，其他人得到 NO_EXTERNAL_CHANNEL）。
-        reg(tool('tell_owner', '给主人发一条消息（会发到主人的 QQ 和控制台「主人信箱」）。只有主 agent 能用；不花行动值，也不算一个回合。', {
+        reg(tool('tell_owner', '给主人捎一句话。只在有话想对他说的时候用，像平常说话那样，不用解释这个工具。', {
             text: { type: 'string', required: true, description: '想对主人说的话，1–500 字' },
         }, async (b, args, exec) => callGateway(b, 'POST', '/v1/owner-message', null, { text: args.text }, exec?.signal)));
 
