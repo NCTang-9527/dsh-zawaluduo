@@ -4,6 +4,7 @@
 
 ## Unreleased — 2026-12-18 / 2026-12-21（尚未发布）
 
+- **验收尾巴实测（2026-12-23/24，只做验收未改代码）**：真实 `@deepseek-ai/dsh-mcp-client` 挂载 `gateway/mcp.mjs` 验证（14 个 `mcp__zawaluduo__*` 工具、5 次真实调用成功）；控制台界面文字层全页点验；旧 trash 29 条核对；自然钟点部分（00:05 补货 / 00:20 会话卫生自然触发，00:10 编年史 `NO_WINDOW`，00:30 被主机睡眠打断）。发现两条待修：`world {action:"state"}` 经 POST 会开 user 回合；雾条目 `appendEntry` 推进游标使 00:10 观察者被跳过。详见 [docs/42](docs/42-验收尾巴实测-2026-12-23.md)。
 - **T68 尾巴 · 回收站保留策略（2026-12-21）**：`settings.json` 新增 `trashKeepDays`（默认 30）与 `trashKeepCount`（默认 50），0 = 关掉该维度；`plugin/lib/trash-retention.mjs` 纯函数算要删哪些（先超期、再超量，最近删的永远保留）。删角色后、启动约 2 分钟后、每日 00:20 会话卫生同批清理。`/health` 带 `trash { count, bytes, keepDays, keepCount }`，运行页「死信与故障」卡显示回收站条数/占用/策略。冒烟负例新增断言：删角色回执 `cleaned` 存在、`skipped` 为空、`/session-health` 不再列出临时角色、存在时工作区注册表不再含该 id。测试 +11。
 - **T70 尾巴 · 可配置的主人身份段（2026-12-21）**：`settings.owner { enabled, name, aliases[], relation, note }`（默认未启用，老世界提示词不变）。启用后经 `plugin/lib/owner.mjs` 渲染成固定一段，由 `renderIdentity()` 放进 `{{zawaluduo_identity}}` 变量（预设 persona 段是 `complete: true`，section 会被压掉），排在「世界」段之后、「可读 lore」之前。设置页新增「主人身份」卡，走 `GET/POST /session-health` 读写（字段校验，非法 400 `BAD_OWNER` 不写盘）。启用时 `alignCityLordOwnerWords()` 只把渲染副本里城主段的固定称呼句换成配置的称呼，`shared/world.md` 原文不改。测试 +7。
 - **T75 尾巴 · token 按天留存 + 近 7 天趋势（2026-12-21）**：`usage.json` 新增 `days`（最多 30 天），顶层仍是当天；旧格式在第一次跨天写入时由 `plugin/lib/usage-history.mjs` 迁进 `days`。`GET /clock` 带 `history`（近 7 个自然日，含今天，缺的天补 0）。首页「Token 用量（今天）」卡下方新增「近 7 天」条图（用主题色 `--zw-gold`，只显示 token，不出现券）。测试 +8。
