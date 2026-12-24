@@ -2,9 +2,9 @@
 
 本项目三个包（根 `dsh-zawaluduo` 工作区、`dsh-zawaluduo-console`、`dsh-zawaluduo-agent`）同号。每个版本一行，详细变更见各版本对应的项目文档与提交记录。
 
-## Unreleased — 2026-12-18 / 2026-12-21（尚未发布）
+## Unreleased — 2026-12-18 / 2026-12-24（尚未发布）
 
-- **回话去流水（2026-12-24）**：userTurnPrompt 回话上下文只留「时间 + 在哪 + 一句身上状态」，去掉账本流水 / 你这一天的记录 / 你上一轮摘要；新增风格规则「回话是聊天，不是交报告」；	urnPrompt 结尾改成「结束时不用写总结或汇报」；	ell_owner 的提示词与工具描述改成世界内口吻（不写 QQ/控制台/行动值/回合/上限）。测试 +1（wake-source.test.mjs）。
+- **回话去流水（2026-12-24）**：userTurnPrompt 回话上下文只留「时间 + 在哪 + 一句身上状态」，去掉账本流水 / 你这一天的记录 / 你上一轮摘要；新增风格规则「回话是聊天，不是交报告」；turnPrompt 结尾改成「结束时不用写总结或汇报」；tell_owner 的提示词与工具描述改成世界内口吻（不写 QQ/控制台/行动值/回合/上限）。测试 +1（wake-source.test.mjs）。
 
 - **文档驱动商品与背包（I 系列，2026-12-24）**：`worlds/<w>/items.json` 定义商品（`effect.type`: `ap` 本回合行动值 +N 带 `perTurnLimit`/`capAboveBase`；`flavor` 纯描述）；背包 `homes/<id>/inventory.json`（默认 8 格、同类堆叠、满了 `INVENTORY_FULL`）；`world` 新增 `bag`/`use`，`buy` 新商品进背包（米/邮票仍走老字段），`give` 可转赠背包道具；`state`/turnPrompt 带背包摘要；`scripts/check-items.mjs` + `docs/44-商品与道具.md` + `examples/items.example.json`（提神茶/点心/画材/小花）。测试 +8（`tests/items.test.mjs`），`check-local` 858/858。小游戏不做。
 - **主 agent 主动消息（C 系列，2026-12-24）**：新工具 `tell_owner`（仅该世界 primaryAgent；走网关 `POST /v1/owner-message`，不耗 AP、不 openTurn、不算回合）；消息落 `outbox` `kind:'owner-message'`，`imBridge` 每 5 秒投递到绑定的 QQ/飞书私聊（幂等 operationId、失败重试 3 次、状态在 `data/owner-inbox.json`）；用户可配 `settings.proactive {enabled, maxPerDay, minIntervalMin, quietHours}`（默认 3 条/天、60 分钟、北京时间 23:00–07:00 静默）；控制台运行页新增「主人信箱」卡、设置页新增「主动消息」卡；主 agent 的 turnPrompt 多一句提示；`scripts/setup-qq-bot.mjs` + `docs/43-主动消息与QQ机器人.md` 一键接入指南。测试 +7（`tests/proactive.test.mjs`），`check-local` 850/850、52 路由；VM 实测一条 QQ 主动消息投递成功。
@@ -29,7 +29,7 @@
 - **T70 turn-kind 修补**：`runUserTurn` 现在显式传 `kind='user'`；`wakeAgent` 写入的回合类型改由 `plugin/lib/turn-kind.mjs` 管理，并在 `turn/end`、`error`、`agent/disposed` 与「没发出去的 wake」时清掉，避免日结的窄工具表漏给下一轮。新增 6 例单测。**已知上游限制**：DSH 0.3 的 `ctx.tools.register()` 只接收 `definition`，第二个 `{when}` 参数不会被读取，`TURN_PROFILES` 的 schema 裁剪目前实际不生效（接口保留，等上游恢复或另案实现）；文档不再把它写成已生效。
 - **主 agent 收口（T6.11，2026-12-20）**：`externalChannel()` 改成**失败关闭**——`primaryAgent` 未配置/失效时外部入口一律拒绝（不再「没配=不限制」）；启动时对老世界做迁移：恰好一个已激活居民则补成主 agent，多个则留空待选。`GET /world` 返回 `primaryAgent`；新增 `POST /world {primaryAgent}` 保存（只收世界内存在的角色、写审计 `world.primary.set`）；设置页加「主 agent · 对外通讯唯一入口」选择器，角色列表打「主 agent」徽标；换主 agent 时 `imBridge.autoBind` 与 `auto:true` 绑定自动跟过去。删除主 agent 返回 409 `PRIMARY_AGENT`，要求先换主 agent。新增 primaryAgentChoice 与路由/UI 契约测试，本地 784/784。
 - **账目明细（Plan A，2026-12-20）**：`world` 工具新增 `ledger` 只读动作，返回**自己的**账本流水（零花/房租/买米/买邮票/给钱等，跳过 postage 镜像行）；`state` 附带 `ledgerBrief`；`turnPrompt`/`userTurnPrompt` 在余额行后加「你的账本（只含你自己的流水）：…」。这样 零花 +50、房租 −1、消费 −15 会直接进上下文，不再被角色说成“钱凭空多了 49”。不禁止她们在 talk 里互相报数（用户选 A）。MCP 的 world 工具 enum 同步加 `ledger`；新增 `tests/ledger.test.mjs` 3 例，本地 784/784。
-- **T75 token 用量面板（今日部分）**：设置页新增「Token 用量（今天）」卡：世界合计/上限/是否超、按居民排行、按回合类型（行动钟/日结/对话/手动小钟）聚合、观察者单列（calls/¥，不计入世界 token）。鲸元券按 D-89 暂缓；`usage.json` 目前只保留当天，**近 7 天趋势尚未做**。本地 784/784。
+- **T75 token 用量面板（今日部分）**：设置页新增「Token 用量（今天）」卡：世界合计/上限/是否超、按居民排行、按回合类型（行动钟/日结/对话/手动小钟）聚合、观察者单列（calls/¥，不计入世界 token）。鲸元券按 D-89 暂缓；`usage.json` 目前只保留当天，**近 7 天趋势尚未做**（后于 `9415ce3` 补齐：`usage.json.days` 按天留存 + `GET /clock.history` + 首页近 7 天条图，见上）。本地 784/784。
 - **首页（信息架构调整，2026-12-20）**：THE WORLD 顶层改为「首页 / 世界 / 角色 / 运行 / 设置」，默认落到首页；「世界」成为下一层的世界内容页。首页聚合：世界状态 + 主 agent、**Token 用量（今天）**（从设置页搬来，`UsageSummaryCard` 复用）、会话健康摘要、死信与故障摘要、对外通讯摘要（桥/机器人/最近回信）、快捷入口。各接口用 `Promise.allSettled` 独立容错。设置页不再重复用量卡。本地 784/784。
 - **首页改成卡片网格（2026-12-20）**：不是一行行文字——`zw-home-grid` 响应式网格里的指标卡（大数字 `zw-stat-value`）+ 居民/类型胶囊（`zw-pill`）+ 卡片式快捷入口（`zw-tile`）：Token 用量、会话健康、死信与故障、对外通讯并排；世界状态与快捷入口单独成卡。本地 784/784。
 - **送信只是世界观，不要求书信格式（2026-12-21）**：`userTurnPrompt()` 不再写「回信 / 写信 / 信上写」，改成「城主从城外给你传话来了」「城主这次说的话——原文」；结尾明说「直接回话就行，像平常说话那样——不用写成信、不用书信格式，也不用汇报、不用结束回合」。城主段（`citylord.mjs`）同步把「回信再递出去」改为「你的回话也会带出去」，并加一句「信只是说法……不用写成书信格式」，`CITY_LORD_VERSION` 3 → 4（老世界下次启动自动升块，块外文本不动）。`tests/wake-source.test.mjs` +1、`tests/citylord.test.mjs` +2，本地 787/787。**尚未部署到 VM**（当次网络不可达）。
