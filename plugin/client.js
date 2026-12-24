@@ -1592,6 +1592,52 @@ animation:none}
         }
 
         /**
+         * C 系列：主人信箱卡（Runtime 页）。主 agent 主动发给主人的消息（不是回合、不花行动值）。
+         * 读 GET /owner-inbox；全部已读 POST /owner-inbox {action:'readAll'}。
+         */
+        function OwnerInbox({ world }) {
+            const [state, setState] = React.useState({ loading: true, messages: [], unread: 0, today: 0, error: '' });
+            const [busy, setBusy] = React.useState(false);
+            const load = React.useCallback(async () => {
+                try {
+                    const json = await api('/owner-inbox', { world });
+                    setState({ loading: false, error: '', messages: json.messages || [], unread: json.unread || 0, today: json.today || 0, proactive: json.proactive || null, agent: json.agent || null });
+                }
+                catch (e) {
+                    setState((prev) => ({ ...prev, loading: false, error: String(e.message || e) }));
+                }
+            }, [world]);
+            React.useEffect(() => { load(); }, [load]);
+            const readAll = async () => {
+                if (busy) return;
+                setBusy(true);
+                try {
+                    const json = await post('/owner-inbox', { action: 'readAll', world });
+                    setState((prev) => ({ ...prev, messages: json.messages || [], unread: json.unread || 0, today: json.today || 0, error: '' }));
+                }
+                catch (e) {
+                    setState((prev) => ({ ...prev, error: String(e.message || e) }));
+                }
+                finally { setBusy(false); }
+            };
+            const deliveryText = (d) => d && d.status === 'sent' ? '已发到 QQ/飞书' : (d && d.status === 'failed' ? '投递失败' + (d.error ? '：' + d.error : '') : '待投递');
+            return h('div', { className: 'zw-card' },
+                h('div', { className: 'zw-label' }, '主人信箱'),
+                h('div', { className: 'zw-meta' }, `主 agent 主动发给主人的消息（不是回合、不花行动值）。未读 ${state.unread || 0} · 今天 ${state.today || 0} 条${state.proactive ? `（每天最多 ${state.proactive.maxPerDay} 条）` : ''}`),
+                state.error ? h('p', { className: 'zw-error', role: 'alert' }, state.error) : null,
+                h('div', { className: 'zw-bar' },
+                    h('button', { className: 'zw-btn', onClick: load }, '刷新'),
+                    h('button', { className: 'zw-btn', onClick: readAll, disabled: busy || !state.unread }, busy ? '处理中…' : '全部标为已读')),
+                state.loading
+                    ? h('p', { className: 'zw-meta' }, '读取中…')
+                    : (state.messages.length
+                        ? h('div', { className: 'zw-list' }, state.messages.map((m) => h('div', { key: m.id, className: 'zw-item plain' },
+                            h('div', { className: 'zw-row' }, h('span', null, fmt(m.at)), h('span', { className: 'zw-meta' }, `${m.read ? '已读' : '未读'} · ${deliveryText(m.delivery)}`)),
+                            h('div', null, m.text))))
+                        : h('p', { className: 'zw-meta' }, '还没有主动消息。')));
+        }
+
+        /**
          * IM 中转桥卡（Runtime 页末尾）：飞书 / QQ 里给机器人发消息 → 当前世界的主 agent。
          * 「一键配置」调 POST /im-bridge {action:'auto', world}：把 bot.access 收成只有 owner、
          * 去掉官方 dispatch、开总开关并设 autoBind 到本世界 primaryAgent；主人发第一句私聊时自动绑定。
@@ -2702,7 +2748,8 @@ animation:none}
                     loading ? h('p', { className: 'zw-meta' }, '读取中…') : h(ServiceList, { services, busy, onAction: serviceAction })),
                 h(RuntimeSessionHealth, { world }),
                 h(RuntimeDeadLetters, { state: ops }),
-                h(ImBridgeCard, { world }));
+                h(ImBridgeCard, { world }),
+                h(OwnerInbox, { world }));
         }
 
         /** 设置：不属于世界的全局项（根目录、默认模型） */
@@ -2765,6 +2812,10 @@ animation:none}
             const [owner, setOwner] = React.useState({ enabled: false, name: '主人', aliases: '', relation: '', note: '' });
             const [ownerBusy, setOwnerBusy] = React.useState(false);
             const [ownerNote, setOwnerNote] = React.useState('');
+            // C 系列：主动消息设置（GET/POST /proactive）。发消息不是回合；这里只配置频率。
+            const [proactive, setProactive] = React.useState({ enabled: true, maxPerDay: '3', minIntervalMin: '60', quietHours: '23:00-07:00' });
+            const [proactiveBusy, setProactiveBusy] = React.useState(false);
+            const [proactiveNote, setProactiveNote] = React.useState('');
             // 主 agent（对外通讯唯一入口）：从 GET /world 读，POST /world 保存
             const [primaryAgent, setPrimaryAgent] = React.useState('');
             const [primaryBusy, setPrimaryBusy] = React.useState(false);
@@ -2953,6 +3004,41 @@ animation:none}
                 finally {
                     setOwnerBusy(false);
                 }
+            };
+
+            // C 系列：主动消息频率（GET /proactive 读；POST /proactive 存）。
+            const proactiveFromJson = (p) => ({
+                enabled: p ? p.enabled !== false : true,
+                maxPerDay: String(p && p.maxPerDay !== undefined ? p.maxPerDay : 3),
+                minIntervalMin: String(p && p.minIntervalMin !== undefined ? p.minIntervalMin : 60),
+                quietHours: p && Array.isArray(p.quietHours) && p.quietHours.length === 2 ? `${p.quietHours[0]}-${p.quietHours[1]}` : '',
+            });
+            const loadProactive = React.useCallback(async () => {
+                try {
+                    const json = await api('/proactive');
+                    setProactive(proactiveFromJson(json.proactive));
+                }
+                catch { /* 读不到就保留默认值 */ }
+            }, []);
+            React.useEffect(() => { loadProactive(); }, [loadProactive]);
+            const saveProactive = async () => {
+                if (proactiveBusy) return;
+                setProactiveBusy(true); setProactiveNote('');
+                try {
+                    const quietText = String(proactive.quietHours || '').trim();
+                    const json = await post('/proactive', {
+                        enabled: proactive.enabled === true,
+                        maxPerDay: Number(proactive.maxPerDay),
+                        minIntervalMin: Number(proactive.minIntervalMin),
+                        quietHours: quietText ? quietText : [],
+                    });
+                    setProactive(proactiveFromJson(json.proactive));
+                    setProactiveNote('已保存');
+                }
+                catch (e) {
+                    setProactiveNote(String(e.message || e));
+                }
+                finally { setProactiveBusy(false); }
             };
 
             const savePrimaryAgent = async () => {
@@ -3258,6 +3344,22 @@ animation:none}
                         h('button', { className: 'zw-btn', onClick: saveSessionHealth, disabled: sessionBusy }, sessionBusy ? '保存中…' : '保存')),
                     h('div', { className: 'zw-meta' }, '工作区不匹配不会自动续（否则两个角色会共用上下文）；运行页的「会话健康」卡可以看每个角色当前状态。'),
                     sessionNote ? h('p', { className: 'zw-meta', role: 'status' }, sessionNote) : null),
+                // ---------- C 系列：主动消息（主 agent 给主人发消息，不是回合） ----------
+                h('div', { className: 'zw-card' },
+                    h('div', { className: 'zw-label' }, '主动消息（给主人发消息）'),
+                    h('div', { className: 'zw-meta' }, '主 agent 可以在回合里用 tell_owner 主动给主人发消息（QQ / 控制台「主人信箱」）。发消息不花行动值、不算回合；这里只配频率上限。'),
+                    h('div', { className: 'zw-bar' },
+                        h('label', { className: 'zw-meta', style: { display: 'flex', gap: 6, alignItems: 'center', cursor: 'pointer' } },
+                            h('input', { type: 'checkbox', checked: proactive.enabled === true, onChange: (e) => setProactive({ ...proactive, enabled: e.target.checked }) }),
+                            '启用'),
+                        h('input', { className: 'zw-input', style: { flex: '0 0 90px' }, type: 'number', min: 0, max: 20, 'aria-label': '每天最多主动消息条数', value: proactive.maxPerDay, onChange: (e) => setProactive({ ...proactive, maxPerDay: e.target.value }) }),
+                        h('span', { className: 'zw-meta' }, '条/天'),
+                        h('input', { className: 'zw-input', style: { flex: '0 0 90px' }, type: 'number', min: 0, max: 1440, 'aria-label': '最小间隔分钟', value: proactive.minIntervalMin, onChange: (e) => setProactive({ ...proactive, minIntervalMin: e.target.value }) }),
+                        h('span', { className: 'zw-meta' }, '分钟间隔'),
+                        h('input', { className: 'zw-input', style: { flex: '0 0 160px' }, 'aria-label': '静默时段（北京时间）', placeholder: '23:00-07:00（留空=不静默）', value: proactive.quietHours, onChange: (e) => setProactive({ ...proactive, quietHours: e.target.value }) }),
+                        h('button', { className: 'zw-btn', onClick: saveProactive, disabled: proactiveBusy }, proactiveBusy ? '保存中…' : '保存')),
+                    h('div', { className: 'zw-meta' }, '静默时段按北京时间（例如 23:00-07:00）；留空 = 不静默。'),
+                    proactiveNote ? h('p', { className: 'zw-meta', role: 'status' }, proactiveNote) : null),
                 // ---------- T70：主人身份 ----------
                 h('div', { className: 'zw-card' },
                     h('div', { className: 'zw-label' }, '主人身份'),

@@ -19,6 +19,8 @@ export const OWN_TOOLS = [
     // T30：记忆检索。加进这张表是**硬要求**——不在表里就会被 restrict 当成宿主工具藏掉，
     // 而她调 `memory_find` 时会得到「这个世界里没有这个工具」（二阶 §7.1）。
     'memory_find', 'memory_read',
+    // C 系列：主 agent 主动给主人发消息（非回合、不耗 AP；网关校验 primaryAgent 与频率）。
+    'tell_owner',
 ];
 
 /**

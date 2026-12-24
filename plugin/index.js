@@ -156,6 +156,10 @@ import {
     parseImBridgeConfigText, summarizeImBridgeRecord, applyImBridgeAction, serializeImBridgeConfig,
     retargetAutoBindings,
 } from './lib/im-bridge.mjs';
+import {
+    checkProactive, inboxView, normalizeOwnerInboxState, normalizeProactive, ownerChatTargets,
+    proactivePromptLine, readOwnerMessages,
+} from './lib/proactive.mjs';
 
 /**
  * DSH 0.3.0 / Cordis 4.2：访问服务属性（connection.admit 内部读 connection.authentication）必须先声明注入，
@@ -1999,6 +2003,8 @@ export function loadSettings() {
         ...trashRetention(raw),
         // T70：可配置的「主人身份」段。默认未启用（老世界提示词不变）。
         owner: normalizeOwner(raw.owner),
+        // C 系列：主 agent 主动消息的频率设置（用户可配：开关 / 每天几条 / 间隔 / 静默时段）。
+        proactive: raw.proactive && typeof raw.proactive === 'object' ? raw.proactive : undefined,
         // T09b：轮换关掉时，日结后按阈值主动压一次（把白天的压缩挪到谷时）
         compactAfterSummary: raw.compactAfterSummary !== false,
         compactAfterSummaryTokens: Number.isFinite(raw.compactAfterSummaryTokens) && raw.compactAfterSummaryTokens > 0 ? Math.floor(raw.compactAfterSummaryTokens) : 60000,
@@ -3967,6 +3973,12 @@ function dayFactsBlock(world, agent, { includeEncounters = true } = {}) {
     if (unread.length)
         lines.push(...renderUnreadLines(unread));
     lines.push('用 world 工具行动：state 看状态、look 看这里、go 移动、buy 买东西、talk 当面说话、letter 寄信、mail 收信、wait 用掉行动值、end 结束回合。');
+    // C 系列：只有主 agent 能主动给主人发消息；这里提醒一句（不提醒她大概不会想起来）。
+    if (primaryAgentOfWorld(world) === agent) {
+        const ownerLine = proactivePromptLine(loadSettings().proactive);
+        if (ownerLine)
+            lines.push(ownerLine);
+    }
     // T4.4：她答应别人的事要自己记下来——不记就永远不存在（见 34 §5.5 的边界说明）
     lines.push('答应别人的事用 promise 记下来（add 记一条、done 标完成、list 看全部），不然到期会算失信。');
     // T2.3 + T4.3：带上最近一份检查点，但**只带她自己那份**（按人过滤，见 dayFactsBlock）。
@@ -5213,6 +5225,133 @@ function buildImBridgeStatus(worldParam) {
     };
 }
 
+// ---------- 主 agent 主动消息 / 主人信箱（C 系列） ----------
+
+/** `<root>/data/owner-inbox.json`：已读 + 投递状态（按消息 id）。 */
+function ownerInboxStateFile() {
+    const root = baseRoot();
+    return root ? join(layoutDataDir(root), 'owner-inbox.json') : null;
+}
+
+function readOwnerInboxState() {
+    try {
+        return normalizeOwnerInboxState(readJson(ownerInboxStateFile()));
+    }
+    catch {
+        return normalizeOwnerInboxState(undefined);
+    }
+}
+
+function writeOwnerInboxState(state) {
+    const file = ownerInboxStateFile();
+    if (!file)
+        return;
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileAtomic(file, JSON.stringify(normalizeOwnerInboxState(state), null, 2) + '\n');
+}
+
+/** GET /owner-inbox 的 payload：主 agent 的主动消息 + 已读 + 投递状态（新的在前）。 */
+function buildOwnerInboxPayload(worldParam) {
+    const root = baseRoot();
+    const worlds = root ? listWorlds() : [];
+    const world = typeof worldParam === 'string' && worlds.includes(worldParam) ? worldParam : (worlds[0] || '');
+    const proactive = normalizeProactive(loadSettings().proactive);
+    if (!root || !world)
+        return { ok: false, error: 'CONFIG_REQUIRED', world: '', agent: null, messages: [], unread: 0, today: 0, proactive };
+    const agent = primaryAgentOfWorld(world) || null;
+    const messages = agent ? readOwnerMessages(root, world, agent, new Date(), 6) : [];
+    const state = readOwnerInboxState();
+    const list = inboxView(messages, state);
+    const today = localDay();
+    let config = { bindings: [] };
+    try { config = readImBridgeConfig(); } catch { /* 读不到就当没绑定 */ }
+    return {
+        ok: true, world, agent, messages: list,
+        unread: list.filter((m) => !m.read).length,
+        today: list.filter((m) => localDay(new Date(m.at)) === today).length,
+        proactive,
+        im: { available: Boolean(imBridgeAttached), boundChats: agent ? ownerChatTargets(config, world, agent).length : 0 },
+    };
+}
+
+/** 把消息标为已读（只动 data/owner-inbox.json，不改 outbox 原文）。 */
+function markOwnerInboxRead(body) {
+    const state = readOwnerInboxState();
+    const payload = buildOwnerInboxPayload(body?.world);
+    const known = new Set((payload.messages || []).map((m) => m.id));
+    const ids = Array.isArray(body?.ids) ? body.ids.map(String) : [];
+    if (body?.action === 'readAll') {
+        for (const id of known)
+            state.read[id] = true;
+    }
+    else {
+        for (const id of ids) {
+            if (known.has(id))
+                state.read[id] = true;
+        }
+    }
+    writeOwnerInboxState(state);
+    return payload;
+}
+
+/**
+ * 投递主 agent 的主动消息到主人绑定的私聊（QQ / 飞书）。
+ * 由 initImBridge 里的定时器每 5 秒调一次；幂等 operationId；失败最多重试 3 次。
+ */
+async function deliverOwnerMessages() {
+    if (!imBridgeAttached || !baseRoot())
+        return;
+    const im = ctxRefForLog?.get?.('im');
+    if (!im || typeof im.send !== 'function')
+        return;
+    const state = readOwnerInboxState();
+    let dirty = false;
+    for (const world of listWorlds()) {
+        const agent = primaryAgentOfWorld(world);
+        if (!agent)
+            continue;
+        let config;
+        try { config = readImBridgeConfig(); } catch { continue; }
+        const targets = ownerChatTargets(config, world, agent);
+        if (!targets.length)
+            continue;
+        const messages = readOwnerMessages(baseRoot(), world, agent, new Date(), 1);
+        for (const msg of messages) {
+            if (!msg.id || typeof msg.text !== 'string')
+                continue;
+            const record = state.delivery[msg.id];
+            if (record && (record.status === 'sent' || (record.attempts || 0) >= 3))
+                continue;
+            let ok = true;
+            let lastError = '';
+            for (const chatKey of targets) {
+                try {
+                    const result = await im.send(chatKey, msg.text, { operationId: `owner-msg:${msg.id}` });
+                    if (result?.status !== 'confirmed') {
+                        ok = false;
+                        lastError = String(result?.error || result?.status || 'unknown');
+                    }
+                }
+                catch (error) {
+                    ok = false;
+                    lastError = String(error?.message || error);
+                }
+            }
+            state.delivery[msg.id] = {
+                status: ok ? 'sent' : 'failed',
+                at: new Date().toISOString(),
+                chatKey: targets[0],
+                attempts: (record?.attempts || 0) + 1,
+                ...(lastError ? { error: lastError } : {}),
+            };
+            dirty = true;
+            writeOwnerInboxState(state);
+        }
+    }
+    if (dirty)
+        writeOwnerInboxState(state);
+}
+
 /**
  * 一键配置：把当前世界的对外通道接到已建好的机器人。
  *
@@ -5374,6 +5513,20 @@ function initImBridge(ctx) {
                         return { kind: 'handled', by: 'zawaluduo' };
                     }
                 });
+                // C 系列：每 5 秒看一次 outbox 里还没投递的主 agent 主动消息（不新开回合、不叫模型）。
+                try {
+                    const timer = setInterval(() => {
+                        deliverOwnerMessages().catch((error) => {
+                            try { ctx.logger?.warn?.(`dsh-zawaluduo: 主动消息投递失败：${String(error?.message || error)}`); }
+                            catch { /* 吞掉 */ }
+                        });
+                    }, 5000);
+                    if (typeof timer.unref === 'function')
+                        timer.unref();
+                    if (typeof scoped.effect === 'function')
+                        scoped.effect(() => () => clearInterval(timer));
+                }
+                catch { /* 定时器起不来不影响入站回信 */ }
                 ctx.logger?.info?.(`dsh-zawaluduo: im-bridge 已挂上（${readImBridgeConfig().bindings.length} 条绑定）`);
             }
             catch (error) {
@@ -5697,6 +5850,48 @@ export function apply(ctx) {
                         return;
                     }
                     sendJson(res, 200, { ok: true, config: result.config });
+                    return;
+                }
+                // C 系列：主人信箱（主 agent 主动消息）与主动消息频率设置。
+                if (path === '/owner-inbox' && method === 'GET') {
+                    sendJson(res, 200, buildOwnerInboxPayload(world));
+                    return;
+                }
+                if (path === '/owner-inbox' && method === 'POST') {
+                    let body;
+                    try {
+                        body = await readBody(req);
+                    }
+                    catch {
+                        sendJson(res, 400, { error: 'BAD_JSON' });
+                        return;
+                    }
+                    sendJson(res, 200, markOwnerInboxRead(body));
+                    return;
+                }
+                if (path === '/proactive' && method === 'GET') {
+                    sendJson(res, 200, { ok: true, proactive: normalizeProactive(loadSettings().proactive) });
+                    return;
+                }
+                if (path === '/proactive' && method === 'POST') {
+                    let body;
+                    try {
+                        body = await readBody(req);
+                    }
+                    catch {
+                        sendJson(res, 400, { error: 'BAD_JSON' });
+                        return;
+                    }
+                    const current = normalizeProactive(loadSettings().proactive);
+                    const next = normalizeProactive({ ...current, ...(body && typeof body === 'object' ? body : {}) });
+                    try {
+                        saveSettings({ proactive: next });
+                    }
+                    catch (error) {
+                        sendJson(res, 500, { error: 'WRITE_FAILED', message: String(error?.message || error) });
+                        return;
+                    }
+                    sendJson(res, 200, { ok: true, proactive: next });
                     return;
                 }
                 if (path === '/browse/mkdir' && method === 'POST') {

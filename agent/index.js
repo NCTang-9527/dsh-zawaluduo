@@ -321,6 +321,12 @@ export function apply(ctx) {
             action_id: args.action_id,
         }, exec?.signal)));
 
+        // C 系列：主 agent 主动给主人发消息（发到主人 QQ / 控制台「主人信箱」）。
+        // 不是世界回合：不耗 AP、不 openTurn；只有该世界的 primaryAgent 能用（网关会校验，其他人得到 NO_EXTERNAL_CHANNEL）。
+        reg(tool('tell_owner', '给主人发一条消息（会发到主人的 QQ 和控制台「主人信箱」）。只有主 agent 能用；不花行动值，也不算一个回合。', {
+            text: { type: 'string', required: true, description: '想对主人说的话，1–500 字' },
+        }, async (b, args, exec) => callGateway(b, 'POST', '/v1/owner-message', null, { text: args.text }, exec?.signal)));
+
         // 承诺（T4.4）：答应别人的事记下来，到期没做会被记成失信。
         // 一个工具三个动作而不是三个工具：schema 每轮都要发，多一个就多一份钱。
         reg(tool('promise', '答应别人的事记在这里；也可以留一张给自己的便条（to: me + remind）。到期没做的会被记成失信。', {

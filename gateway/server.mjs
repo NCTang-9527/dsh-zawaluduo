@@ -38,14 +38,17 @@ import { createWorldEngine } from './world.mjs';
 import { createLimiter } from './limits.mjs';
 import { readTokenStore, sameToken, sweepExpiredTokens, tightenPermissions } from './tokens.mjs';
 import { readAuditPage, sweepAudit } from './audit-store.mjs';
-import { stripBom } from './io.mjs';
+import { appendLine, stripBom } from './io.mjs';
 import { fail, safeResolve, resolveScope as resolveScopeIn, makePrincipal, assertRealPath } from './paths.mjs';
 // T11.5：世界/家/审计的路径形状归 layout 管（网关与插件用同一份）
 import {
     auditDir as layoutAuditDir, auditFile as layoutAuditFile, diaryFile as layoutDiaryFile, homeDir as layoutHomeDir,
     homeFile as layoutHomeFile, homesDirOf as layoutHomesDir, postsFile as layoutPostsFile,
-    worldDir as layoutWorldDir,
+    outboxFile as layoutOutboxFile, worldDir as layoutWorldDir,
 } from '../plugin/lib/layout.mjs';
+import {
+    OWNER_MESSAGE_KIND, OWNER_MESSAGE_MAX_CHARS, checkProactive, localDayOf, newOwnerMessageId, normalizeProactive, readOwnerMessages,
+} from '../plugin/lib/proactive.mjs';
 // T30：记忆检索的纯逻辑（ref 编解码 + 回读校验）在插件侧，网关只做鉴权与审计。
 import { normalizeRange, readByRef, search as memorySearch } from '../plugin/lib/memory-search.mjs';
 
@@ -368,6 +371,53 @@ function handle(principal, req, res, url) {
             const result = worldEngine.act(principal.id, action, body, { actionId });
             audit({ agent: principal.id, action: `world:${action}`, actionId, result: result.error ?? 'ok' });
             return { status: result.error ? 409 : 200, body: result };
+        });
+    }
+
+    // ---------- 主 agent 主动消息（C 系列） ----------
+    // 「给主人发消息」不是回合：不 openTurn、不扣 AP、不写 turn 事件。
+    // 只给该世界的 primaryAgent；限频/静默读根 settings.json 的 proactive 段。
+    if (path === '/v1/owner-message' && method === 'POST') {
+        if (principal.kind !== 'agent')
+            throw fail(403, 'ONLY_AGENT', 'agents only');
+        return readBody(req).then((body) => {
+            const text = String(body.text ?? '').trim();
+            if (!text)
+                throw fail(400, 'BAD_TEXT', 'text must not be empty');
+            if (text.length > OWNER_MESSAGE_MAX_CHARS)
+                throw fail(400, 'BAD_TEXT', `text must be at most ${OWNER_MESSAGE_MAX_CHARS} chars`);
+            let worldSettings = {};
+            try {
+                worldSettings = JSON.parse(stripBom(readFileSync(join(layoutWorldDir(config.root, config.world), 'settings.json'), 'utf8')));
+            }
+            catch { /* 没配置过就是没有主 agent */ }
+            if (worldSettings?.primaryAgent !== principal.id)
+                throw fail(403, 'NO_EXTERNAL_CHANNEL', '只有这个世界的 primaryAgent（主 agent）能给主人发消息');
+            let rootSettings = {};
+            try {
+                rootSettings = JSON.parse(stripBom(readFileSync(join(config.root, 'settings.json'), 'utf8')));
+            }
+            catch { /* 没设置就用默认 */ }
+            const proactive = normalizeProactive(rootSettings?.proactive);
+            const now = new Date();
+            const messages = readOwnerMessages(config.root, config.world, principal.id, now);
+            const verdict = checkProactive({ settings: proactive, messages, now });
+            if (!verdict.ok)
+                throw fail(verdict.status, verdict.code, verdict.message);
+            const day = localDayOf(now);
+            const id = newOwnerMessageId(now);
+            const at = now.toISOString();
+            appendLine(layoutOutboxFile(config.root, config.world, principal.id, day), {
+                kind: OWNER_MESSAGE_KIND, id, at, text, read: false,
+            });
+            audit({ agent: principal.id, action: 'owner:message', id });
+            return {
+                status: 201,
+                body: {
+                    ok: true, id, at, remainingToday: Math.max(0, verdict.remaining - 1),
+                    note: '消息已交给中转桥：会发到主人绑定的 QQ/飞书，控制台「主人信箱」也能看到。',
+                },
+            };
         });
     }
 
