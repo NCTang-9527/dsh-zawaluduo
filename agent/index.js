@@ -297,14 +297,14 @@ export function apply(ctx) {
         reg(tool('whoami', '我是谁（角色 id 与世界）', {}, async (b) => callGateway(b, 'GET', '/v1/me')));
 
         // 世界引擎：地图、移动、买卖、说话、收信。规则和状态都在网关里，模型只提交动作。
-        reg(tool('world', '世界里的行动：看状态、看自己的账本、移动、买东西、说话、寄信、收信、给东西、给城主递话、结束回合。每个动作有行动值成本，不够会被拒绝。', {
+        reg(tool('world', '世界里的行动：看状态、看背包、看自己的账本、移动、买东西、用道具、说话、寄信、收信、给东西、给城主递话、结束回合。每个动作有行动值成本，不够会被拒绝。', {
             action: {
                 type: 'string', required: true,
-                enum: ['state', 'ledger', 'look', 'go', 'buy', 'talk', 'letter', 'give', 'to-lord', 'mail', 'wait', 'end'],
-                description: 'state 看位置、行动值和余额 | ledger 看自己的账本流水（只含自己）| look 看当前地点 | go 移动（place）| buy 买东西（item, qty）| talk 面对面说话（to, text）| letter 寄信（to, text，要邮票）| give 把米或钱给同地点的人（to, item, qty）| to-lord 给城主递一句话（text，不花邮票）| mail 收信 | wait 用掉剩余行动值 | end 结束回合',
+                enum: ['state', 'ledger', 'look', 'bag', 'go', 'buy', 'use', 'talk', 'letter', 'give', 'to-lord', 'mail', 'wait', 'end'],
+                description: 'state 看位置、行动值、余额和背包 | bag 看背包 | ledger 看自己的账本流水（只含自己）| look 看当前地点 | go 移动（place）| buy 买东西（item, qty）| use 用一个背包里的道具（item）| talk 面对面说话（to, text）| letter 寄信（to, text，要邮票）| give 把米或钱给同地点的人（to, item, qty）| to-lord 给城主递一句话（text，不花邮票）| mail 收信 | wait 用掉剩余行动值 | end 结束回合',
             },
             place: { type: 'string', description: 'go 的目标地点 id（先 state 看相邻地点）' },
-            item: { type: 'string', description: 'buy 买什么：rice 米 / stamp 邮票；give 给什么：rice 米 / money 钱' },
+            item: { type: 'string', description: 'buy 买什么：rice 米 / stamp 邮票 / 商店里的道具（先 state 或 look 看货架，道具见 items.json）；use 用哪个道具；give 给什么：rice 米 / money 钱' },
             qty: { type: 'number', description: 'buy 数量，默认 1，最多 5；give 米 1–5 袋、钱 1–100 元' },
             to: { type: 'string', description: 'talk / letter / give 的对象 agent id（give 要求同地点）' },
             text: { type: 'string', description: 'talk / letter / to-lord 的内容（to-lord 最多 500 字）' },

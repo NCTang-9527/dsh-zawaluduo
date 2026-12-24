@@ -22,6 +22,7 @@ import { appendLine, compactJsonl, readJson, readJsonl, writeJson, writeTextAtom
 // T11.5：这个世界的路径形状从 layout 推导一次（见 worldPathsFromDir），不在这里拼
 import { worldPathsFromDir, rosterFile } from '../plugin/lib/layout.mjs';
 import { addPromise, closePromise, openPromises, sweepPromises } from './promises.mjs';
+import { addToBag, bagSummary, canAddToBag, loadWorldItems, normalizeInventory, takeFromBag } from '../plugin/lib/items.mjs';
 
 const DEFAULT_AP = 10;
 const DEFAULT_RICE_PRICE = 5;
@@ -102,7 +103,7 @@ const TRACKED_ACTIONS = new Set(['go', 'buy', 'talk', 'letter', 'give', 'to-lord
  * 回合，00:10 编年史还会把这一天当成有活动。这些动作直接答：state/map/ledger 原样只读，
  * look 用 peekTurn 看现状（没有回合就按 user / AP 0 报，与 state() 同口径）。
  */
-const READ_ONLY_ACTIONS = new Set(['state', 'map', 'ledger', 'look']);
+const READ_ONLY_ACTIONS = new Set(['state', 'map', 'ledger', 'look', 'bag']);
 const HOUSE_ROOM = '我们家';
 const SHOP_ROOM = '食堂';
 
@@ -824,6 +825,43 @@ export function createWorldEngine({ worldDir, agents, homeOf }) {
      */
     const TURN_STALE_MS = 30 * 60 * 1000;
 
+    // ---------- I 系列：文档驱动的商品 / 背包 ----------
+    // 商品定义在 `<world>/items.json`（见 docs/44-商品与道具.md）；背包在 `<home>/inventory.json`。
+    // 米/邮票仍走 status 里的 rice/stamps 老字段，不进背包，老世界不受影响。
+    function worldItems() {
+        return loadWorldItems(worldDir);
+    }
+
+    function readBag(id) {
+        try {
+            return normalizeInventory(readJson(homePath(id, 'inventory.json')));
+        }
+        catch {
+            return normalizeInventory(undefined);
+        }
+    }
+
+    function writeBag(id, inventory) {
+        writeJson(homePath(id, 'inventory.json'), normalizeInventory(inventory));
+    }
+
+    function bagState(id) {
+        const summary = bagSummary(readBag(id), worldItems().items);
+        return { ok: true, capacity: summary.capacity, used: summary.used, items: summary.items };
+    }
+
+    /** 某商店的货架：shops.json 的库存/价格 + items.json 里挂到这个店的新商品。 */
+    function shopCatalog(shopId = 'rice-shop') {
+        const base = shops()[shopId]?.items ?? {};
+        const merged = { ...base };
+        for (const item of worldItems().items) {
+            if (item.shop !== shopId || merged[item.id])
+                continue;
+            merged[item.id] = { name: item.name, price: item.price, stock: item.stock };
+        }
+        return merged;
+    }
+
     function peekTurn(id) {
         const turn = readJson(turnFile(id));
         if (!turn || turn.closedAt || turn.day !== today())
@@ -1153,6 +1191,7 @@ export function createWorldEngine({ worldDir, agents, homeOf }) {
             rice: s.rice,
             money: s.money,
             stamps: s.stamps,
+            bag: bagState(id).items,
             hungry: s.rice <= 0,
             ledgerBrief: ledgerBriefForAgent(worldDir, id, 6),
             here: here ? whoIsAt(here).filter((x) => x !== id) : [],
@@ -1233,7 +1272,7 @@ export function createWorldEngine({ worldDir, agents, homeOf }) {
             turn.place = presence()[id]?.place ?? turn.place;
             const here = turn.place;
             const s = status(id);
-            const price = shops()['rice-shop']?.items ?? {};
+            const price = shopCatalog('rice-shop');
             // T16：价格与库存上限的唯一真相是 `economy`（`shops.json` 的 price 只是投影）
             const economy = resolveEconomy(worldDir);
 
@@ -1315,6 +1354,13 @@ export function createWorldEngine({ worldDir, agents, homeOf }) {
                     const cost = Math.round(Number(unit) * qty * 100) / 100;
                     if (s.money < cost)
                         return { error: 'NO_MONEY', money: s.money, cost };
+                    // I 系列：items.json 里的新商品进背包（米/邮票仍走老字段）；背包满了不扣钱。
+                    const isCustom = item !== 'rice' && item !== 'stamp';
+                    if (isCustom) {
+                        const fit = canAddToBag(readBag(id), item, qty);
+                        if (!fit.ok)
+                            return fit;
+                    }
                     spend(1);
                     s.money = Math.round((s.money - cost) * 100) / 100;
                     if (item === 'rice')
@@ -1326,6 +1372,8 @@ export function createWorldEngine({ worldDir, agents, homeOf }) {
                     const allShops = shops();
                     allShops['rice-shop'].items[item] = entry;
                     writeJson(shopsFile, allShops);
+                    if (isCustom)
+                        writeBag(id, addToBag(readBag(id), item, qty));
                     saveTurn(turn);
                     // T17 / T18：钱进城，一次消费只留**一条** `to:'city'` 的账。
                     //   - 米：直接记在 `buy` 行上（`to:'city'` + `amount`）；
@@ -1340,7 +1388,7 @@ export function createWorldEngine({ worldDir, agents, homeOf }) {
                         appendLine(ledgerFile, { kind: 'buy', agent: id, item, qty, cost, to: 'city', amount: cost });
                         addCityBalance(worldDir, cost);
                     }
-                    return { ok: true, item, qty, cost, money: s.money, rice: s.rice, stamps: s.stamps, ap: turn.ap };
+                    return { ok: true, item, qty, cost, money: s.money, rice: s.rice, stamps: s.stamps, ap: turn.ap, ...(isCustom ? { bag: bagState(id).items } : {}) };
                 }
                 case 'talk': {
                     const to = String(args.to ?? '');
@@ -1388,8 +1436,32 @@ export function createWorldEngine({ worldDir, agents, homeOf }) {
                     if (!whoIsAt(here).includes(to))
                         return { error: 'NOT_HERE', to, here };
                     const item = String(args.item ?? 'rice');
-                    if (item !== 'rice' && item !== 'money')
-                        return { error: 'BAD_ITEM', item };
+                    if (item !== 'rice' && item !== 'money') {
+                        // I 系列：背包里的道具可以送给同地点的人（礼物 / 分零食）。
+                        const def = worldItems().items.find((x) => x.id === item);
+                        if (!def)
+                            return { error: 'BAD_ITEM', item };
+                        const giftQty = Number(args.qty ?? 1);
+                        if (!Number.isInteger(giftQty) || giftQty <= 0 || giftQty > 20)
+                            return { error: 'BAD_QTY', item, qty: args.qty };
+                        const bag = readBag(id);
+                        if ((bag.slots[item] || 0) < giftQty)
+                            return { error: 'NO_STOCK', item, have: bag.slots[item] || 0 };
+                        const otherBag = readBag(to);
+                        const fit = canAddToBag(otherBag, item, giftQty);
+                        if (!fit.ok)
+                            return { error: 'INVENTORY_FULL', to };
+                        const poorItem = need(1);
+                        if (poorItem)
+                            return poorItem;
+                        spend(1);
+                        writeBag(id, takeFromBag(bag, item, giftQty));
+                        writeBag(to, addToBag(otherBag, item, giftQty));
+                        saveTurn(turn);
+                        appendLine(ledgerFile, { kind: 'give', agent: id, to, item, qty: giftQty });
+                        logEvent({ kind: 'give', agent: id, to, item, qty: giftQty, place: here });
+                        return { ok: true, to, item, qty: giftQty, ap: turn.ap, bag: bagState(id).items };
+                    }
                     const qty = Number(args.qty ?? 1);
                     if (!Number.isInteger(qty) || qty <= 0)
                         return { error: 'BAD_QTY', qty: args.qty };
@@ -1459,6 +1531,34 @@ export function createWorldEngine({ worldDir, agents, homeOf }) {
                     saveTurn(turn);
                     return { ok: true, delivered: true, day, ap: turn.ap };
                 }
+                case 'use': {
+                    // I 系列：用一个背包里的道具。不扣 AP（东西已经花钱买了）。
+                    // 效果由 items.json 的 effect 决定：ap（本回合行动值）/ flavor（纯描述）。
+                    const itemId = String(args.item ?? '').trim();
+                    const bag = readBag(id);
+                    if (!itemId || !bag.slots[itemId])
+                        return { error: 'NO_ITEM', item: itemId, bag: bagState(id).items };
+                    const def = worldItems().items.find((x) => x.id === itemId);
+                    if (!def)
+                        return { error: 'UNKNOWN_ITEM', item: itemId };
+                    if (def.effect.type === 'ap') {
+                        const baseAp = Number(economy.ap) || DEFAULT_AP;
+                        const cap = baseAp + (Number(def.effect.capAboveBase) || 0);
+                        const used = Number(turn.usedItems?.[itemId] || 0);
+                        if (used >= (Number(def.effect.perTurnLimit) || 1))
+                            return { error: 'ITEM_LIMIT', item: itemId, perTurnLimit: def.effect.perTurnLimit || 1 };
+                        if (turn.ap >= cap)
+                            return { error: 'AP_CAP', item: itemId, ap: turn.ap, cap };
+                        turn.ap = Math.min(cap, turn.ap + def.effect.amount);
+                        turn.usedItems = { ...(turn.usedItems || {}), [itemId]: used + 1 };
+                        saveTurn(turn);
+                        writeBag(id, takeFromBag(bag, itemId, 1));
+                        return { ok: true, item: itemId, name: def.name, effect: { type: 'ap', amount: def.effect.amount }, ap: turn.ap, bag: bagState(id).items };
+                    }
+                    // flavor（以及没有专门结算逻辑的效果类型）：消耗一个，回一句描述。
+                    writeBag(id, takeFromBag(bag, itemId, 1));
+                    return { ok: true, item: itemId, name: def.name, effect: { type: def.effect.type || 'flavor' }, line: def.effect.line || def.desc || '', bag: bagState(id).items };
+                }
                 case 'mail': {
                     const messages = readInbox(id);
                     markInboxRead(id);
@@ -1481,6 +1581,8 @@ export function createWorldEngine({ worldDir, agents, homeOf }) {
         function readOnly() {
             if (action === 'state' || action === 'map')
                 return state(id);
+            if (action === 'bag')
+                return bagState(id);
             if (action === 'ledger') {
                 return {
                     ok: true,
@@ -1494,7 +1596,7 @@ export function createWorldEngine({ worldDir, agents, homeOf }) {
             const turn = peekTurn(id);
             const here = presence()[id]?.place ?? turn?.place ?? map()?.start ?? null;
             const at = here ? place(here) : undefined;
-            const price = shops()['rice-shop']?.items ?? {};
+            const price = shopCatalog('rice-shop');
             return {
                 ok: true,
                 place: at ? { id: at.id, name: at.name, kind: at.kind } : { id: here, name: here, kind: 'unknown' },

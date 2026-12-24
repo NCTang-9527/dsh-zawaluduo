@@ -3959,6 +3959,19 @@ function dayFactsBlock(world, agent, { includeEncounters = true } = {}) {
         lines.push(promiseHint);
     lines.push(`你是 ${meta.name || agent}。位置：${place.name}。行动值：${turn.ap}。`);
     lines.push(`你现在：米 ${status.rice ?? 0} 袋，钱 ¥${status.money ?? 0}，邮票 ${status.stamps ?? 0} 张。`);
+    // I 系列：背包摘要（有道具才出现，没有就不占 token）。
+    try {
+        const bag = readJsonSafe(join(layoutHomeDir(baseRoot(), world, agent), 'inventory.json'));
+        const slots = bag && typeof bag === 'object' && bag.slots && typeof bag.slots === 'object' ? bag.slots : {};
+        const entries = Object.entries(slots).filter(([, n]) => Number(n) > 0);
+        if (entries.length) {
+            const rawItems = readJsonSafe(join(worldDir(world), 'items.json'));
+            const list = Array.isArray(rawItems) ? rawItems : (Array.isArray(rawItems?.items) ? rawItems.items : []);
+            const names = new Map(list.map((x) => [x && x.id, x && x.name]));
+            lines.push('背包：' + entries.map(([id, n]) => `${names.get(id) || id}×${n}`).join('、') + '。');
+        }
+    }
+    catch { /* 背包读不到就当空的 */ }
     const ledgerBrief = ledgerBriefForAgent(worldDir(world), agent, 6);
     if (ledgerBrief)
         lines.push(`你的账本（只含你自己的流水）：${ledgerBrief}。余额变动来自这些收支，不是系统凭空多给。`);

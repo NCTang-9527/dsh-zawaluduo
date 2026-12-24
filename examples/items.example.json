@@ -1,0 +1,45 @@
+{
+  "schemaVersion": 1,
+  "items": [
+    {
+      "id": "energy-tea",
+      "name": "提神茶",
+      "desc": "喝一口，脑子清醒一点。本回合行动值 +3。",
+      "kind": "consumable",
+      "price": 8,
+      "stock": 5,
+      "shop": "rice-shop",
+      "effect": { "type": "ap", "amount": 3, "perTurnLimit": 1, "capAboveBase": 3 }
+    },
+    {
+      "id": "snack",
+      "name": "点心",
+      "desc": "粮店新做的甜点心。",
+      "kind": "consumable",
+      "price": 3,
+      "stock": 10,
+      "shop": "rice-shop",
+      "effect": { "type": "flavor", "line": "点心很甜，心情好了一点。" }
+    },
+    {
+      "id": "paint-set",
+      "name": "画材",
+      "desc": "一小盒新画材，摆在画室里。",
+      "kind": "durable",
+      "price": 15,
+      "stock": 3,
+      "shop": "rice-shop",
+      "effect": { "type": "flavor", "line": "你把新画材摆好，画室看起来更像个画室了。" }
+    },
+    {
+      "id": "flower",
+      "name": "小花",
+      "desc": "一朵当季的小花，可以送给别人。",
+      "kind": "gift",
+      "price": 5,
+      "stock": 10,
+      "shop": "rice-shop",
+      "effect": { "type": "flavor", "line": "花香淡淡的，很好闻。" }
+    }
+  ]
+}

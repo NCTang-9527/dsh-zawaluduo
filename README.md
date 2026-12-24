@@ -179,6 +179,7 @@ dsh plugin --profile <name> add @deepseek-ai/dsh-im-bundle@0.3.0-rc.4
 - 核心世界引擎、控制台、权限网关、记忆/观察者/编年史、经济与承诺、MCP、朋友圈 M1、只读窗户均已实现。
 - 本地自动化基线为 **843/843 单测、126 语法文件、50 路由**（2026-12-24 晚，修两个验收缺陷后；12-21 晚为 840/840）；VM 在 DSH 0.3.0-rc.4 上跑通完整 `vm-test`（840/840、WebUI 3/3、冒烟 28、一阶 48、二阶 49、路由 34、安全面 19，204 文件 sha256 一致）。
 - **T68–T75 收口**（2026-12-21）：删除角色清残留与回收站保留策略（默认 30 天 / 50 条）、会话健康卡、可配置主人身份段、世界设定五层填空 + 预览、世界房间退场迁移、按人零花与一次性发放、token 用量近 7 天趋势均已落地（详见 [CHANGELOG](CHANGELOG.md)）；T70 的「会话卡片」因本机 DSH 0.3.0 没有 `conversation.chat.node` 槽位暂缓。
+- **文档驱动的商品与背包（2026-12-24）**：`worlds/<w>/items.json` 里写商品（`ap` / `flavor` 两种效果，示例：提神茶、点心、画材、小花）；每个角色有 8 格背包（`inventory.json`）；`world` 新增 `bag`/`use`，`buy` 新商品进背包，`give` 可送道具。见 [44](docs/44-商品与道具.md)、`scripts/check-items.mjs`。
 - **主 agent 主动消息（2026-12-24）**：主 agent 可在回合里用 `tell_owner` 主动给主人发消息（不花行动值、不算回合）；经 `imBridge` 投递到绑定的 QQ/飞书私聊，控制台「运行 → 主人信箱」也能看；频率在「设置 → 主动消息」配置（默认 3 条/天、60 分钟间隔、北京时间 23:00–07:00 静默）。接入见 [43](docs/43-主动消息与QQ机器人.md) 与 `scripts/setup-qq-bot.mjs`。
 - **验收尾巴（2026-12-23/24）**：真实 `@deepseek-ai/dsh-mcp-client` 0.3.0-rc.4 挂载 `gateway/mcp.mjs` 验证通过（14 个 `mcp__zawaluduo__*` 工具齐全，5 次真实调用成功；scratch profile，未动 zawaluduo profile）；控制台界面文字层全页点验；旧 trash 29 条核对（30 天 / 50 条策略在跑）。自然钟点部分：00:05 补货、00:20 会话卫生自然触发；00:10 编年史 `NO_WINDOW`（雾条目推进了游标）、00:30 被主机睡眠打断。两条待修：`world {action:"state"}` 经 POST 会开 user 回合；雾条目 `appendEntry` 推进游标使 00:10 观察者被跳过。详见 [42](docs/42-验收尾巴实测-2026-12-23.md)。
 - **IM 中转桥**（2026-12-19）：VM 已装 `@deepseek-ai/dsh-im-bundle@0.3.0-rc.4`；飞书与 QQ 私聊各跑通一轮「发消息 → 自动绑定 → 主会话回信」。见 [41](docs/41-IM中转桥.md)。
