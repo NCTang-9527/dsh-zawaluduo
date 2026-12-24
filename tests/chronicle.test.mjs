@@ -10,10 +10,13 @@
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
 import {
-    anchorOf, alreadyPromoted, buildInput, countEntries, daysInWindow, extractEntry,
-    isValidTopic, lorePath, nextWindow, parseEntries, promotionBlock, validateEntries,
+    anchorOf, alreadyPromoted, appendEntry, buildInput, countEntries, daysInWindow, extractEntry,
+    isObserverEntry, isValidTopic, lorePath, nextWindow, parseEntries, promotionBlock, readState, validateEntries,
 } from '../plugin/lib/chronicle.mjs';
 
 // ── 增量窗口 ──────────────────────────────────────────────────────────────
@@ -163,4 +166,39 @@ test('T34：升格块带幂等标记，重复升格不再追加', () => {
     assert.doesNotMatch(block.text, /^## 19:40/m, '原标题不重复保留');
     assert.equal(alreadyPromoted('', block.marker), false);
     assert.equal(alreadyPromoted(`${block.text}`, block.marker), true);
+});
+
+// ── 游标：雾条目不算观察者写过 ──────────────────────────────────────────
+
+test('appendEntry 不推进游标；雾条目不等于观察者交稿（12-23 实测的 NO_WINDOW 回归）', () => {
+    const root = mkdtempSync(join(tmpdir(), 'zawaluduo-chronicle-'));
+    try {
+        const world = 'default';
+        const stateFile = join(root, 'worlds', world, 'chronicle', '.state.json');
+        // 行动钟里 logFogOnce 写的雾条目
+        const fog = appendEntry({
+            root, world,
+            entry: { day: '2026-12-23', period: '雾', who: '世界', cause: '世界停摆', middle: '两天', result: '城主驱散了雾' },
+        });
+        assert.equal(existsSync(stateFile), false, 'appendEntry 不写游标（只由 runChronicle 的 advanceChronicleCursor 推）');
+        assert.equal(readState(root, world).lastDay, undefined);
+        assert.equal(parseEntries(readFileSync(fog.file, 'utf8')).filter(isObserverEntry).length, 0, '雾条目不算观察者条目');
+
+        // 有雾条目时游标仍在 12-21 → 00:10 的窗口还包含 12-23，不会被 NO_WINDOW 吞掉
+        assert.deepEqual(
+            nextWindow({ today: '2026-12-24', lastDay: '2026-12-21' }),
+            { from: '2026-12-22', to: '2026-12-23' },
+        );
+
+        // 观察者真正写的条目才算交稿
+        const obs = appendEntry({
+            root, world,
+            entry: { day: '2026-12-23', period: '19:40–20:10', who: '鲸鲸 ↔ probeagent', cause: 'c', middle: 'm', result: 'r', refs: 'm1.abc' },
+        });
+        assert.equal(readState(root, world).lastDay, undefined, '观察者追加也不自己动游标（由 runChronicle 写）');
+        const entries = parseEntries(readFileSync(obs.file, 'utf8'));
+        assert.equal(entries.filter(isObserverEntry).length, 1, '观察者条目才算已写');
+        assert.equal(entries.filter(isObserverEntry)[0].heading, '19:40–20:10 · 鲸鲸 ↔ probeagent');
+    }
+    finally { rmSync(root, { recursive: true, force: true }); }
 });

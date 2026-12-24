@@ -94,6 +94,15 @@ const SUMMARY_ACTIONS = new Set(['go', 'buy', 'talk', 'letter', 'give', 'to-lord
  * 它们重放一次没有副作用，记了反而会用旧快照盖掉当下的真实状态。
  */
 const TRACKED_ACTIONS = new Set(['go', 'buy', 'talk', 'letter', 'give', 'to-lord', 'wait', 'end', 'end_turn']);
+/**
+ * 纯只读动作：不 openTurn、不落盘。
+ *
+ * act() 以前一律先 openTurn，于是 world state（原生 world 工具与 MCP 都 POST /v1/world）
+ * 会凭空开一个 AP 0 的 user 回合、写一条 turn/open 事件——世界没变，盘上却多了一个
+ * 回合，00:10 编年史还会把这一天当成有活动。这些动作直接答：state/map/ledger 原样只读，
+ * look 用 peekTurn 看现状（没有回合就按 user / AP 0 报，与 state() 同口径）。
+ */
+const READ_ONLY_ACTIONS = new Set(['state', 'map', 'ledger', 'look']);
 const HOUSE_ROOM = '我们家';
 const SHOP_ROOM = '食堂';
 
@@ -1210,6 +1219,8 @@ export function createWorldEngine({ worldDir, agents, homeOf }) {
         return result;
 
         function run() {
+            if (READ_ONLY_ACTIONS.has(action))
+                return readOnly();
             const turn = openTurn(id, options);
             if (turn.refused) {
                 return {
@@ -1256,28 +1267,6 @@ export function createWorldEngine({ worldDir, agents, homeOf }) {
             const spend = (ap) => { turn.ap -= ap; };
 
             switch (action) {
-                case 'state':
-                case 'map':
-                    return state(id);
-                case 'ledger': {
-                    return {
-                        ok: true,
-                        agent: id,
-                        money: s.money,
-                        note: '只含你自己的账目流水；别人的余额不在这里。',
-                        entries: ledgerRowsForAgent(worldDir, id, 20),
-                    };
-                }
-                case 'look': {
-                    const at = place(here);
-                    return {
-                        ok: true,
-                        place: at ? { id: at.id, name: at.name, kind: at.kind } : { id: here, name: here, kind: 'unknown' },
-                        here: whoIsAt(here).filter((x) => x !== id),
-                        shop: at && at.kind === 'shop' ? price : undefined,
-                        ap: turn.ap,
-                    };
-                }
                 case 'go': {
                     const target = String(args.place ?? '');
                     const road = (map()?.roads ?? []).find((r) => r.from === here && r.to === target);
@@ -1486,6 +1475,33 @@ export function createWorldEngine({ worldDir, agents, homeOf }) {
                 default:
                     return { error: 'UNKNOWN_ACTION', action };
             }
+        }
+
+        /** 只读动作的答案：不 openTurn、不写 turns/events、不结算。 */
+        function readOnly() {
+            if (action === 'state' || action === 'map')
+                return state(id);
+            if (action === 'ledger') {
+                return {
+                    ok: true,
+                    agent: id,
+                    money: status(id).money,
+                    note: '只含你自己的账目流水；别人的余额不在这里。',
+                    entries: ledgerRowsForAgent(worldDir, id, 20),
+                };
+            }
+            // look
+            const turn = peekTurn(id);
+            const here = presence()[id]?.place ?? turn?.place ?? map()?.start ?? null;
+            const at = here ? place(here) : undefined;
+            const price = shops()['rice-shop']?.items ?? {};
+            return {
+                ok: true,
+                place: at ? { id: at.id, name: at.name, kind: at.kind } : { id: here, name: here, kind: 'unknown' },
+                here: whoIsAt(here).filter((x) => x !== id),
+                shop: at && at.kind === 'shop' ? price : undefined,
+                ap: turn?.ap ?? 0,
+            };
         }
     }
 

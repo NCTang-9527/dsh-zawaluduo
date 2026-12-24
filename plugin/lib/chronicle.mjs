@@ -117,6 +117,19 @@ export function parseEntries(markdown) {
     }));
 }
 
+/** 「雾 · 世界」是 logFogOnce 自动写的，不是观察者写的编年史。 */
+export const FOG_HEADING = '雾 · 世界';
+
+/**
+ * 这一条算不算「观察者已经写过的编年史」？
+ *
+ * 只用来判断某天要不要再叫观察者：雾条目会在行动钟里顺手写进同一天的编年史，
+ * 但不算观察者交过当天的稿。游标也只能由 runChronicle 的 advanceChronicleCursor 推进。
+ */
+export function isObserverEntry(entry) {
+    return Boolean(entry?.anchor) && String(entry?.heading ?? '').trim() !== FOG_HEADING;
+}
+
 /** 按锚点取那一条（升格用）。找不到返回 undefined。 */
 export function extractEntry(markdown, anchor) {
     const wanted = String(anchor ?? '').trim();
@@ -298,8 +311,9 @@ export function appendEntry({ root, world, entry }) {
     lines.push('', anchor, '');
     mkdirSync(dirname(file), { recursive: true });
     writeFileSync(file, head + lines.join('\n'), 'utf8');
-    // 游标推进到这一天：下次增量从这里往后
-    writeFileSync(chronicleStateFile(root, world), `${JSON.stringify({ lastDay: day, updatedAt: new Date().toISOString() }, null, 2)}\n`, 'utf8');
+    // 游标只由 runChronicle 的 advanceChronicleCursor 推进。
+    // 这里以前顺手写 lastDay=day，连「雾 · 世界」的自动条目也推游标——
+    // 于是 00:10 的 nextWindow 直接 NO_WINDOW，观察者永远补不上这一天的编年史。
     return { file, anchor, seq };
 }
 

@@ -210,6 +210,37 @@ test('state() 连续调用多次结果稳定（控制台刷新不会改世界）
     finally { w.cleanup(); }
 });
 
+test('act(state/map/ledger/look) 是只读的：不 openTurn、不写事件（POST /v1/world 不凭空开 user 回合）', () => {
+    const w = makeWorld();
+    try {
+        w.engine.ensure();
+        const before = readdirSync(w.worldDir).sort();
+        for (const action of ['state', 'map', 'ledger', 'look']) {
+            const got = w.engine.act('a', action, {});
+            assert.equal(got.error, undefined, `${action} 不该报错`);
+            assert.equal(got.ok, true, `${action} 返回 ok`);
+        }
+        assert.equal(existsSync(join(w.worldDir, 'turns')), false, '只读动作不建回合文件');
+        assert.equal(existsSync(join(w.worldDir, 'events.jsonl')), false, '只读动作不写 turn/open 事件');
+        assert.deepEqual(readdirSync(w.worldDir).sort(), before, '只读动作不改世界目录');
+    }
+    finally { w.cleanup(); }
+});
+
+test('只读动作不改已有回合（slot 的 ap/文件原样）', () => {
+    const w = makeWorld();
+    try {
+        w.engine.ensure();
+        w.engine.openTurn('a', { kind: 'slot', ap: 10 });
+        const turnPath = join(w.worldDir, 'turns', 'a.json');
+        const turnBefore = readFileSync(turnPath, 'utf8');
+        assert.equal(w.engine.act('a', 'state', {}).ap, 10);
+        assert.equal(w.engine.act('a', 'look', {}).ap, 10);
+        assert.equal(readFileSync(turnPath, 'utf8'), turnBefore, '只读动作不改回合文件');
+    }
+    finally { w.cleanup(); }
+});
+
 // ---------- T1.3 回合防重开 ----------
 
 test('同一 slotKey 关掉后不许重开', () => {

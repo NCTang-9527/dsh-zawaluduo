@@ -88,7 +88,7 @@ import {
 import { economyPreview, hungerLine } from './lib/economy.mjs';
 import {
     alreadyPromoted, appendEntry, buildInput, countEntries, daysInWindow, extractEntry,
-    isValidTopic, lorePath, nextWindow, parseEntries, promotionBlock, readState, validateEntries,
+    isObserverEntry, isValidTopic, lorePath, nextWindow, parseEntries, promotionBlock, readState, validateEntries,
 } from './lib/chronicle.mjs';
 import { chatIdOf, makeRef, readByRef } from './lib/memory-search.mjs';
 import { renderUnreadLines } from './lib/unread.mjs';
@@ -1359,13 +1359,16 @@ async function runChronicleLocked(ctx, world, { day, force = false } = {}) {
         const turns = chronicleTurnsOf(world, target);
         const existing = parseEntries(readChronicle(world, target) ?? '');
         const before = existing.length;
+        // 「已经写过」只看观察者的条目：雾条目（logFogOnce 自动写）也会落进同一天的
+        // 编年史，但它不算观察者交过稿——否则有雾的那天 00:10 会被当成 ALREADY 跳过。
+        const observerBefore = existing.filter(isObserverEntry).length;
         if (!events.length && !turns.length) {
             results.push({ day: target, skipped: 'NO_ACTIVITY' });
             advanceChronicleCursor(world, target);
             continue;
         }
-        if (!force && before > 0) {
-            results.push({ day: target, skipped: 'ALREADY', entries: before });
+        if (!force && observerBefore > 0) {
+            results.push({ day: target, skipped: 'ALREADY', entries: observerBefore });
             advanceChronicleCursor(world, target);
             continue;
         }
